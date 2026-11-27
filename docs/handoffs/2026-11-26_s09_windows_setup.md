@@ -70,6 +70,12 @@
 - ntfy test (`scripts/alert_test.py`): delivered and in the app; the banner was hidden by a phone setting
   (priority-3 channel), so not a code issue.
 - Phase 12 questioning done (Q1–Q6, D-049) and the build spec written: `docs/components/12_windows_migration.md`.
+- Mac alert 00:49 ET 11-27: the Mac scheduler can't reach the Mac DB (connection refused on 54320), so the
+  Mac's Docker/DB is down. It's not from this session's Windows work. Under D-049 the Mac's gate runs no longer
+  count, so restarting Docker on the Mac or uninstalling the Mac service early is Dom's call. The 17:17 ET
+  `features_backfill` `.str` crash in the same feed is old: S05, fixed 10 min later in `70b05bf`.
+- Phase 4 questioning done early (Q1–Q8, D-050; Dom: crypto costs 40 bps, 5-year first window, walk-forward
+  + CPCV) and the build spec written: `docs/components/04_labels_validation.md`, with (default) items for Dom.
 
 ## Questions to ask Dom next session
 - Carried: duplicate `D-041` note; LLM size (Phase 8), whole vs fractional shares (Phase 6), same-session

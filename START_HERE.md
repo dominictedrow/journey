@@ -24,7 +24,12 @@
    → retire the Mac service (§10) → `WINDOWS_SETUP.md`. The gates restart counting on Windows after switchover.
    Before it: Dom turns on Docker "start at sign-in" and sets AC sleep/hibernate to never (§8).
 
+4. **Phase 4 questioning done early (D-050)**; spec `docs/components/04_labels_validation.md`. Build it after
+   the Phase 12 switchover and once Phase 3 closes. Dom first accepts or changes the items marked **(default)**.
+
 ### Open questions for Dom
+- [ ] Phase 4 spec (default) items: log excess returns, gap rule, close-only barrier check, no label before 63 days,
+      delisting return, stocks/crypto scored separately then pooled, top-decile long-only signal backtest
 - [x] Python pin widened to `<3.15`, re-locked (D-048).
 - [x] Data: rebuild on Windows. Scheduler: build it. Both in a separate session.
 - [ ] Carried from S08: duplicate `D-041` note; LLM size, shares, same-session rule, starting NAV, crypto volume source, short-history threshold
