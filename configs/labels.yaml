@@ -1,0 +1,10 @@
+# Labels (Phase 4, docs/components/04_labels_validation.md §4, D-050). Every number lives here.
+# Horizon is in rows of the asset's own daily series: XNYS sessions for equity/etf, calendar days for crypto.
+horizon: {equity: 5, etf: 5, crypto: 7}
+# Benchmark per class. null = cash (raw return). Crypto majors vs cash, other coins vs BTC (Q2).
+benchmark: {equity: SPY, etf: SPY}
+crypto_majors: [BTC, ETH, SOL]
+crypto_alt_benchmark: BTC
+sigma_span: 63            # EWMA span (days) of daily excess log-return vol
+sigma_min_periods: 63     # no label before this much history (default 4)
+barrier_mult: {equity: 1.5, etf: 1.5, crypto: 1.5}   # symmetric ±m·σ·√h, same for all classes (Q1)

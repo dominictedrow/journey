@@ -1,0 +1,18 @@
+# Validation harness (Phase 4, docs/components/04_labels_validation.md §5–8, D-050). Every number lives here.
+walk_forward:
+  first_train_end: 2020-12-31   # expanding window from the first row; first test block 2021-Q1 (Q3)
+  test_block_months: 3          # quarterly test blocks
+embargo_rows: 5                 # decision dates skipped after each test block (CPCV; harmless in walk-forward)
+cpcv: {n_blocks: 6, k_test: 2}  # 15 splits, 5 paths; model selection / overfitting checks only (Q8)
+holdout:
+  start: 2025-12-01   # sealed last 12 months, fixed date (Q4). Never slides
+  unlock: false       # go-live decision only; setting it needs a DECISIONS entry
+nw_lag: {equity: 4, etf: 4, crypto: 6}   # Newey-West lag = horizon - 1 (Q6)
+keep_bar: {min_mean_ic: 0.03, min_nw_t: 2.0}
+costs_bps_per_side: {equity: 10, etf: 10, crypto: 40}   # crypto overrides spec's 30 (Q5)
+cost_stress: [1, 2, 3]
+calibration_bins: 10
+backtest:
+  top_fraction: 0.10       # long the top decile per class (default 7)
+  periods_per_year: {equity: 252, etf: 252, crypto: 365}
+leak_ic_ceiling: 0.30      # an OOS IC above this is treated as leakage, not skill
