@@ -2,8 +2,7 @@
 
 > Build spec for Phase 4. Written from Dom's answers in [`docs/interrogation/04_labels_validation.md`](../interrogation/04_labels_validation.md) (S09, 2026-11-27).
 > Where this file and `docs/spec/system_spec_v2.md` disagree, this file wins. Decision: D-050.
-> Items marked **(default)** were not asked in the questioning. Claude picked them, and Dom accepts or
-> changes them before the build starts.
+> Items marked **(default)** were not asked in the questioning. Claude picked them; **Dom accepted all 7** (S09, D-051).
 
 ## 1. Purpose
 Give every later phase the same two things:
@@ -66,7 +65,8 @@ A label is *about* the future by definition, so the rule applies to when it may 
 ## 5. Splits (`qt/validation/splits.py`)
 ### 5.1 Walk-forward (all training, OOF set, final evaluation) (Q3, Q8)
 - Expanding window. The first training window is 2016-01-01 → 2020-12-31 and the first test block is
-  2021-Q1. Test blocks are calendar quarters, rolled up to the holdout boundary. That's about 19 folds.
+  2021-Q1. Test blocks are calendar quarters, rolled up to the holdout boundary: 20 folds, 2021-Q1 →
+  2025-Q4, with the last one cut at the holdout (2025-10-01 → 2025-11-30).
 - **Purge:** drop training rows whose label window [T, known_at] overlaps the test block.
 - **Embargo:** also drop training rows within 5 sessions after each test block. This matters only for
   folds that train after a test block, which never happens in walk-forward, but the shared code applies
@@ -131,7 +131,7 @@ portfolio to score:
 ## 9. Package layout
 ```
 qt/labels/      barrier.py (pure label math), build.py (job + backfill CLI), registry hookup
-qt/validation/  splits.py, holdout.py, metrics.py, costs.py, backtest.py, report.py
+qt/validation/  splits.py, holdout.py, metrics.py, costs.py, backtest.py, harness.py (run + report)
 src/qt/db/migrations/011_labels.sql
 configs/labels.yaml, configs/validation.yaml
 ```
@@ -173,3 +173,10 @@ configs/labels.yaml, configs/validation.yaml
 ## 13. Dependencies
 None new: numpy, pandas, scipy (via scikit-learn) cover the metrics. The Newey-West estimator is
 ~15 lines, so statsmodels isn't added.
+
+## 14. Build status (S09)
+Built early (D-051), with no DB rows: `qt/labels/barrier.py`, `qt/validation/{splits,holdout,metrics,costs,backtest,harness}.py`,
+`configs/labels.yaml`, `configs/validation.yaml`, `tests/test_labels.py` (21), `tests/test_validation.py` (21).
+Exit gate: 3 ✅ (toy reproduction), 4 ✅ (injected leak flagged; planted purge bug trips the assert), 5 ✅ (holdout
+guard, CPCV fence), 8 ✅ (804 passed, ruff clean). Still to do, after the Windows data rebuild: 1–2 (migration 011
+`labels` + backfill job), 6 (sample run on real data), 7 (`labels_daily` unattended).
