@@ -10,26 +10,27 @@
 |---|---|
 | **Phase** | Phase 3 exit gate still 6/7 (unchanged). This session moved dev to Windows, the new home (D-047) |
 | **Last session** | S09 ([handoff](docs/handoffs/2026-11-26_s09_windows_setup.md)) |
-| **Git** | S09 changes uncommitted (int64 earnings fix, DB host, `.env.example`, Python pin + lock, docs) |
+| **Git** | Pushed through `44373fc`; `8cba67b`, `0cb9bed` (docs) committed, not pushed; Phase 4 build uncommitted |
 | **Env** | Windows, conda `ai` (Python 3.14, pin `>=3.13,<3.15`, D-048), no venv. Docker DB + backup up, migrations 010 |
-| **Tests** | 762 passed on Windows (real keys in `.env`), ruff clean |
+| **Tests** | 804 passed on Windows (762 + 42 Phase 4), ruff clean |
 | **Service** | Still `com.qt.scheduler` on the Mac. Windows scheduler not built (Phase 12) |
 | **Data** | Windows DB empty. Mac DB has `features` 2016-01-01 → 2026-11-26 |
 
 ### Next exact task
 1. ~~Copy API keys into the Windows `.env`~~ done S09, 762 passed. ntfy push verified.
-2. Keep the Mac running the gate: criterion 7 after Fri 11-27, Mon 11-30, Tue 12-1; Phase 2's 5 days.
+2. ~~Mac gate runs~~ moot under D-049 (the gates restart on Windows). The Mac DB went down 11-27 00:49 ET:
+   restart Docker on the Mac or uninstall its service early (Dom's call).
 3. **Next session: build `docs/components/12_windows_migration.md`** (Phase 12 questioning done, D-049).
    Order: code changes + Windows `install_scheduler` (§5–6) → data backfill (§7) → `verify_setup.py` (§9)
    → retire the Mac service (§10) → `WINDOWS_SETUP.md`. The gates restart counting on Windows after switchover.
    Before it: Dom turns on Docker "start at sign-in" and sets AC sleep/hibernate to never (§8).
 
-4. **Phase 4 questioning done early (D-050)**; spec `docs/components/04_labels_validation.md`. Build it after
-   the Phase 12 switchover and once Phase 3 closes. Dom first accepts or changes the items marked **(default)**.
+4. **Phase 4 DB-free parts built early (D-051)**: labels, splits, holdout, metrics, costs, backtest, harness.
+   Gate items 3/4/5/8 pass. Left for after the Windows data rebuild: migration 011 `labels`, backfill,
+   `labels_daily`, a sample run on real data (spec §14).
 
 ### Open questions for Dom
-- [ ] Phase 4 spec (default) items: log excess returns, gap rule, close-only barrier check, no label before 63 days,
-      delisting return, stocks/crypto scored separately then pooled, top-decile long-only signal backtest
+- [x] Phase 4 spec (default) items: all 7 accepted (D-051).
 - [x] Python pin widened to `<3.15`, re-locked (D-048).
 - [x] Data: rebuild on Windows. Scheduler: build it. Both in a separate session.
 - [ ] Carried from S08: duplicate `D-041` note; LLM size, shares, same-session rule, starting NAV, crypto volume source, short-history threshold

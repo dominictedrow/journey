@@ -10,7 +10,7 @@
    **A:** Confirmed as in the spec (Dom, S09): BTC, ETH and SOL vs cash; every other coin vs BTC.
 3. **Walk-forward start:** when does the first training window end (e.g. 3 years minimum)? Should test blocks be quarterly?
    **A:** 5-year first window, quarterly test blocks (Dom, S09). Expanding window: train 2016-01-01 →
-   2020-12-31, first test block 2021-Q1, roll quarterly. That gives about 19 folds before a 12-month
+   2020-12-31, first test block 2021-Q1, roll quarterly. That gives 20 folds (the last cut at the holdout) before a 12-month
    holdout. 2020 is in-sample only. Purge + embargo as in the spec (5 days).
 4. **Final holdout:** seal the last 12 months and never touch them until the go-live decision (the vibe/trader pattern)?
    **A:** Yes, seal the last 12 months (Dom, S09). The boundary is fixed in config on the day Phase 4 is

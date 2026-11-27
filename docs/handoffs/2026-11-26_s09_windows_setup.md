@@ -75,7 +75,12 @@
   count, so restarting Docker on the Mac or uninstalling the Mac service early is Dom's call. The 17:17 ET
   `features_backfill` `.str` crash in the same feed is old: S05, fixed 10 min later in `70b05bf`.
 - Phase 4 questioning done early (Q1–Q8, D-050; Dom: crypto costs 40 bps, 5-year first window, walk-forward
-  + CPCV) and the build spec written: `docs/components/04_labels_validation.md`, with (default) items for Dom.
+  + CPCV) and the build spec written: `docs/components/04_labels_validation.md`.
+- Phase 4 DB-free parts built early (D-051, Dom accepted all 7 defaults): `qt/labels/barrier.py`,
+  `qt/validation/{splits,holdout,metrics,costs,backtest,harness}.py`, `configs/{labels,validation}.yaml`,
+  `LabelsCfg`/`ValidationCfg` in `config.py`. 42 new tests, including the exit-gate toy reproduction and the
+  injected-leak test. Suite **804 passed**, ruff clean. One test expectation was fixed during the build: under
+  pure noise CSCV gives PBO > 0.5, not ~0.5 (complementary halves), so the test asserts that property.
 
 ## Questions to ask Dom next session
 - Carried: duplicate `D-041` note; LLM size (Phase 8), whole vs fractional shares (Phase 6), same-session
