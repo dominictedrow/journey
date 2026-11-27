@@ -18,7 +18,18 @@ from typing import Any, Literal
 
 import yaml
 from dotenv import load_dotenv
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    NonNegativeFloat,
+    NonNegativeInt,
+    PositiveFloat,
+    PositiveInt,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 
 from qt.common.paths import CONFIG_DIR, ENV_FILE, visible_files
 
@@ -977,6 +988,59 @@ class FeaturesCfg(_Strict):
     survivorship: SurvivorshipCfg
 
 
+# ---------------------------------------------------------------- labels + validation (Phase 4)
+AssetClass = Literal["equity", "etf", "crypto"]
+
+
+class LabelsCfg(_Strict):
+    horizon: dict[AssetClass, PositiveInt]
+    benchmark: dict[Literal["equity", "etf"], str]
+    crypto_majors: list[str]
+    crypto_alt_benchmark: str
+    sigma_span: PositiveInt
+    sigma_min_periods: PositiveInt
+    barrier_mult: dict[AssetClass, PositiveFloat]
+
+
+class WalkForwardCfg(_Strict):
+    first_train_end: date
+    test_block_months: PositiveInt
+
+
+class CpcvCfg(_Strict):
+    n_blocks: PositiveInt
+    k_test: PositiveInt
+
+
+class HoldoutCfg(_Strict):
+    start: date
+    unlock: bool = False
+
+
+class KeepBarCfg(_Strict):
+    min_mean_ic: float
+    min_nw_t: float
+
+
+class SignalBacktestCfg(_Strict):
+    top_fraction: PositiveFloat
+    periods_per_year: dict[AssetClass, PositiveInt]
+
+
+class ValidationCfg(_Strict):
+    walk_forward: WalkForwardCfg
+    embargo_rows: NonNegativeInt
+    cpcv: CpcvCfg
+    holdout: HoldoutCfg
+    nw_lag: dict[AssetClass, NonNegativeInt]
+    keep_bar: KeepBarCfg
+    costs_bps_per_side: dict[AssetClass, NonNegativeFloat]
+    cost_stress: list[PositiveFloat]
+    calibration_bins: PositiveInt
+    backtest: SignalBacktestCfg
+    leak_ic_ceiling: PositiveFloat
+
+
 class Config(_Strict):
     db: DbCfg
     app: AppCfg
@@ -988,6 +1052,8 @@ class Config(_Strict):
     sic_to_gics: SicToGicsCfg
     cik_overrides: CikOverridesCfg
     sector_overrides: SectorOverridesCfg
+    labels: LabelsCfg
+    validation: ValidationCfg
 
 
 # ---------------------------------------------------------------- secrets
