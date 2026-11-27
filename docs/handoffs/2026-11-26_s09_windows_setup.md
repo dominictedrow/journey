@@ -60,8 +60,16 @@
 ## Next exact task
 1. Dom: copy API keys into the Windows `.env`; re-run the suite (expect 762 passed).
 2. Keep the Mac scheduler running for criterion 7 (Fri 11-27, Mon 11-30, Tue 12-1) and the Phase 2 gate.
-3. Separate session (Dom): rebuild the data on Windows by backfill (no Mac restore), and build the Windows
-   scheduler (pulled forward from Phase 12).
+3. Next session: build from `docs/components/12_windows_migration.md` (scheduler, data backfill,
+   `verify_setup.py`, Mac retirement, `WINDOWS_SETUP.md`).
+
+## Later in S09
+- Keys copied into `.env` by Dom. The pasted Mac `.env` brought back `localhost` DB URLs and the Mac's
+  password; blanked the URLs and set the Windows `qt` role password to match (both DBs were empty).
+  Full suite: **762 passed**, ruff clean.
+- ntfy test (`scripts/alert_test.py`): delivered and in the app; the banner was hidden by a phone setting
+  (priority-3 channel), so not a code issue.
+- Phase 12 questioning done (Q1–Q6, D-049) and the build spec written: `docs/components/12_windows_migration.md`.
 
 ## Questions to ask Dom next session
 - Carried: duplicate `D-041` note; LLM size (Phase 8), whole vs fractional shares (Phase 6), same-session

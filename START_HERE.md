@@ -12,15 +12,17 @@
 | **Last session** | S09 ([handoff](docs/handoffs/2026-11-26_s09_windows_setup.md)) |
 | **Git** | S09 changes uncommitted (int64 earnings fix, DB host, `.env.example`, Python pin + lock, docs) |
 | **Env** | Windows, conda `ai` (Python 3.14, pin `>=3.13,<3.15`, D-048), no venv. Docker DB + backup up, migrations 010 |
-| **Tests** | 756 passed + 6 that need Alpaca keys in `.env` (pass with them), ruff clean |
+| **Tests** | 762 passed on Windows (real keys in `.env`), ruff clean |
 | **Service** | Still `com.qt.scheduler` on the Mac. Windows scheduler not built (Phase 12) |
 | **Data** | Windows DB empty. Mac DB has `features` 2016-01-01 → 2026-11-26 |
 
 ### Next exact task
-1. Dom: copy the API keys from the Mac `.env` into the Windows `.env`, then re-run the suite (expect 762).
+1. ~~Copy API keys into the Windows `.env`~~ done S09, 762 passed. ntfy push verified.
 2. Keep the Mac running the gate: criterion 7 after Fri 11-27, Mon 11-30, Tue 12-1; Phase 2's 5 days.
-3. **Next session (Dom's call):** rebuild the data on Windows (fresh backfill, not a Mac restore) and build the
-   Windows scheduler (pulled forward from Phase 12).
+3. **Next session: build `docs/components/12_windows_migration.md`** (Phase 12 questioning done, D-049).
+   Order: code changes + Windows `install_scheduler` (§5–6) → data backfill (§7) → `verify_setup.py` (§9)
+   → retire the Mac service (§10) → `WINDOWS_SETUP.md`. The gates restart counting on Windows after switchover.
+   Before it: Dom turns on Docker "start at sign-in" and sets AC sleep/hibernate to never (§8).
 
 ### Open questions for Dom
 - [x] Python pin widened to `<3.15`, re-locked (D-048).
