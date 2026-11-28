@@ -1,0 +1,137 @@
+# Portfolio rules engine (Phase 5, docs/components/05_rules_engine.md, spec "Portfolio rules engine",
+# D-052/D-053/D-057). Every number the engine uses lives here; fractions of NAV unless named _pct.
+nav: 10000                               # backtest starting NAV (Q1)
+block_same_session_round_trip: true      # risk exits exempt (§6.4, Q2, D-002)
+
+allocation:                              # default split of NAV
+  cash: 0.15
+  equity: 0.595
+  crypto: 0.255
+
+modes:
+  normal: {cash_target: 0.15}
+  opportunity:
+    cash_floor: 0.10                     # the extra 5% goes only to the qualifying candidates
+    min_candidates: 2
+    min_c: 0.75
+    s_top_fraction: 0.10
+    max_stress_score: 1.0                # stress score < 1
+    max_hmm_stress: 0.30                 # HMM P(stress) < 0.3
+  risk_off:
+    cash_target: 0.25
+    enter_hmm_stress: 0.60               # HMM P(stress) > 0.6 ...
+    enter_stress_score: 2.0              # ... or stress score > 2
+    exit_hmm_stress: 0.40                # exit after P(stress) < 0.4 ...
+    exit_days: 5                         # ... for 5 straight days
+    active_equity_scale: 0.5             # active equity tiers cut 50%
+    crypto_risk_scale: 0.0               # crypto risk sleeve to 0; core untouched
+
+opportunity:                             # payback while in Opportunity mode (§6.3, Q5)
+  restore_days: 10
+  strength_high_days: 10
+  strength_gain_pct: 0.05
+
+# Tier budgets as fractions of NAV, slots, and the equal-slot weight (budget / slots).
+tiers:
+  anchors:    {sleeve: equity, budget: 0.113,  slots: 2, protected: true}
+  supports:   {sleeve: equity, budget: 0.173,  slots: 3, protected: true}
+  leaders:    {sleeve: equity, budget: 0.143,  slots: 4, protected: false}
+  standards:  {sleeve: equity, budget: 0.113,  slots: 5, protected: false}
+  satellites: {sleeve: equity, budget: 0.054,  slots: 3, protected: false}
+  asymmetric: {sleeve: any,    budget: 0.015,  slots: 1, protected: false}
+  crypto_core: {sleeve: crypto, budget: 0.1785, slots: 3, protected: true}
+  crypto_risk: {sleeve: crypto, budget: 0.0765, slots: 5, protected: false}
+crypto_core_weights: {BTC/USD: 0.102, ETH/USD: 0.051, SOL/USD: 0.0255}
+
+eligibility:
+  min_history_days: {equity: 252, crypto: 90}   # new entries only (§6.1, Q10)
+  anchors:
+    min_market_cap_usd: 200.0e9
+    max_vol_252d: 0.25
+    beta_range: [0.6, 1.1]
+    fcf_positive_quarters: 4
+    min_fcf_margin: 0.15
+    max_net_debt_ebitda: 2.0
+    min_quality_rank: 0.7
+    replace_after_fail_weeks: 2
+  leaders:    {min_c: 0.70, s_top_fraction: 0.10, min_momentum_rank: 0.6, min_quality_rank: 0.5}
+  standards:  {min_c: 0.62, s_top_fraction: 0.25}
+  satellites: {min_c: 0.60, s_top_fraction: 0.30, min_value_rank: 0.8}
+  crypto_risk: {min_c: 0.65, min_adv_30d_usd: 50.0e6}
+  asymmetric:
+    min_c: 0.75
+    s_top_fraction: 0.02
+    min_reward_risk: 3.0
+    min_move_vs_median: 2.0
+    catalyst_days: 5
+    min_news_shock_pct: 0.95
+
+supports:
+  bond: {default: SHY, goldilocks: IEF, deflation: TLT, hmm_stress: TLT}
+  commodity: {default: GLD, reflation: DBC}
+  broad: VTI
+  commodity_buy_max_p_sma200: 1.0        # buy/add only when price <= SMA200 ...
+  commodity_buy_max_mr_z: -1.0           # ... or mean-reversion z <= -1
+  hmm_stress_threshold: 0.60             # "HMM stress" for the TLT override
+  regime_read_every_weeks: 2             # §6.2, Q4
+  act_lag_weeks: 1
+  cadence_anchor: 2021-01-04             # a Monday; regime weeks are anchor + 2k weeks
+
+sizing:
+  max_slot_multiple: 1.5                 # cap each active name at 1.5x the equal-slot weight
+
+vol_target:
+  window_days: 63
+  max_vol: 0.16                          # above this, scale active + crypto risk ...
+  target_vol: 0.14                       # ... by k = 0.14 / sigma_p ...
+  min_k: 0.5                             # ... never below 0.5
+
+constraints:
+  max_single_stock: 0.08
+  max_single_altcoin: 0.0255
+  max_sector_of_equity_sleeve: 0.30      # broad ETFs exempt
+  redundancy_max_corr: 0.85
+  redundancy_window_days: 63
+  max_adv_fraction: {equity: 0.01, etf: 0.01, crypto: 0.005}
+  adv_window_days: {equity: 20, etf: 20, crypto: 1}
+  earnings_blackout_sessions: 3          # no new Standards/Satellites this close to earnings
+  min_trade: 0.0025
+  switching_hurdle: 0.08
+  hysteresis_exit_c: 0.50
+  hysteresis_exit_runs: 2
+
+exits:                                   # per tier; null = rule not used
+  leaders:     {trail_from_peak_pct: 0.25, signal_exit_c: 0.40, signal_exit_runs: 5}
+  standards:   {stop_atr: 2.5, trail_atr: 2.5, trail_after_gain_atr: 1.0, time_limit_sessions: 63,
+                min_hold_sessions: 10, signal_exit_c: 0.50, signal_exit_runs: 2}
+  satellites:  {stop_atr: 2.0, partial_at_atr: 3.0, partial_fraction: 0.5, trail_atr: 1.5,
+                time_limit_sessions: 21, signal_exit_c: 0.50, signal_exit_runs: 2}
+  asymmetric:  {stop_atr: 2.0, partial_at_atr: 3.0, partial_fraction: 0.5, trail_atr: 1.5,
+                time_limit_days: 7, signal_exit_c: 0.60, signal_exit_runs: 1}
+  crypto_risk: {stop_atr: 3.0, time_limit_days: 14, signal_exit_c: 0.50, signal_exit_runs: 2}
+
+bands:
+  core_rel: 0.20                         # core trades when weight leaves target +- max(20% of target,
+  core_abs: 0.005                        #   0.5pp of NAV), back to target, Monday cycle only
+  sleeve_drift: {equity: 0.05, crypto: 0.04}   # sleeves rebalance on this drift, any day
+
+order_cap: 8
+
+breakers:
+  daily_loss: 0.03                       # NAV down 3% in a day -> exits only next cycle
+  dd_scale: 0.10                         # drawdown 10% -> active + crypto risk at ...
+  dd_scale_factor: 0.5                   # ... 50%
+  dd_stops_only: 0.20                    # drawdown 20% -> stops only, manual reset
+  stale_feed_sessions: 1                 # critical feed older than this -> skip the cycle
+  disagree_max_std: 0.20                 # std of base-model P(up) above this -> halve the entry
+  disagree_scale: 0.5
+  max_order: 0.10                        # any single order above 10% of NAV -> reject
+  max_limit_dev: 0.05                    # limit price more than 5% from last trade -> reject
+
+backtest:
+  start: 2021-01-04
+  end: 2025-11-30
+  fill: vwap
+  fill_fallback: open
+  sensitivity_fills: [open]
+  fractional: true
