@@ -4,47 +4,43 @@
 
 ---
 
-## CURRENT CHECKPOINT: v18 / 2026-11-26 (Session 09, Windows setup)
+## CURRENT CHECKPOINT: v21 / 2026-11-28 (Session 13, Phase 4 labels build)
 
 | | |
 |---|---|
-| **Phase** | Phase 3 exit gate still 6/7 (unchanged). This session moved dev to Windows, the new home (D-047) |
-| **Last session** | S09 ([handoff](docs/handoffs/2026-11-26_s09_windows_setup.md)) |
-| **Git** | Pushed through `44373fc`; `8cba67b`, `0cb9bed` (docs) committed, not pushed; Phase 4 build uncommitted |
-| **Env** | Windows, conda `ai` (Python 3.14, pin `>=3.13,<3.15`, D-048), no venv. Docker DB + backup up, migrations 010 |
-| **Tests** | 804 passed on Windows (762 + 42 Phase 4), ruff clean |
-| **Service** | Still `com.qt.scheduler` on the Mac. Windows scheduler not built (Phase 12) |
-| **Data** | Windows DB empty. Mac DB has `features` 2016-01-01 → 2026-11-26 |
+| **Phase** | Phase 4: gates 1–6 and 8 pass. Open: 7 (`labels_daily` unattended for 3 sessions, from 11-30). Phase 12 gates 1 and 5 skipped (Dom) |
+| **Last session** | S13 ([handoff](docs/handoffs/2026-11-28_s13_labels_build.md)) |
+| **Git** | `manual-transformer` at `cd01e0d`; S10–S13 work uncommitted |
+| **Data** | `labels` 1,748,941 rows (migration 011, D-056); features 2016-01-01 → 2026-11-26 |
+| **Service** | Windows scheduler restarted 2026-11-28 09:25Z with `labels_daily` (19:30 ET). Missed 11-27/28 daily feeds caught up by hand |
+| **Tests** | 817 passed, ruff clean |
 
 ### Next exact task
-1. ~~Copy API keys into the Windows `.env`~~ done S09, 762 passed. ntfy push verified.
-2. ~~Mac gate runs~~ moot under D-049 (the gates restart on Windows). The Mac DB went down 11-27 00:49 ET:
-   restart Docker on the Mac or uninstall its service early (Dom's call).
-3. **Next session: build `docs/components/12_windows_migration.md`** (Phase 12 questioning done, D-049).
-   Order: code changes + Windows `install_scheduler` (§5–6) → data backfill (§7) → `verify_setup.py` (§9)
-   → retire the Mac service (§10) → `WINDOWS_SETUP.md`. The gates restart counting on Windows after switchover.
-   Before it: Dom turns on Docker "start at sign-in" and sets AC sleep/hibernate to never (§8).
-
-4. **Phase 4 DB-free parts built early (D-051)**: labels, splits, holdout, metrics, costs, backtest, harness.
-   Gate items 3/4/5/8 pass. Left for after the Windows data rebuild: migration 011 `labels`, backfill,
-   `labels_daily`, a sample run on real data (spec §14).
+1. Gate 7: check `labels_daily` ran `ok` on 11-30, 12-01 and 12-02. Phase 4 then closes.
+2. Phase 5 rules-engine build (`docs/components/05_rules_engine.md`), then EXP-001.
 
 ### Open questions for Dom
-- [x] Phase 4 spec (default) items: all 7 accepted (D-051).
-- [x] Python pin widened to `<3.15`, re-locked (D-048).
-- [x] Data: rebuild on Windows. Scheduler: build it. Both in a separate session.
-- [ ] Carried from S08: duplicate `D-041` note; LLM size, shares, same-session rule, starting NAV, crypto volume source, short-history threshold
+- [ ] Commit S10–S13 work?
+- [ ] m = 1.5 leaves ~84% of labels at 0: keep it, or revisit at the first model?
+- [ ] Alpaca paper reset to $10k (Dom, dashboard)
+- [ ] Carried: LLM size, crypto volume source
 
 ---
 
 ## Prior checkpoints
+### v20 / 2026-11-28 (Sessions 11–12, Phase 12 build)
+- Phase 12 gates 2, 3, 4, 6, 7 pass; Windows scheduler service, watchdog fix D-055, `verify_setup`, 814 passed. [Handoff](docs/handoffs/2026-11-28_s12_windows_build.md)
+### v19 / 2026-11-26 (Session 10, Phase 5 questioning)
+- Phase 5 Q1–Q10 (D-052), spec `docs/components/05_rules_engine.md`; defaults accepted in D-053. [Handoff](docs/handoffs/2026-11-26_s10_rules_questioning.md)
+### v18 / 2026-11-26 (Session 09, Windows setup)
+- Windows home in conda `ai` (D-047/D-048), Phase 12 + Phase 4 questioning (D-049/D-050), Phase 4 DB-free build (D-051), 804 passed. Mac DB down 11-27. [Handoff](docs/handoffs/2026-11-26_s09_windows_setup.md)
 ### v17 / 2026-11-27 (Session 08, Phase 3 exit gate check)
 - Exit gate 6/7; alert mute D-046 `c67453b`; scheduler PID 89957. [Handoff](docs/handoffs/2026-11-27_s08_exit_gate_check.md)
 
 ### v16 / 2026-11-26 (Session 07, Phase 3 build step 5c)
 - Survivorship (D-043, migration 010), rebuild verified, fundamentals v2 (D-045), `build --only`. Pushed through `c3ac2fa`. [Handoff](docs/handoffs/2026-11-26_s07_survivorship_step5c.md)
 ### v15 / 2026-11-26 (Session 05, Phase 3 build step 5b)
-- Build/matrix/jobs, migration 009, D-042; inflation v2 (D-041). `d8c37b4`/`70b05bf`/`153e9ad` on origin.
+- Build/matrix/jobs, migration 009, D-042; inflation v2 (D-041b). `d8c37b4`/`70b05bf`/`153e9ad` on origin.
 ### v14 / 2026-11-26 (Session 05, Phase 3 build step 5a)
 - Regime (quadrant, HMM, stress), normalization, masks, staleness (D-040). Pushed as `8bab645`/`97ba2f2`.
 ### v13 / 2026-11-26 (Session 04, Phase 3 build step 4b)

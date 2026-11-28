@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import argparse
 import logging
 import signal
 import sys
@@ -111,6 +112,7 @@ def build_scheduler(
     add(plan_stock_daily, _cron_et(sc.replan_et), "stock_daily_replan", [sched, runner, cal])
     fb, hm = settings.config.features.build, settings.config.features.regime.hmm
     add(runner.features_daily, _cron_et(fb.run_et), "features_daily")
+    add(runner.labels_daily, _cron_et(settings.config.labels.daily_et), "labels_daily")
     # first <weekday> of the month: APScheduler ANDs day and day_of_week
     add(runner.hmm_refit, _cron_et(hm.refit_et, day="1-7", day_of_week=hm.refit_weekday),
         "hmm_refit")  # fmt: skip
@@ -136,7 +138,10 @@ def main(argv: list[str] | None = None) -> int:
     from qt.common import logging as qtlog
     from qt.db import conn as dbconn
 
-    settings = config.load()
+    ap = argparse.ArgumentParser(description="Run the qt collector scheduler.")
+    ap.add_argument("--profile", choices=config.PROFILES, default=None,
+                    help="config profile (default: QT_PROFILE env, then the default profile)")
+    settings = config.load(profile=ap.parse_args(argv).profile)
     connect = lambda: dbconn.connect(settings)  # noqa: E731
     qtlog.setup(settings, connect=connect)
     if settings.profile != "paper":

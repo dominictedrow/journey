@@ -530,7 +530,7 @@ def _header(path: Path) -> str:
 def write_entries(path: Path, entries: list[dict[str, Any]]) -> None:
     clean = [{k: v for k, v in e.items() if v is not None and v is not False} for e in entries]
     body = yaml.safe_dump({"entries": clean}, sort_keys=False, allow_unicode=True, width=120)
-    path.write_text(_header(path) + body, encoding="utf-8")
+    path.write_text(_header(path) + body, encoding="utf-8", newline="\n")
 
 
 def merge_entries(

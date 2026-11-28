@@ -180,3 +180,11 @@ Built early (D-051), with no DB rows: `qt/labels/barrier.py`, `qt/validation/{sp
 Exit gate: 3 ✅ (toy reproduction), 4 ✅ (injected leak flagged; planted purge bug trips the assert), 5 ✅ (holdout
 guard, CPCV fence), 8 ✅ (804 passed, ruff clean). Still to do, after the Windows data rebuild: 1–2 (migration 011
 `labels` + backfill job), 6 (sample run on real data), 7 (`labels_daily` unattended).
+
+## 15. Build status (S13, D-056)
+Built: migration `011_labels.sql` (`labels`, `label_registry`), `qt/labels/build.py` (`python -m qt.labels.build
+--since/--until/--daily`), `labels_daily` in the scheduler (19:30 ET), `scripts/validation_sample.py`,
+`tests/test_labels_build.py`. Exit gate: 1 ✅ (011 applied, re-run no-op), 2 ✅ (1,748,941 rows 2016-01-04 →
+2026-11-21, registry row `triple_barrier` v1), 6 ✅ (`reports/validation/20261128T0924Z-validation-bc10/`,
+momentum stand-in: pooled IC +0.0135, NW t 1.28, drop), 8 ✅. Open: 7 (`labels_daily` unattended for 3
+sessions, counting from 2026-11-30).

@@ -1,7 +1,9 @@
 """Install the collector scheduler as a login service (component doc section 7).
 
 macOS: writes ``~/Library/LaunchAgents/com.qt.scheduler.plist`` (RunAtLoad, KeepAlive, logs to
-``logs/``) and loads it with ``launchctl bootstrap``. Windows (Task Scheduler) is Phase 12.
+``logs/``) and loads it with ``launchctl bootstrap``. Windows: registers the Task Scheduler task
+``service.windows.task_name`` (component doc 12 section 5) running ``pythonw.exe`` from the conda
+env that runs this installer.
 
     uv run python scripts/install_scheduler.py              # install + load (replaces old one)
     uv run python scripts/install_scheduler.py --dry-run    # print the plist only
@@ -17,7 +19,10 @@ import plistlib
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import xml.etree.ElementTree as ET
+from datetime import datetime
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -146,6 +151,131 @@ def status_macos() -> int:
     return 0
 
 
+# ---------------------------------------------------------------- Windows (Task Scheduler)
+TASK_NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
+
+
+def windows_cfg():
+    from qt.common import config
+
+    return config.load(profile="paper").config.app.service.windows
+
+
+def pythonw(exe: Path | None = None) -> Path:
+    """pythonw.exe next to the interpreter running this script (no console, so no window)."""
+    py = Path(exe or sys.executable)
+    pw = py.with_name("pythonw.exe")
+    if not pw.exists():
+        raise SystemExit(f"pythonw.exe not found next to {py}")
+    return pw
+
+
+def _user() -> str:
+    dom, user = os.environ.get("USERDOMAIN"), os.environ.get("USERNAME")
+    if not user:
+        raise SystemExit("USERNAME is not set; can't build the logon trigger")
+    return f"{dom}\\{user}" if dom else user
+
+
+def task_xml(cfg, pyw: Path, user: str) -> str:
+    """The task definition. Built with ElementTree, so no value is spliced into markup."""
+    ET.register_namespace("", TASK_NS)
+
+    def sub(parent: ET.Element, tag: str, text: str | None = None, **attrs: str) -> ET.Element:
+        e = ET.SubElement(parent, f"{{{TASK_NS}}}{tag}", attrs)
+        if text is not None:
+            e.text = text
+        return e
+
+    task = ET.Element(f"{{{TASK_NS}}}Task", {"version": "1.4"})
+    sub(sub(task, "RegistrationInfo"), "Description", "quant_trader collector scheduler (paper)")
+    triggers = sub(task, "Triggers")
+    trig = sub(triggers, "LogonTrigger")
+    sub(trig, "Enabled", "true")
+    sub(trig, "UserId", user)
+    sub(trig, "Delay", f"PT{cfg.logon_delay_min}M")
+    # Watchdog: a time trigger from install, re-firing every interval forever. IgnoreNew makes
+    # it a no-op while the scheduler runs and relaunches it if killed. RestartOnFailure covers
+    # only launch failures; a logon trigger's repetition only starts at a real sign-in (S12).
+    wd = sub(triggers, "TimeTrigger")
+    sub(wd, "StartBoundary", datetime.now().replace(microsecond=0).isoformat())
+    sub(wd, "Enabled", "true")
+    sub(sub(wd, "Repetition"), "Interval", f"PT{cfg.restart_interval_min}M")
+    pr = sub(sub(task, "Principals"), "Principal", id="Author")
+    sub(pr, "UserId", user)
+    sub(pr, "LogonType", "InteractiveToken")
+    sub(pr, "RunLevel", "LeastPrivilege")
+    st = sub(task, "Settings")
+    for tag, val in (
+        ("MultipleInstancesPolicy", "IgnoreNew"),
+        ("DisallowStartIfOnBatteries", "false"),
+        ("StopIfGoingOnBatteries", "false"),
+        ("AllowHardTerminate", "true"),
+        ("StartWhenAvailable", "true"),
+        ("RunOnlyIfNetworkAvailable", "false"),
+        ("AllowStartOnDemand", "true"),
+        ("Enabled", "true"),
+        ("Hidden", "false"),
+        ("RunOnlyIfIdle", "false"),
+        ("WakeToRun", "false"),
+        ("ExecutionTimeLimit", "PT0S"),
+        ("Priority", "7"),
+    ):
+        sub(st, tag, val)
+    rof = sub(st, "RestartOnFailure")
+    sub(rof, "Interval", f"PT{cfg.restart_interval_min}M")
+    sub(rof, "Count", str(cfg.restart_count))
+    ex = sub(sub(task, "Actions", Context="Author"), "Exec")
+    sub(ex, "Command", str(pyw))
+    sub(ex, "Arguments", "-m qt.orchestrator.scheduler --profile paper")
+    sub(ex, "WorkingDirectory", str(REPO))
+    return ET.tostring(task, encoding="unicode", xml_declaration=False)
+
+
+def _schtasks(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["schtasks", *args], capture_output=True, text=True, check=False)
+
+
+def install_windows(dry_run: bool) -> int:
+    cfg = windows_cfg()
+    xml = task_xml(cfg, pythonw(), _user())
+    if dry_run:
+        print(xml)
+        return 0
+    with tempfile.TemporaryDirectory() as d:  # schtasks wants UTF-16 for /XML
+        f = Path(d) / "task.xml"
+        f.write_text('<?xml version="1.0" encoding="UTF-16"?>\n' + xml, encoding="utf-16")
+        r = _schtasks("/Create", "/XML", str(f), "/TN", cfg.task_name, "/F")
+    if r.returncode != 0:
+        print(f"schtasks /Create failed: {(r.stderr or r.stdout).strip()}", file=sys.stderr)
+        return 1
+    r = _schtasks("/Run", "/TN", cfg.task_name)  # start now, don't wait for the next sign-in
+    print(
+        f"installed {cfg.task_name}"
+        + ("" if r.returncode == 0 else " (start failed; runs at logon)")
+    )
+    return 0
+
+
+def uninstall_windows() -> int:
+    name = windows_cfg().task_name
+    _schtasks("/End", "/TN", name)
+    r = _schtasks("/Delete", "/TN", name, "/F")
+    print(f"removed {name}" if r.returncode == 0 else f"{name} was not installed")
+    return 0
+
+
+def status_windows() -> int:
+    name = windows_cfg().task_name
+    r = _schtasks("/Query", "/TN", name, "/V", "/FO", "LIST")
+    if r.returncode != 0:
+        print(f"{name} is not installed")
+        return 1
+    keep = ("Status:", "Last Run Time:", "Last Result:", "Next Run Time:")
+    print("\n".join(ln.strip() for ln in r.stdout.splitlines() if ln.strip().startswith(keep)))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Install the qt collector scheduler service.")
     g = ap.add_mutually_exclusive_group()
@@ -161,7 +291,11 @@ def main(argv: list[str] | None = None) -> int:
             return status_macos()
         return install_macos(args.dry_run)
     if os.name == "nt":
-        raise NotImplementedError("Windows Task Scheduler registration is Phase 12")
+        if args.uninstall:
+            return uninstall_windows()
+        if args.status:
+            return status_windows()
+        return install_windows(args.dry_run)
     raise NotImplementedError(f"unsupported platform {sys.platform}")
 
 

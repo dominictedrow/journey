@@ -35,3 +35,12 @@ def test_retention_prunes_old_files(tmp_path):
     recent.write_text("{}\n")
     h.prune(today=now)
     assert not old.exists() and recent.exists()
+
+
+def test_no_console_handler_under_pythonw(settings, tmp_path, monkeypatch):
+    monkeypatch.setattr("sys.stderr", None)  # what pythonw.exe gives the process
+    qtlog.setup(settings, log_dir=tmp_path)
+    qt_handlers = [h for h in logging.getLogger().handlers if getattr(h, qtlog._QT_HANDLER, False)]
+    assert not any(type(h) is logging.StreamHandler for h in qt_handlers)
+    logging.getLogger("qt.test").info("still_logs")
+    assert "still_logs" in next(tmp_path.glob("qt_*.jsonl")).read_text()
