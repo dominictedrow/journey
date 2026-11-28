@@ -30,6 +30,11 @@ Legend: ✅ free, no key · 🔑 free with a key · ⚠️ fragile, unofficial o
 | News metadata backfill (optional) | GDELT DOC API | ✅ ⚠️ | none | 1 request per 5 s | URLs only, no text. Many old URLs are dead or paywalled |
 | Push alerts (D-016) | ntfy.sh public server (`POST https://ntfy.sh/<topic>`) | ✅ ⚠️ | none (the topic name acts as the secret) | Daily per-IP message cap on the free server, believed to be ~250/day but **unverified**. Confirm during the Phase 1 build | Anyone who knows the topic can read it, so use a long random `NTFY_TOPIC` in `.env`. Self-hosting is an option later |
 
+## Candidates (not in use yet)
+| Data | Source | Status | Auth | Limits | Notes |
+|---|---|---|---|---|---|
+| Political prediction-market probabilities (Phase 9d, D-057) | Polymarket Gamma API (`gamma-api.polymarket.com`, markets/events, tag filter) + CLOB `prices-history` (`clob.polymarket.com`) | ⚠️ unverified | none for read-only | unverified | Read-only data only; trading on Polymarket isn't part of the system. History depth for resolved markets, rate limits and terms must be checked when the collector is specced |
+
 ## ❌ Not free: flagged and NOT used
 | Item | Cost | Replacement |
 |---|---|---|
