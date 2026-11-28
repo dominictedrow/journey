@@ -1056,6 +1056,246 @@ class ValidationCfg(_Strict):
     leak_ic_ceiling: PositiveFloat
 
 
+# ---------------------------------------------------------------- rules.yaml (Phase 5)
+Frac = NonNegativeFloat  # a fraction of NAV (or of a budget); validated <= 1 where it matters
+TierName = Literal["anchors", "supports", "leaders", "standards", "satellites", "asymmetric",
+                   "crypto_core", "crypto_risk"]  # fmt: skip
+ACTIVE_TIERS = ("leaders", "standards", "satellites", "asymmetric", "crypto_risk")
+CORE_TIERS = ("anchors", "supports", "crypto_core")
+
+
+class AllocationCfg(_Strict):
+    cash: Frac
+    equity: Frac
+    crypto: Frac
+
+    @model_validator(mode="after")
+    def _sums_to_one(self) -> AllocationCfg:
+        if abs(self.cash + self.equity + self.crypto - 1.0) > 1e-9:
+            raise ValueError("allocation must sum to 1")
+        return self
+
+
+class NormalModeCfg(_Strict):
+    cash_target: Frac
+
+
+class OpportunityModeCfg(_Strict):
+    cash_floor: Frac
+    min_candidates: PositiveInt
+    min_c: Frac
+    s_top_fraction: Frac
+    max_stress_score: float
+    max_hmm_stress: Frac
+
+
+class RiskOffModeCfg(_Strict):
+    cash_target: Frac
+    enter_hmm_stress: Frac
+    enter_stress_score: float
+    exit_hmm_stress: Frac
+    exit_days: PositiveInt
+    active_equity_scale: Frac
+    crypto_risk_scale: Frac
+
+
+class ModesCfg(_Strict):
+    normal: NormalModeCfg
+    opportunity: OpportunityModeCfg
+    risk_off: RiskOffModeCfg
+
+
+class OpportunityPaybackCfg(_Strict):
+    restore_days: PositiveInt
+    strength_high_days: PositiveInt
+    strength_gain_pct: NonNegativeFloat
+
+
+class TierCfg(_Strict):
+    sleeve: Literal["equity", "crypto", "any"]
+    budget: Frac
+    slots: PositiveInt
+    protected: bool
+
+    @property
+    def slot_weight(self) -> float:
+        return self.budget / self.slots
+
+
+class AnchorEligCfg(_Strict):
+    min_market_cap_usd: PositiveFloat
+    max_vol_252d: PositiveFloat
+    beta_range: tuple[float, float]
+    fcf_positive_quarters: PositiveInt
+    min_fcf_margin: float
+    max_net_debt_ebitda: float
+    min_quality_rank: Frac
+    replace_after_fail_weeks: PositiveInt
+
+
+class LeaderEligCfg(_Strict):
+    min_c: Frac
+    s_top_fraction: Frac
+    min_momentum_rank: Frac
+    min_quality_rank: Frac
+
+
+class StandardEligCfg(_Strict):
+    min_c: Frac
+    s_top_fraction: Frac
+
+
+class SatelliteEligCfg(_Strict):
+    min_c: Frac
+    s_top_fraction: Frac
+    min_value_rank: Frac
+
+
+class CryptoRiskEligCfg(_Strict):
+    min_c: Frac
+    min_adv_30d_usd: PositiveFloat
+
+
+class AsymmetricEligCfg(_Strict):
+    min_c: Frac
+    s_top_fraction: Frac
+    min_reward_risk: PositiveFloat
+    min_move_vs_median: PositiveFloat
+    catalyst_days: PositiveInt
+    min_news_shock_pct: Frac
+
+
+class EligibilityCfg(_Strict):
+    min_history_days: dict[Literal["equity", "crypto"], PositiveInt]
+    anchors: AnchorEligCfg
+    leaders: LeaderEligCfg
+    standards: StandardEligCfg
+    satellites: SatelliteEligCfg
+    crypto_risk: CryptoRiskEligCfg
+    asymmetric: AsymmetricEligCfg
+
+
+class SupportsCfg(_Strict):
+    bond: dict[Literal["default", "goldilocks", "deflation", "hmm_stress"], str]
+    commodity: dict[Literal["default", "reflation"], str]
+    broad: str
+    commodity_buy_max_p_sma200: PositiveFloat
+    commodity_buy_max_mr_z: float
+    hmm_stress_threshold: Frac
+    regime_read_every_weeks: PositiveInt
+    act_lag_weeks: NonNegativeInt
+    cadence_anchor: date
+
+    @field_validator("cadence_anchor")
+    @classmethod
+    def _monday(cls, v: date) -> date:
+        if v.weekday() != 0:
+            raise ValueError("supports.cadence_anchor must be a Monday")
+        return v
+
+
+class SizingCfg(_Strict):
+    max_slot_multiple: PositiveFloat
+
+
+class VolTargetCfg(_Strict):
+    window_days: PositiveInt
+    max_vol: PositiveFloat
+    target_vol: PositiveFloat
+    min_k: Frac
+
+
+class ConstraintsCfg(_Strict):
+    max_single_stock: Frac
+    max_single_altcoin: Frac
+    max_sector_of_equity_sleeve: Frac
+    redundancy_max_corr: Frac
+    redundancy_window_days: PositiveInt
+    max_adv_fraction: dict[Literal["equity", "etf", "crypto"], Frac]
+    adv_window_days: dict[Literal["equity", "etf", "crypto"], PositiveInt]
+    earnings_blackout_sessions: NonNegativeInt
+    min_trade: Frac
+    switching_hurdle: Frac
+    hysteresis_exit_c: Frac
+    hysteresis_exit_runs: PositiveInt
+
+
+class TierExitCfg(_Strict):
+    """One tier's exit row; ``None`` means that rule doesn't apply to the tier."""
+
+    stop_atr: PositiveFloat | None = None
+    trail_atr: PositiveFloat | None = None
+    trail_after_gain_atr: NonNegativeFloat | None = None
+    trail_from_peak_pct: Frac | None = None
+    partial_at_atr: PositiveFloat | None = None
+    partial_fraction: Frac | None = None
+    time_limit_sessions: PositiveInt | None = None
+    time_limit_days: PositiveInt | None = None
+    min_hold_sessions: NonNegativeInt | None = None
+    signal_exit_c: Frac
+    signal_exit_runs: PositiveInt
+
+
+class BandsCfg(_Strict):
+    core_rel: Frac
+    core_abs: Frac
+    sleeve_drift: dict[Literal["equity", "crypto"], Frac]
+
+
+class BreakersCfg(_Strict):
+    daily_loss: Frac
+    dd_scale: Frac
+    dd_scale_factor: Frac
+    dd_stops_only: Frac
+    stale_feed_sessions: PositiveInt
+    disagree_max_std: Frac
+    disagree_scale: Frac
+    max_order: Frac
+    max_limit_dev: Frac
+
+
+class RulesBacktestCfg(_Strict):
+    start: date
+    end: date
+    fill: Literal["vwap", "open"]
+    fill_fallback: Literal["vwap", "open"]
+    sensitivity_fills: list[Literal["vwap", "open"]]
+    fractional: bool
+
+
+class RulesCfg(_Strict):
+    nav: PositiveFloat
+    block_same_session_round_trip: bool
+    allocation: AllocationCfg
+    modes: ModesCfg
+    opportunity: OpportunityPaybackCfg
+    tiers: dict[TierName, TierCfg]
+    crypto_core_weights: dict[str, Frac]
+    eligibility: EligibilityCfg
+    supports: SupportsCfg
+    sizing: SizingCfg
+    vol_target: VolTargetCfg
+    constraints: ConstraintsCfg
+    exits: dict[Literal["leaders", "standards", "satellites", "asymmetric", "crypto_risk"],
+                TierExitCfg]  # fmt: skip
+    bands: BandsCfg
+    order_cap: PositiveInt
+    breakers: BreakersCfg
+    backtest: RulesBacktestCfg
+
+    @model_validator(mode="after")
+    def _consistent(self) -> RulesCfg:
+        missing = set(TierName.__args__) - set(self.tiers)
+        if missing:
+            raise ValueError(f"rules.tiers is missing {sorted(missing)}")
+        core = self.tiers["crypto_core"]
+        if abs(sum(self.crypto_core_weights.values()) - core.budget) > 1e-9:
+            raise ValueError("crypto_core_weights must sum to tiers.crypto_core.budget")
+        if len(self.crypto_core_weights) != core.slots:
+            raise ValueError("crypto_core_weights needs one weight per crypto_core slot")
+        return self
+
+
 class Config(_Strict):
     db: DbCfg
     app: AppCfg
@@ -1069,6 +1309,7 @@ class Config(_Strict):
     sector_overrides: SectorOverridesCfg
     labels: LabelsCfg
     validation: ValidationCfg
+    rules: RulesCfg
 
 
 # ---------------------------------------------------------------- secrets
