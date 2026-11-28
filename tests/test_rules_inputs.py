@@ -102,3 +102,38 @@ def test_real_build_2024_session(real_conn, settings, capsys):
     assert inp.regime.quadrant in {"goldilocks", "reflation", "stagflation", "deflation"}
     f = b.fills([sess])
     assert {"vwap", "open", "asset_class"} <= set(f.columns) and len(f) > 400
+
+
+def test_pivot_wide_last_is_by_input_order_after_stable_sort():
+    long = pd.DataFrame({"date": pd.to_datetime(["2024-01-02", "2024-01-02", "2024-01-01"]),
+                         "asset_id": [1, 1, 1], "value": [1.0, 2.0, 0.0]})  # fmt: skip
+    assert list(inputs.pivot_wide(long)[1]) == [0.0, 2.0]  # order-independent of date shuffling
+
+
+def test_fill_rows_excludes_unknown_asset_classes():
+    bars = pd.DataFrame({
+        "asset_id": [1, 2], "asset_class": ["equity", "index"],
+        "date": pd.to_datetime(["2024-06-10", "2024-06-10"]),
+        "open": [1.0, 2.0], "vwap": [1.5, 2.5]})  # fmt: skip
+    f = inputs.fill_rows(bars, [date(2024, 6, 7)], lambda s: date(2024, 6, 10))
+    assert list(f.index.get_level_values("asset_id")) == [1]
+
+
+def test_real_build_never_reads_the_holdout(real_conn):
+    cfg = config.load(profile="dev").config
+    hs = cfg.validation.holdout.start
+    last = date(hs.year, hs.month, hs.day) - pd.Timedelta(days=3)
+    b = inputs.InputBuilder(real_conn, cfg, last, last)
+    assert (b.bars["ts"] < pd.Timestamp(hs, tz="UTC")).all()
+    for f in b.feat.values():
+        assert f.empty or f.index.max() < pd.Timestamp(hs)
+    assert b.px.index.max() < pd.Timestamp(hs) + pd.Timedelta(days=1)
+
+
+def test_px_ffill_stops_after_max_staleness():
+    # the limit math used in _derive: a bar is carried at most ceil(N * 7 / 5) calendar days
+    n = 5
+    lim = -(-n * 7 // 5)
+    days = pd.date_range("2024-01-01", periods=30)
+    px = pd.Series([1.0] + [np.nan] * 29, index=days).ffill(limit=lim)
+    assert px.notna().sum() == lim + 1 and np.isnan(px.iloc[lim + 1])

@@ -61,6 +61,7 @@ class _Targets:
 
 def run_cycle(inp: EngineInput, cfg: RulesCfg) -> CycleResult:
     cands, prices = inp.candidates, inp.prices
+    orig_positions = dict(inp.book.positions)
     log: dict = {"session": inp.session.isoformat(), "monday": inp.is_monday_cycle}
     blocked: list[Blocked] = []
     current = inp.book.weights(prices)
@@ -137,14 +138,16 @@ def run_cycle(inp: EngineInput, cfg: RulesCfg) -> CycleResult:
     scale_eq = md.active_equity_scale * br.active_scale
     scale_cr = md.crypto_risk_scale * br.active_scale
     disagree = breakers.disagreement_scale(cands, cfg)
-    held_active = {a for a, p in positions.items() if p.tier in ACTIVE_TIERS}
+    # a held active name that became an Anchor/Support is core now: sized once, by the core rule
+    held_active = {a for a, p in positions.items() if p.tier in ACTIVE_TIERS
+                   and a not in core.index}  # fmt: skip
     for tier in ACTIVE_TIERS:
         scale = scale_cr if tier == "crypto_risk" else scale_eq
         if tier == "asymmetric" and md.mode is Mode.RISK_OFF:
             scale = 0.0
         held = [a for a in held_active if positions[a].tier == tier and a not in t.locked]
         new = [int(a) for a in tier_of.index[tier_of == tier] if int(a) not in positions]
-        held_c = cands["c"].reindex(held).dropna()
+        held_c = cands["c"].reindex(held)  # NaN-c holdings still occupy their slot
         new_c = cands["c"].reindex(new).dropna()
         entries, swaps = constraints.switching_hurdle(new_c, held_c, cfg.tiers[tier].slots, cfg)
         for _new_id, old_id in swaps:
@@ -153,24 +156,28 @@ def run_cycle(inp: EngineInput, cfg: RulesCfg) -> CycleResult:
         members = [a for a in held if a not in t.locked] + list(entries) + [n for n, _ in swaps]
         if not members:
             continue
-        w = sizing.active_weights(tier, cands["c"].reindex(members),
-                                  cands["sigma_63d"].reindex(members), cfg, scale)  # fmt: skip
+        c_m, sig_m = cands["c"].reindex(members), cands["sigma_63d"].reindex(members)
+        w = sizing.active_weights(tier, c_m, sig_m, cfg, scale)
+        w_raw = w if scale >= 1.0 else sizing.active_weights(tier, c_m, sig_m, cfg, 1.0)
+        cap = cfg.sizing.max_slot_multiple * cfg.tiers[tier].slot_weight
         swapped_in = {n for n, _ in swaps}
         for aid in members:
-            wi = float(w.get(aid, 0.0))
+            wi, wu = float(w.get(aid, 0.0)), float(w_raw.get(aid, 0.0))
             if aid in positions:
-                why = _reduction_reason(md.mode, br, scale) if wi < current.get(aid, 0) else \
-                    Reason.REBAL_SIZING  # fmt: skip
-                t.set(aid, wi, why)
+                cur = float(current.get(aid, 0.0))
+                if wu <= 0.0:  # no edge (c <= 0.5 or NaN): hold, never add. Only exits.py sells it
+                    wu, wi = min(cur, cap), min(cur, cap * scale)
+                # a risk label only when the scale (not c) is what cut the name
+                risk = wi < cur - 1e-12 and wu >= cur - 1e-9  # unscaled would not have cut it
+                t.set(aid, wi, _reduction_reason(md.mode, br) if risk else Reason.REBAL_SIZING)
             else:
-                ds = float(disagree.get(aid, 1.0))
+                ds = float(disagree.get(aid, 1.0))  # the scale lives in the weight, not the reason
                 why = (
                     Reason.ENTRY_SWITCH
                     if aid in swapped_in
                     else (Reason.ENTRY_ASYM if tier == "asymmetric" else Reason.ENTRY_TIER)
                 )
-                t.set(aid, wi * ds, Reason.RISK_DISAGREE if ds < 1 else why)
-        # held names the sizing gave nothing (edge e = 0) drop out via the formula's 0 weight
+                t.set(aid, wi * ds, why)
 
     # Opportunity mode: the extra cash (target - floor) goes only to the qualifying candidates,
     # on day 1
@@ -186,13 +193,17 @@ def run_cycle(inp: EngineInput, cfg: RulesCfg) -> CycleResult:
     if k < 1.0:
         for aid in list(t.w):
             tier = _tier(aid, positions, tier_of)
-            if tier in ACTIVE_TIERS and t.w[aid] > 0:
-                t.set(aid, t.w[aid] * k, Reason.RISK_VOL_TARGET)
+            if tier in ACTIVE_TIERS and t.w[aid] > 0 and aid not in core.index:
+                nw = t.w[aid] * k
+                cut = aid in positions and nw < float(current.get(aid, 0.0)) - 1e-12
+                t.set(
+                    aid, nw, Reason.RISK_VOL_TARGET if cut else t.why.get(aid, Reason.REBAL_SIZING)
+                )
 
     # risk-off: crypto risk and asymmetric to 0 already via scale; tag the cuts
     # --- Opportunity payback (§6.3)
     if md.mode is Mode.OPPORTUNITY and state.opportunity_day > 1:
-        _opportunity_payback(t, inp, md, positions, current, state.opportunity_day, cfg)
+        _opportunity_payback(t, inp, md, positions, tier_of, current, state.opportunity_day, cfg)
 
     # --- breaker gates on buys
     if br.exits_only or br.stops_only:
@@ -242,10 +253,12 @@ def run_cycle(inp: EngineInput, cfg: RulesCfg) -> CycleResult:
             notional=abs(float(d)) * nav, reason=why, priority=_priority(why),
             c=float(cands["c"].get(aid)) if aid in cands.index else None,
         )  # fmt: skip
-        bad = breakers.order_sanity(o, nav, float(prices.get(aid, float("nan"))), None, cfg)
-        if bad is not None:
-            blocked.append(Blocked(aid, bad, f"{o.notional:.2f}"))
-            continue
+        # fat-finger guard: a buy above max_order x NAV is clipped (the rest comes on later cycles).
+        # Sells (risk exits and full exits above all) are never clipped or rejected.
+        top = cfg.breakers.max_order * nav
+        if side == "buy" and o.notional > top + 1e-9:
+            o = replace(o, target_weight=cur + cfg.breakers.max_order, notional=top)
+            blocked.append(Blocked(aid, Reason.BLOCK_SANITY, f"clipped to {top:.2f}"))
         orders.append(o)
     orders.sort(key=_order_key)
     kept, cut = orders[: cfg.order_cap], orders[cfg.order_cap :]
@@ -253,13 +266,27 @@ def run_cycle(inp: EngineInput, cfg: RulesCfg) -> CycleResult:
 
     # --- step 10: post-trade book must keep cash >= the mode's floor; drop buys from the back
     kept.sort(key=lambda o: (o.side != "sell", _order_key(o)))
-    while _cash_after(kept, current) < md.cash_floor - 1e-9:
+    # the asymmetric slot may dip below the mode's floor, but never below opportunity.cash_floor
+    hard_floor = min(md.cash_floor, cfg.modes.opportunity.cash_floor)
+
+    def short() -> bool:
+        cash = _cash_after(kept, current)
+        asym = sum(o.delta_weight for o in kept if o.reason is Reason.ENTRY_ASYM)
+        return cash + asym < md.cash_floor - 1e-9 or cash < hard_floor - 1e-9
+
+    while short():
         buys = [o for o in kept if o.side == "buy"]
         if not buys:
             break
         drop = buys[-1]
         kept.remove(drop)
         blocked.append(Blocked(drop.asset_id, Reason.BLOCK_CASH_FLOOR, drop.reason.value))
+
+    # partial_taken only for partials that really go out (the cap may cut them; retry next cycle)
+    sold_partial = {o.asset_id for o in kept if o.reason is Reason.STOP_PARTIAL}
+    for aid, p in positions.items():
+        if p.partial_taken and aid not in sold_partial and aid in orig_positions:
+            positions[aid] = replace(p, partial_taken=orig_positions[aid].partial_taken)
 
     final = current.copy()
     for o in kept:
@@ -274,7 +301,8 @@ def _order_key(o: ProposedOrder) -> tuple:
     if o.priority in (1, 2):
         return (o.priority, -o.current_weight, o.asset_id)
     if o.priority == 5:
-        return (o.priority, -(o.c or 0.0), -o.target_weight, o.asset_id)
+        c = 0.0 if o.c is None or o.c != o.c else o.c  # NaN would make the sort input-ordered
+        return (o.priority, -c, -o.target_weight, o.asset_id)
     return (o.priority, -abs(o.delta_weight), o.asset_id)
 
 
@@ -285,7 +313,7 @@ def _cash_after(orders: list[ProposedOrder], current: pd.Series) -> float:
     return 1.0 - float(w.sum())
 
 
-def _reduction_reason(mode: Mode, br, scale: float) -> Reason:
+def _reduction_reason(mode: Mode, br) -> Reason:
     if mode is Mode.RISK_OFF:
         return Reason.RISK_OFF
     if br.active_scale < 1.0:
@@ -317,7 +345,7 @@ def _sleeve_drift(current: pd.Series, held_tier: pd.Series, cfg: RulesCfg, sleev
     return out
 
 
-def _opportunity_payback(t: _Targets, inp: EngineInput, md, positions, current: pd.Series,
+def _opportunity_payback(t: _Targets, inp: EngineInput, md, positions, tier_of, current: pd.Series,
                          day: int, cfg: RulesCfg) -> None:  # fmt: skip
     """§6.3: while cash owes the gap, hold back new entries (OPP_NATURAL), trim strength, and on the
     last day force-trim the lowest-c active names (standards, satellites, then leaders)."""
@@ -328,7 +356,11 @@ def _opportunity_payback(t: _Targets, inp: EngineInput, md, positions, current: 
 
     if gap() <= 1e-12:
         return
-    for aid in [a for a in t.w if a not in positions and t.w[a] > 0]:  # no redeployment
+    for aid in [
+        a
+        for a in t.w
+        if a not in positions and t.w[a] > 0 and _tier(a, positions, tier_of) in ACTIVE_TIERS
+    ]:  # no redeployment (not core)
         t.set(aid, 0.0, Reason.OPP_NATURAL)
     active = [a for a, p in positions.items() if p.tier in EQUITY_ACTIVE + ("crypto_risk",)
               and a not in t.locked and t.w.get(a, 0) > 0]  # fmt: skip

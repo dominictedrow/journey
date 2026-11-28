@@ -131,7 +131,9 @@ universe:
   membership_start: "2016-01-01"
   extra_etfs: [SPY, QQQ, VNQ, XLB, XLC, XLE, XLF, XLI, XLK, XLP, XLRE, XLU, XLV, XLY,
                # Phase 3 top-up (D-033): TLT for stock-bond corr; risk-appetite ratios
-               TLT, IEF, HYG, IWM, RSP, SOXX, KRE, EEM]
+               TLT, IEF, HYG, IWM, RSP, SOXX, KRE, EEM,
+               # Supports picks (D-059): bond default, commodity default + reflation, broad
+               SHY, GLD, DBC, VTI]
 
 # Identity overrides (D-035). Alpaca serves a symbol's history for whoever holds the symbol
 # *today*, so a delisted member whose symbol was reused carries another company's bars. Per

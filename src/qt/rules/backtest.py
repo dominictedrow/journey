@@ -34,6 +34,9 @@ class BacktestRun:
     modes: pd.Series  # engine mode per cycle
     cap_cuts: pd.Series  # BLOCK_ORDER_CAP count per cycle
     reasons: Counter  # reason code -> count (filled orders and blocked orders)
+    cash: pd.Series  # cash / NAV by decision session, after that cycle's fills (0 on the last)
+    cash_skipped: int = 0  # buys scaled down or dropped because cash would go negative
+    delists: int = 0  # held names force-liquidated for want of a price (reason "DELIST")
 
 
 def _price(fills: pd.DataFrame, key: tuple, fill_col: str) -> tuple[float, bool]:
@@ -60,13 +63,30 @@ def run_backtest(
     nav0 = float(cfg.rules.nav)
     book = Book(cash=nav0, peak_nav=nav0, prev_nav=nav0)
     state, bought, prev = EngineState(), frozenset(), None
-    navs, modes, cuts, rows = {}, {}, {}, []
+    haircut, last_px, rows_delist = float(cfg.rules.backtest.delist_haircut), {}, []
+    n_skip = 0
+    navs, modes, cuts, rows, cashes = {}, {}, {}, [], {}
     reasons: Counter = Counter()
     for i, t in enumerate(sessions):
         days = (t - prev).days if prev else 0
         pos = {a: replace(p, sessions_held=p.sessions_held + 1, days_held=p.days_held + days)
                for a, p in book.positions.items()}  # fmt: skip
-        inp = build_input(t, replace(book, positions=pos), state, bought)
+        book = replace(book, positions=pos)
+        inp = build_input(t, book, state, bought)
+        liquidated = False
+        for a in list(pos):  # a held name with no price: delisted, liquidate at the last close
+            px_t = float(inp.candidates["price"].reindex([a]).iloc[0])
+            if math.isnan(px_t):
+                p = pos.pop(a)
+                lp = last_px.get(a, p.entry_price) * (1 - haircut)
+                book = replace(book, cash=book.cash + p.qty * lp, positions=pos)
+                liquidated = True
+                rows_delist.append((t, a, "sell", p.qty, lp, p.qty * lp, 0.0, "DELIST", False))
+                log.warning("%s asset %s: no price, delisted; liquidated at %.4f", t, a, lp)
+            else:
+                last_px[a] = px_t
+        if liquidated:
+            inp = build_input(t, book, state, bought)
         res = run_cycle(inp, cfg.rules)
         state, prev = res.state, t
         nav = inp.book.nav(inp.prices)
@@ -101,7 +121,15 @@ def run_backtest(
                     qty = o.notional / px
                     positions[aid] = replace(p, qty=p.qty - qty)
             else:
-                qty = o.notional / px
+                rate = cost_rate(cls, cfg.validation, cost_stress)
+                room = max(cash, 0.0) / (1 + rate)  # notional affordable with its cost
+                if o.notional > room + 1e-9:
+                    n_skip += 1
+                    log.warning("%s asset %s: buy %.2f exceeds cash, %s", t, aid, o.notional,
+                                "scaled down" if room > 1e-9 else "skipped")
+                    if room <= 1e-9:
+                        continue
+                qty = min(o.notional, room) / px
                 if aid in positions:
                     p = positions[aid]
                     q = p.qty + qty
@@ -118,8 +146,11 @@ def run_backtest(
             rows.append((fill_day, aid, o.side, qty, px, notional, cost, o.reason.value, fb))
             reasons[o.reason.value] += 1
         book, bought = replace(book, cash=cash, positions=positions), frozenset(new)
+        cashes[t] = cash / nav if nav > 0 else 0.0  # ponytail: marked at T prices, not fill prices
+    rows = sorted(rows + rows_delist, key=lambda r: r[0])
     return BacktestRun(pd.Series(navs, dtype=float), pd.DataFrame(rows, columns=FILL_COLS),
-                       pd.Series(modes, dtype=object), pd.Series(cuts, dtype=int), reasons)
+                       pd.Series(modes, dtype=object), pd.Series(cuts, dtype=int), reasons,
+                       pd.Series(cashes, dtype=float), n_skip, len(rows_delist))
 
 
 def summarize(run: BacktestRun, periods_per_year: int = 252) -> dict:
@@ -135,6 +166,7 @@ def summarize(run: BacktestRun, periods_per_year: int = 252) -> dict:
         "mode_days": dict(Counter(run.modes)),
         "reasons": dict(run.reasons),
         "cap_cuts": int(run.cap_cuts.sum()),
+        "cash_skipped_buys": run.cash_skipped, "delists": run.delists,
         "fallback_fills": int(f.fallback.sum()),
         "zero_share_buys": int((buys.qty < 1.0).sum()),
         "rounding_loss_usd": float(frac.sum()),

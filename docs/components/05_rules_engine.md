@@ -143,8 +143,11 @@ codes (when an order is clipped) go in `proposed_orders.rule_checks` jsonb (no m
 ## 8. Momentum baseline (`MomentumBaseline`) (defaults accepted by Dom, S13, D-057)
 - **s (equities):** `comp_momentum` (mean universe rank of `mom_12_1` and `ret_63d`, from Phase 3).
 - **s (crypto):** percentile rank of `ret_63d` across the tradable coins at T.
-- **c:** calibrated P(up) = P(triple-barrier label = +1 | s), fitted with isotonic regression
-  (`sklearn.isotonic`) on the walk-forward training folds from the Phase 4 harness, per asset class. Each
+- **c:** calibrated P(up | a barrier was hit) = P(label = +1 | label != 0, s) (D-059, superseding the
+  P(label = +1) form: 84% of labels are 0, so that c stayed near the base rate and 2c-1 was never
+  positive). Fitted with isotonic regression (`sklearn.isotonic`) on the decisive (label != 0) rows of the
+  walk-forward training folds from the Phase 4 harness, per asset class; `min_train_rows` counts decisive
+  rows; c is predicted for every test row, label-0 rows included. Each
   test block's c comes from the model fitted on the folds before it (out-of-fold, no lookahead). Before
   the first test block (2021-Q1) there's no c, so the backtest starts on 2021-01-04.
 - No `p_up_std` → the disagreement breaker is inactive for the baseline. The asymmetric slot needs a

@@ -72,6 +72,7 @@ def pivot_wide(long: pd.DataFrame, date_col: str = "date") -> pd.DataFrame:
     """Long ``date, asset_id, value`` -> wide frame (date index, asset_id columns)."""
     if long.empty:
         return pd.DataFrame(dtype=float)
+    long = long.sort_values([date_col, "asset_id"], kind="stable")  # ties keep the input order
     w = long.drop_duplicates([date_col, "asset_id"], keep="last")
     return w.pivot(index=date_col, columns="asset_id", values="value").sort_index()
 
@@ -120,7 +121,7 @@ def fill_rows(bars: pd.DataFrame, sessions, next_session) -> pd.DataFrame:
     fd = fill_dates(sessions, next_session)
     parts = []
     for cls, mask in (("crypto", bars["asset_class"] == "crypto"),
-                      ("equity", bars["asset_class"] != "crypto")):  # fmt: skip
+                      ("equity", bars["asset_class"].isin(["equity", "etf"]))):  # fmt: skip
         m = fd.rename(columns={cls: "date"})[["decision_session", "date"]]
         parts.append(m.merge(bars[mask], on="date"))
     out = pd.concat(parts, ignore_index=True)
@@ -142,6 +143,10 @@ class InputBuilder:
         self.cal = TradingCalendar(cfg.calendar)
         lo = start - timedelta(days=ic.warmup_days)
         hi = end + timedelta(days=ic.fill_lookahead_days)
+        ho = cfg.validation.holdout  # the sealed holdout is never read: clip every upper bound
+        self._cap = None if ho.unlock else pd.Timestamp(ho.start, tz="UTC")
+        if self._cap is not None:
+            hi = min(hi, ho.start)
         self.sessions = self.cal.sessions(lo, hi)
         self._first_week = first_sessions_of_week(self.sessions)
         self.assets = finputs.load_assets(conn).set_index("asset_id")
@@ -157,12 +162,18 @@ class InputBuilder:
         rows = conn.execute("SELECT asset_id, alpaca_tradable FROM assets").fetchall()
         return pd.Series(dict(rows), dtype=bool)
 
+    def _clip(self, t: pd.Timestamp) -> pd.Timestamp:
+        """Upper bound of a released_at load: never at or past the sealed holdout."""
+        return t if self._cap is None else min(t, self._cap - pd.Timedelta(microseconds=1))
+
     def _t(self, d: date) -> pd.Timestamp:
         return decision_time(d, self.run_et)
 
     def _load_features(self, conn, lo: date, end: date) -> None:
         ic = self.rc.inputs
         t0, t1 = self._t(lo) - pd.Timedelta(days=1), self._t(end) + pd.Timedelta(hours=1)
+        if self._cap is not None:
+            t1 = min(t1, self._cap)  # asof < holdout.start
         self.feat: dict[str, pd.DataFrame] = {}
         self.reg: dict[str, pd.Series] = {}
         for name in FEATURE_NAMES + REGIME_NAMES:
@@ -170,9 +181,10 @@ class InputBuilder:
             null = "asset_id IS NULL" if name in REGIME_NAMES else "asset_id IS NOT NULL"
             rows = conn.execute(
                 "SELECT asof, asset_id, value FROM features WHERE feature_name = %s "
-                f"AND feature_version = %s AND {null} AND asof >= %s AND asof <= %s",
+                f"AND feature_version = %s AND {null} AND asof >= %s AND asof < %s",
                 (name, ver, t0.to_pydatetime(), t1.to_pydatetime())).fetchall()  # fmt: skip
             df = pd.DataFrame(rows, columns=["asof", "asset_id", "value"])
+            df = df.sort_values("asof", kind="stable")  # the newest build of a date is "last"
             df["date"] = asof_dates(df["asof"]) if len(df) else pd.Series(dtype="datetime64[ns]")
             if name in REGIME_NAMES:
                 self.reg[name] = df.drop_duplicates("date", keep="last").set_index("date")["value"]
@@ -207,7 +219,7 @@ class InputBuilder:
         self.bars = df
 
     def _load_membership(self, conn, end: date) -> None:
-        m = finputs.load_membership(conn, self._t(end).to_pydatetime(), "SPX")
+        m = finputs.load_membership(conn, self._clip(self._t(end)).to_pydatetime(), "SPX")
         self._mem_rel = sorted(m["released_at"].unique())  # tz-aware Timestamps
         self._mem = m
         self._mem_cache: dict[int, set[int]] = {}
@@ -222,7 +234,7 @@ class InputBuilder:
         """Per equity asset one snapshot per filing release time (>= the last one before start)."""
         fc = self.cfg.features.fundamentals
         eq = self.assets.index[self.assets["asset_class"] == "equity"]
-        facts = finputs.load_fundamentals(conn, self._t(end).to_pydatetime(),
+        facts = finputs.load_fundamentals(conn, self._clip(self._t(end)).to_pydatetime(),
                                           fund.tags_used(fc), list(eq))  # fmt: skip
         t_lo = self._t(start).value
         tl_by: dict[int, pd.DataFrame] = {}
@@ -257,7 +269,10 @@ class InputBuilder:
         days = pd.date_range(lo, end + timedelta(days=1))
         b = self.bars
         px = b.pivot(index="key", columns="asset_id", values="close").sort_index()
-        self.px = px.reindex(days.union(px.index)).ffill().reindex(days)
+        # ponytail: the limit is in calendar days (sessions x 7/5, covers a weekend); exact
+        # session counting if a holiday-heavy gap ever matters
+        lim = -(-ic.max_price_staleness_sessions * 7 // 5)
+        self.px = px.reindex(days.union(px.index)).ffill(limit=lim).reindex(days)
         dv = (b["close"] * b["volume"]).rename("v")
         dvw = b.assign(v=dv).pivot(index="key", columns="asset_id", values="v").sort_index()
         sess_idx = pd.DatetimeIndex(pd.to_datetime(self.sessions))

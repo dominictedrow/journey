@@ -3,14 +3,17 @@
 
 from dataclasses import replace
 from datetime import UTC, date, datetime
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from qt.common.config import load
-from qt.rules.engine import _priority, run_cycle
+from qt.rules import tiers as tiers_mod
+from qt.rules.engine import _opportunity_payback, _order_key, _priority, _Targets, run_cycle
 from qt.rules.reasons import Reason
-from qt.rules.types import Book, EngineInput, EngineState, Mode, Position, Regime
+from qt.rules.types import Book, EngineInput, EngineState, Mode, Position, ProposedOrder, Regime
 
 CFG = load().config.rules
 FIXED = {900: "SHY", 901: "GLD", 902: "VTI", 903: "IEF", 904: "TLT", 905: "DBC",
@@ -117,8 +120,8 @@ def test_risk_off_cuts_active_not_core():
         tier = (
             "supports"
             if o.asset_id in (900, 901, 902)
-            else ("crypto_core" if o.asset_id >= 910 else "leaders")
-        )
+            else ("crypto_core" if o.asset_id >= 910 else first.log["tiers"][o.asset_id])
+        )  # the tier the engine really gave it: a mislabelled tier would make c, not risk, cut it
         positions[o.asset_id] = Position(o.asset_id, o.ticker, "x", tier, qty, date(2020, 12, 1),
                                          100.0, 2.0, 100.0, sessions_held=30)  # fmt: skip
     cash = 10_000.0 - sum(o.notional for o in first.orders)
@@ -127,7 +130,8 @@ def test_risk_off_cuts_active_not_core():
     assert res.mode is Mode.RISK_OFF
     sold = {o.asset_id: o.reason for o in res.orders if o.side == "sell"}
     assert not any(a in sold for a in (900, 901, 902, 910, 911, 912))  # core untouched
-    assert all(r is Reason.RISK_OFF for a, r in sold.items() if positions[a].tier == "leaders")
+    active = {a: r for a, r in sold.items() if positions[a].tier in ("leaders", "standards")}
+    assert active and all(r is Reason.RISK_OFF for r in active.values())
 
 
 def test_daily_loss_next_cycle_exits_only():
@@ -135,3 +139,142 @@ def test_daily_loss_next_cycle_exits_only():
     assert res.state.exits_only_next
     nxt = run_cycle(make_input(state=replace(res.state)), CFG)
     assert not any(o.side == "buy" for o in nxt.orders)
+
+
+# ---------------------------------------------------------------- Debugger 1 regressions
+def _held(aid, tier, qty, price=100.0, **kw):
+    return Position(aid, f"EQ{aid}", "equity", tier, qty=qty, entry_date=date(2020, 12, 1),
+                    entry_price=price, entry_atr=2.0, peak_price=price,
+                    sessions_held=kw.pop("sessions_held", 20), **kw)  # fmt: skip
+
+
+def _book(*ps, nav=10_000.0, peak=10_000.0):
+    cash = nav - sum(p.qty * 100.0 for p in ps)
+    return Book(cash=cash, positions={p.asset_id: p for p in ps}, peak_nav=peak, prev_nav=nav)
+
+
+def test_f1_buy_clipped_to_max_order_and_big_stop_never_clipped():
+    res = run_cycle(make_input(), CFG.model_copy(update={"order_cap": 30}))
+    btc = next(o for o in res.orders if o.ticker == "BTC/USD")  # core target 10.2% > 10%
+    assert btc.notional == pytest.approx(CFG.breakers.max_order * 10_000.0)
+    assert any(b.reason is Reason.BLOCK_SANITY for b in res.blocked)
+    cands = universe()
+    cands.loc[5, "price"] = 90.0  # stop fires on an 18% position
+    book = Book(cash=8_200.0, positions={5: _held(5, "standards", 20.0)}, peak_nav=10_000.0,
+                prev_nav=10_000.0)  # fmt: skip
+    res = run_cycle(make_input(cands, book), CFG)
+    stop = next(o for o in res.orders if o.asset_id == 5)
+    assert stop.reason is Reason.STOP_HARD and stop.notional == pytest.approx(1_800.0)
+
+
+@pytest.mark.parametrize("c", [0.3, float("nan")])
+def test_f2_held_active_with_low_or_nan_c_is_held_not_sold(c):
+    cands = universe()
+    cands.loc[5, "c"] = c
+    res = run_cycle(make_input(cands, _book(_held(5, "satellites", 2.0))), CFG)
+    assert not any(o.asset_id == 5 for o in res.orders)  # exits.py (min hold, runs) owns the exit
+
+
+def test_f3_vol_target_and_disagree_keep_entry_reason():
+    vt = CFG.vol_target.model_copy(update={"max_vol": 0.001, "target_vol": 0.001})
+    res = run_cycle(make_input(), CFG.model_copy(update={"vol_target": vt}))
+    assert res.log["vol_target"]["k"] < 1.0
+    assert all(o.reason is not Reason.RISK_VOL_TARGET and o.priority == 5
+               for o in res.orders if o.ticker.startswith("EQ"))  # fmt: skip
+    cands = universe()
+    cands["p_up_std"] = 0.5
+    res = run_cycle(make_input(cands), CFG)
+    eq = [o for o in res.orders if o.ticker.startswith("EQ")]
+    assert eq and all(o.reason is Reason.ENTRY_TIER and o.priority == 5 for o in eq)
+
+
+def test_f4_nan_c_sort_key_is_order_independent():
+    def o(aid, c):
+        return ProposedOrder(aid, "X", "buy", 0.0, 0.02, 200.0, Reason.ENTRY_TIER, 5, c)
+
+    a = [o(1, float("nan")), o(2, 0.7), o(3, 0.6)]
+    assert sorted(a, key=_order_key) == sorted(a[::-1], key=_order_key)
+
+
+def test_f5_asym_buy_may_use_cash_down_to_opportunity_floor_only():
+    cands = universe()
+    cands.loc[40, "c"] = 0.7  # only one c >= 0.75 name: Opportunity mode stays off
+    cands.loc[41] = cands.loc[40]
+    cands.loc[41, ["ticker", "s", "sigma_63d"]] = ["EQ41", 41.0, 0.9]
+    for k, v in dict(p_up=0.6, upper_barrier=0.15, p_down=0.2, lower_barrier=0.10,
+                     news_shock_pct=0.95, catalyst_days_ago=1.0).items():  # fmt: skip
+        cands[k] = np.nan
+        cands.loc[41, k] = v
+    cands.loc[41, "c"] = 0.8
+    big = CFG.model_copy(update={"order_cap": 30})
+    base = run_cycle(make_input(cands.drop(index=41)), big)
+    floor = 1.0 - float(base.targets.sum())  # the book exactly fills the normal cash floor
+    modes = CFG.modes.model_copy(update={
+        "normal": CFG.modes.normal.model_copy(update={"cash_target": floor})})  # fmt: skip
+    tight = big.model_copy(update={"modes": modes})
+    res = run_cycle(make_input(cands), tight)
+    assert any(o.asset_id == 41 and o.reason is Reason.ENTRY_ASYM for o in res.orders)
+    assert {o.asset_id for o in base.orders} <= {o.asset_id for o in res.orders}  # nothing dropped
+    assert 1.0 - res.targets.sum() >= CFG.modes.opportunity.cash_floor - 1e-9
+    # with the opportunity floor equal to the cash left there is no room below it: no breach
+    opp = modes.opportunity.model_copy(update={"cash_floor": floor})
+    deep = tight.model_copy(update={"modes": modes.model_copy(update={"opportunity": opp})})
+    res = run_cycle(make_input(cands), deep)
+    assert 1.0 - res.targets.sum() >= floor - 1e-9
+
+
+def test_f5_budgets_plus_cash_must_fit():
+    d = CFG.model_dump()
+    d["tiers"]["standards"]["budget"] += 0.002
+    with pytest.raises(ValueError, match="exceed 1"):
+        type(CFG).model_validate(d)
+
+
+def test_f6_partial_taken_only_when_the_partial_is_ordered():
+    cands = universe()
+    cands.loc[7, "price"] = 107.0  # satellite: entry 100, ATR 2 -> partial at 106
+    cands.loc[5, "price"] = 90.0  # a bigger stop outranks it
+    sat = _held(7, "satellites", 10.0, sessions_held=2)
+    big = _held(5, "standards", 20.0)
+    book = Book(cash=10_000.0 - 1_000.0 - 1_800.0, positions={7: sat, 5: big}, peak_nav=10_000.0,
+                prev_nav=10_000.0)  # fmt: skip
+    res = run_cycle(make_input(cands, book), CFG)
+    assert any(o.reason is Reason.STOP_PARTIAL for o in res.orders)
+    assert res.positions[7].partial_taken
+    res = run_cycle(make_input(cands, book), CFG.model_copy(update={"order_cap": 1}))
+    assert not any(o.asset_id == 7 for o in res.orders)
+    assert not res.positions[7].partial_taken  # retried next cycle
+
+
+def test_f7_payback_holdback_spares_core_entries():
+    inp = make_input()
+    t = _Targets(pd.Series(dtype=float))
+    t.w = {910: 0.5, 1: 0.4}
+    md = SimpleNamespace(cash_target=0.15)
+    _opportunity_payback(t, inp, md, {}, pd.Series({1: "leaders"}), pd.Series(dtype=float), 2, CFG)
+    assert t.w[910] == 0.5 and t.w[1] == 0.0 and t.why[1] is Reason.OPP_NATURAL
+
+
+def test_f8_c_driven_cut_is_not_labelled_a_breaker_reduction():
+    cands = universe()
+    cands.loc[39, "c"] = 0.51  # held leader: almost no edge, sized far below its 5% weight
+    book = _book(_held(39, "leaders", 5.0), nav=10_000.0, peak=12_000.0)  # DD 16.7%: scale 0.5
+    res = run_cycle(make_input(cands, book), CFG)
+    cut = [o for o in res.orders if o.asset_id == 39]
+    assert cut and cut[0].side == "sell" and cut[0].reason is Reason.REBAL_SIZING
+
+
+def test_f9_held_active_turned_anchor_is_sized_once_by_the_core_rule(monkeypatch):
+    monkeypatch.setattr(tiers_mod, "select_anchors", lambda inp, cfg: ((5,), inp.state))
+    book = _book(_held(5, "standards", 2.0))
+    res = run_cycle(make_input(universe(), book), CFG)
+    assert res.targets[5] == pytest.approx(CFG.tiers["anchors"].slot_weight)
+
+
+def test_f10_full_leaders_with_nan_c_holding_block_a_free_slot_entry():
+    cands = universe()
+    cands.loc[[1, 2, 3], "c"] = 0.72
+    cands.loc[4, "c"] = np.nan
+    book = _book(*[_held(i, "leaders", 3.0) for i in (1, 2, 3, 4)])
+    res = run_cycle(make_input(cands, book), CFG)
+    assert not any(o.asset_id in (37, 38, 39, 40) for o in res.orders)  # 4 slots are all held

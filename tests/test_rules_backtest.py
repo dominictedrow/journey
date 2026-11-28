@@ -145,3 +145,41 @@ def test_smoke_real_engine():
 
     run = bt.run_backtest(sess, build, fills, CFG)
     assert np.isfinite(run.nav).all() and (run.nav > 0).all() and len(run.fills) > 0
+
+
+def test_delisted_holding_is_force_liquidated_and_engine_never_sees_nan(stub):
+    seen = {}
+
+    def build(t, book, state, bought):
+        inp = toy_input(t, book, state, bought)
+        if t >= D[2]:
+            inp.candidates.loc[1, "price"] = np.nan  # asset 1 lost its price from D[2]
+        seen[t] = [a for a in book.positions if np.isnan(inp.candidates.loc[a, "price"])]
+        return inp
+
+    run = bt.run_backtest(D, build, toy_fills(), CFG)
+    assert np.isfinite(run.nav).all()
+    d = run.fills[run.fills.reason == "DELIST"]
+    # A: bought 10 @100 at D1, sold 5 @120 at D2 -> 5 sh left; last known close 110 (D1)
+    assert d.asset_id.tolist() == [1] and d.qty.iloc[0] == pytest.approx(5)
+    assert d.price.iloc[0] == pytest.approx(110 * (1 - CFG.rules.backtest.delist_haircut))
+    assert d.session.iloc[0] == D[2]
+    assert 1 not in stub[D[3]][1]  # position removed
+    assert run.delists == 1 and bt.summarize(run)["delists"] == 1
+
+
+def test_buy_beyond_cash_is_scaled_down_and_counted(stub, monkeypatch):
+    monkeypatch.setitem(SCRIPT, D[0], [(1, "buy", 1.0, 20000, Reason.ENTRY_TIER)])
+    run = bt.run_backtest(D, toy_input, toy_fills(), CFG)
+    b = run.fills.iloc[0]
+    assert b.notional + b.cost == pytest.approx(10000)  # spends exactly the cash, not more
+    assert run.cash_skipped >= 1 and bt.summarize(run)["cash_skipped_buys"] == run.cash_skipped
+    assert run.cash.iloc[0] == pytest.approx(0, abs=1e-6)
+
+
+def test_buy_with_no_cash_is_skipped(stub, monkeypatch):
+    monkeypatch.setitem(SCRIPT, D[0], [(1, "buy", 1.0, 10000, Reason.ENTRY_TIER),
+                                       (2, "buy", .1, 1000, Reason.ENTRY_TIER)])
+    run = bt.run_backtest(D, toy_input, toy_fills(), CFG)
+    assert 2 not in run.fills[run.fills.session == D[1]].asset_id.tolist()
+    assert run.cash_skipped >= 1

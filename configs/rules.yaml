@@ -32,11 +32,13 @@ opportunity:                             # payback while in Opportunity mode (§
   strength_gain_pct: 0.05
 
 # Tier budgets as fractions of NAV, slots, and the equal-slot weight (budget / slots).
+# Budgets (asymmetric excluded: it is funded from cash, down to opportunity.cash_floor) + cash <= 1.
+# standards was 0.113 (sum 0.851 + 0.15 cash = 1.001); trimmed 0.001 to match equity 0.595.
 tiers:
   anchors:    {sleeve: equity, budget: 0.113,  slots: 2, protected: true}
   supports:   {sleeve: equity, budget: 0.173,  slots: 3, protected: true}
   leaders:    {sleeve: equity, budget: 0.143,  slots: 4, protected: false}
-  standards:  {sleeve: equity, budget: 0.113,  slots: 5, protected: false}
+  standards:  {sleeve: equity, budget: 0.112,  slots: 5, protected: false}
   satellites: {sleeve: equity, budget: 0.054,  slots: 3, protected: false}
   asymmetric: {sleeve: any,    budget: 0.015,  slots: 1, protected: false}
   crypto_core: {sleeve: crypto, budget: 0.1785, slots: 3, protected: true}
@@ -135,6 +137,7 @@ backtest:
   fill_fallback: open
   sensitivity_fills: [open]
   fractional: true
+  delist_haircut: 0.0                    # loss on a force-liquidated (price-less) holding, vs its last close
 
 baseline:
   min_train_rows: 50                     # per fold and asset class; fewer -> no c (row stays NaN)
@@ -146,4 +149,5 @@ inputs:                                  # InputBuilder (src/qt/rules/inputs.py)
   returns_rows: 63                       # rows of daily returns handed to the engine (>= 63)
   warmup_days: 150                       # calendar days of features/bars loaded before `start`
   fill_lookahead_days: 10                # calendar days of bars loaded after `end` (fill bars)
+  max_price_staleness_sessions: 5        # ffill limit; a held name older than this is treated as delisted
   fcf_quarters: 4                        # quarters counted for fcf_pos_quarters
