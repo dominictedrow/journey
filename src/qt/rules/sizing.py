@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
+from sklearn.covariance import LedoitWolf
 
 from qt.common.config import RulesCfg
 
@@ -15,7 +17,15 @@ def core_weights(
     Crypto core: crypto_core_weights by ticker (crypto_core maps ticker -> asset_id; a missing
     ticker
     leaves its weight in cash). supports maps slot -> asset_id."""
-    raise NotImplementedError
+    w: dict[int, float] = {}
+    for a in anchors:
+        w[a] = cfg.tiers["anchors"].slot_weight
+    for a in supports.values():
+        w[a] = cfg.tiers["supports"].slot_weight
+    for ticker, weight in cfg.crypto_core_weights.items():
+        if ticker in crypto_core:
+            w[crypto_core[ticker]] = weight
+    return pd.Series(w, dtype=float)
 
 
 def active_weights(
@@ -25,7 +35,15 @@ def active_weights(
     *
     budget_scale. Cap each at sizing.max_slot_multiple * slot_weight; the excess goes to cash (not
     redistributed). Names with e = 0 or sigma <= 0/NaN get 0. All-zero edge -> all zeros."""
-    raise NotImplementedError
+    t = cfg.tiers[tier]
+    sig = sigma.reindex(c.index).astype(float)
+    e = (2 * c.astype(float) - 1).clip(lower=0).fillna(0.0)
+    inv = (e / sig).where(sig > 0, 0.0).fillna(0.0)
+    total = inv.sum()
+    if total <= 0:
+        return pd.Series(0.0, index=c.index)
+    w = t.budget * budget_scale * inv / total
+    return w.clip(upper=cfg.sizing.max_slot_multiple * t.slot_weight)
 
 
 def vol_target_k(
@@ -38,4 +56,14 @@ def vol_target_k(
     sigma_p if sigma_p > max_vol else 1.0, never below min_k. Assets without return history count as
     0
     variance (logged by the caller). The caller applies k to active tiers and crypto risk only."""
-    raise NotImplementedError
+    v = cfg.vol_target
+    w = weights[weights != 0]
+    cols = [a for a in w.index if a in returns.columns]
+    rets = returns[cols].tail(v.window_days).fillna(0.0)
+    if not cols or len(rets) < 2:
+        return 1.0, 0.0
+    cov = LedoitWolf().fit(rets.to_numpy()).covariance_ * periods_per_year
+    wv = w.loc[cols].to_numpy(dtype=float)
+    sigma_p = float(np.sqrt(max(wv @ cov @ wv, 0.0)))
+    k = max(v.min_k, v.target_vol / sigma_p) if sigma_p > v.max_vol else 1.0
+    return k, sigma_p

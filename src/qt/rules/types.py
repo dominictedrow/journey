@@ -177,6 +177,7 @@ class CycleResult:
     mode: Mode
     targets: pd.Series  # final target weights, index asset_id
     state: EngineState  # state to carry into the next cycle
+    positions: dict[int, Position]  # held positions with exit state advanced (peak, low_c_runs)
     log: dict  # everything else worth keeping (tiers, k, breaker flags, ...)
 
 

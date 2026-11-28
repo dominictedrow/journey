@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pandas as pd
 
 from qt.common.config import RulesCfg
 from qt.rules.reasons import Reason
 from qt.rules.types import EngineInput, EngineState, ProposedOrder
+
+_EPS = 1e-12  # float tolerance so a drop of exactly the threshold fires
 
 
 @dataclass(frozen=True)
@@ -34,13 +36,42 @@ def check_breakers(inp: EngineInput, cfg: RulesCfg) -> BreakerDecision:
       once set it stays set regardless of later NAV.
     - Any stale feed -> skip_cycle (BLOCK_STALE_FEED); nothing else matters that cycle.
     """
-    raise NotImplementedError
+    b, st = cfg.breakers, inp.state
+    if inp.stale_feeds:
+        # ponytail: a skipped cycle leaves the carried flags untouched (no clearing, no new fires)
+        return BreakerDecision(
+            True, st.exits_only_next, st.manual_reset_required, 1.0, (Reason.BLOCK_STALE_FEED,), st
+        )
+    nav = inp.book.nav(inp.prices)
+    prev = inp.book.prev_nav
+    fired_today = prev > 0 and (prev - nav) / prev >= b.daily_loss - _EPS
+    peak = max(inp.book.peak_nav, nav)
+    dd = (peak - nav) / peak if peak > 0 else 0.0
+    stops_only = st.manual_reset_required or dd >= b.dd_stops_only - _EPS
+    scale_on = dd >= b.dd_scale - _EPS
+    reasons: list[Reason] = []
+    if scale_on:
+        reasons.append(Reason.RISK_BREAKER_DD10)
+    if stops_only:
+        reasons.append(Reason.RISK_BREAKER_DD20)
+    return BreakerDecision(
+        skip_cycle=False,
+        exits_only=st.exits_only_next,
+        stops_only=stops_only,
+        active_scale=b.dd_scale_factor if scale_on else 1.0,
+        reasons=tuple(reasons),
+        state=replace(st, exits_only_next=fired_today, manual_reset_required=stops_only),
+    )
 
 
 def disagreement_scale(candidates: pd.DataFrame, cfg: RulesCfg) -> pd.Series:
     """Per asset_id entry scale: disagree_scale where p_up_std > disagree_max_std, else 1.0.
     Missing column or NaN -> 1.0 (the baseline has no base models)."""
-    raise NotImplementedError
+    ones = pd.Series(1.0, index=candidates.index)
+    if "p_up_std" not in candidates:
+        return ones
+    b = cfg.breakers
+    return ones.mask(candidates["p_up_std"] > b.disagree_max_std, b.disagree_scale)
 
 
 def order_sanity(
@@ -48,4 +79,9 @@ def order_sanity(
 ) -> Reason | None:
     """BLOCK_SANITY if order.notional > max_order * nav, or a limit price is given and
     |limit_price / last_price - 1| > max_limit_dev; else None."""
-    raise NotImplementedError
+    b = cfg.breakers
+    if order.notional > b.max_order * nav:
+        return Reason.BLOCK_SANITY
+    if limit_price is not None and abs(limit_price / last_price - 1.0) > b.max_limit_dev + _EPS:
+        return Reason.BLOCK_SANITY
+    return None
