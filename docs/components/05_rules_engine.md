@@ -140,7 +140,7 @@ codes (when an order is clipped) go in `proposed_orders.rule_checks` jsonb (no m
   `BLOCK_EARNINGS`, `BLOCK_MIN_TRADE`, `BLOCK_SAME_SESSION`, `BLOCK_ORDER_CAP`, `BLOCK_CASH_FLOOR`,
   `BLOCK_STALE_FEED`, `BLOCK_SANITY`
 
-## 8. Momentum baseline (`MomentumBaseline`) **(default, all of §8)**
+## 8. Momentum baseline (`MomentumBaseline`) (defaults accepted by Dom, S13, D-057)
 - **s (equities):** `comp_momentum` (mean universe rank of `mom_12_1` and `ret_63d`, from Phase 3).
 - **s (crypto):** percentile rank of `ret_63d` across the tradable coins at T.
 - **c:** calibrated P(up) = P(triple-barrier label = +1 | s), fitted with isotonic regression

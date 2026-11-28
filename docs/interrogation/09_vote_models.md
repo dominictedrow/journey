@@ -28,7 +28,20 @@
 13. **Training start:** MLP and CNN #1 train now on 10+ years with Δ = 0 and `news_available = 0`. Transformer and CNN #2 wait for 6+ months of filtered news. Only news-available folds count for them. Confirm.
 14. **Keep rule:** keep each model only if its out-of-sample IC beats the baseline (EXP-001), and the EXP-002 ablation still decides what the meta learner keeps. Confirm.
 
-## 9c · Data transform experiments (your list, run on the 9a/9b models)
+## 9d · Polymarket vote model (added by Dom, S13, D-057)
+Dom: add a vote model to the tree that ingests political Polymarket charts (market-implied probability
+over time) alongside the other numeric data, and votes like the other models. Questions for the Phase 9
+session:
+1. Which markets: a fixed list (elections, Fed/policy, tariffs, shutdowns), a tag filter (`politics`), or
+   markets chosen by volume? How are expiring markets rolled into a continuous series?
+2. Mapping to assets: one market-level vote for all assets, per sector, or per asset via an exposure map?
+3. Inputs: probability level, changes over 1/5/20 days, volume, plus which numeric features?
+4. Architecture: an MLP/CNN on the shared trainer like 9a, or its own?
+5. History: when must the collector start so that enough history exists by Phase 9 (cf. 9b's 6+ months
+   of news)? Recommend adding the collector in Phase 7 (pipeline completion) if the API can't backfill.
+6. PIT: a probability's `released_at` is its timestamp. Can resolved markets be backfilled honestly?
+
+ (your list, run on the 9a/9b models)
 15. **Which to run, and in what order?** Research ranking:
    - **Test first:** quantile/rank-gauss and multi-frequency periodic encodings (the defensible form of your circle idea; a full circle makes the 0th and 100th percentiles neighbours); ratio and anchor scaling (S&P vs NQ, GDP-anchored, vintage-correct); soft per-regime normalization; OHLC chart images (Jiang, Kelly & Xiu 2023) as an extra view.
    - **Cheap look:** GAF/MTF/recurrence images; spectrograms of returns.
