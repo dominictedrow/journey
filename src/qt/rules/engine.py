@@ -220,6 +220,11 @@ def run_cycle(inp: EngineInput, cfg: RulesCfg) -> CycleResult:
     all_tiers = pd.concat([tier_of, held_tier[~held_tier.index.isin(tier_of.index)]])
     for aid in core.index:
         all_tiers.loc[aid] = _core_tier(int(aid), anchors, sup_ids, core_ids)
+    # an Opportunity-only entry (no tier of its own) joins its class's trimmable active tier
+    for aid in md.opportunity_ids:
+        if aid not in all_tiers.index or pd.isna(all_tiers.get(aid)):
+            crypto = cands.loc[aid, "asset_class"] == "crypto"
+            all_tiers.loc[aid] = "crypto_risk" if crypto else "standards"
     log["tiers"] = {int(a): str(x) for a, x in all_tiers.dropna().items()}  # backtest: new pos tier
     tgt, blk = constraints.apply_constraints(t.series(), all_tiers, inp, cfg)
     blocked += blk
@@ -241,6 +246,8 @@ def run_cycle(inp: EngineInput, cfg: RulesCfg) -> CycleResult:
             continue
         why = t.why.get(aid, Reason.REBAL_SIZING)
         side = "buy" if d > 0 else "sell"
+        if side == "sell" and why.family == "ENTRY":
+            why = Reason.REBAL_SIZING  # a net reduction never carries an entry reason
         if side == "sell" and cfg.block_same_session_round_trip and \
                 aid in inp.bought_this_session and not why.is_risk_exit:  # fmt: skip
             blocked.append(Blocked(aid, Reason.BLOCK_SAME_SESSION))

@@ -112,6 +112,7 @@ def main(argv: list[str] | None = None) -> int:
     # sanity 3: calibration of the out-of-fold c over the window
     lo, hi = builder._t(sessions[0]), builder._t(sessions[-1])
     w = panel[(panel["asof"] >= lo) & (panel["asof"] <= hi)].dropna(subset=["c"])
+    w = w[w["label"] != 0]  # D-059: c is P(up | a barrier was hit), so calibrate on those rows
     cal = metrics.calibration_table(w["label"].to_numpy(), w["c"].to_numpy(),
                                     cfg.validation.calibration_bins)  # fmt: skip
     floors = base.cash.iloc[:-1]

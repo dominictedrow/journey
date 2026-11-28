@@ -278,3 +278,34 @@ def test_f10_full_leaders_with_nan_c_holding_block_a_free_slot_entry():
     book = _book(*[_held(i, "leaders", 3.0) for i in (1, 2, 3, 4)])
     res = run_cycle(make_input(cands, book), CFG)
     assert not any(o.asset_id in (37, 38, 39, 40) for o in res.orders)  # 4 slots are all held
+
+
+def test_opportunity_only_entry_gets_a_tier():
+    # two names with c >= 0.75 and top-10% s open Opportunity mode; neither passes a tier screen
+    # (history too short), yet the backtest needs a tier for every bought name
+    cands = universe()
+    for aid in (39, 40):
+        cands.loc[aid, ["c", "history_days"]] = [0.9, 10.0]
+    res = run_cycle(make_input(cands), CFG)
+    assert res.mode is Mode.OPPORTUNITY
+    bought = {o.asset_id for o in res.orders if o.side == "buy"}
+    assert {39, 40} & bought  # the opportunity names were bought ...
+    assert bought <= set(res.log["tiers"])  # ... and every bought name has a tier
+
+
+def test_a_reduction_never_carries_an_entry_reason():
+    # EXP-001 found an ENTRY_OPPORTUNITY sell: a new Opportunity day 1 added its extra cash to a
+    # base target below the current (already topped-up) holding. Hold EQ40 at 30% of NAV; the
+    # Opportunity extra (2.5% each) leaves its target well below that, so the order is a sell.
+    cands = universe()
+    for aid in (39, 40):
+        cands.loc[aid, "c"] = 0.9
+    pos = Position(40, "EQ40", "equity", "leaders", qty=30.0, entry_date=date(2020, 12, 1),
+                   entry_price=100.0, entry_atr=2.0, peak_price=100.0,
+                   sessions_held=30)  # fmt: skip
+    book = Book(cash=7_000.0, positions={40: pos}, peak_nav=10_000.0, prev_nav=10_000.0)
+    res = run_cycle(make_input(cands, book), CFG)
+    assert res.mode is Mode.OPPORTUNITY
+    sells = [o for o in res.orders if o.side == "sell"]
+    assert any(o.asset_id == 40 for o in sells)
+    assert all(o.reason.family != "ENTRY" for o in sells)
