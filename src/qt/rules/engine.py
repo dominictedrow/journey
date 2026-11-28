@@ -209,6 +209,7 @@ def run_cycle(inp: EngineInput, cfg: RulesCfg) -> CycleResult:
     all_tiers = pd.concat([tier_of, held_tier[~held_tier.index.isin(tier_of.index)]])
     for aid in core.index:
         all_tiers.loc[aid] = _core_tier(int(aid), anchors, sup_ids, core_ids)
+    log["tiers"] = {int(a): str(x) for a, x in all_tiers.dropna().items()}  # backtest: new pos tier
     tgt, blk = constraints.apply_constraints(t.series(), all_tiers, inp, cfg)
     blocked += blk
     for aid, w in tgt.items():
