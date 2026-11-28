@@ -1263,8 +1263,23 @@ class RulesBacktestCfg(_Strict):
     fractional: bool
 
 
+class BaselineCfg(_Strict):
+    min_train_rows: PositiveInt  # isotonic fit needs at least this many rows per fold and class
+
+
+class InputsCfg(_Strict):
+    feature_versions: dict[str, PositiveInt]
+    default_version: PositiveInt
+    adv_window_days: dict[AssetClass, PositiveInt]
+    returns_rows: PositiveInt
+    warmup_days: PositiveInt
+    fill_lookahead_days: PositiveInt
+    fcf_quarters: PositiveInt
+
+
 class RulesCfg(_Strict):
     nav: PositiveFloat
+    inputs: InputsCfg
     block_same_session_round_trip: bool
     allocation: AllocationCfg
     modes: ModesCfg
@@ -1282,6 +1297,7 @@ class RulesCfg(_Strict):
     order_cap: PositiveInt
     breakers: BreakersCfg
     backtest: RulesBacktestCfg
+    baseline: BaselineCfg
 
     @model_validator(mode="after")
     def _consistent(self) -> RulesCfg:

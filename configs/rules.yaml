@@ -135,3 +135,15 @@ backtest:
   fill_fallback: open
   sensitivity_fills: [open]
   fractional: true
+
+baseline:
+  min_train_rows: 50                     # per fold and asset class; fewer -> no c (row stays NaN)
+
+inputs:                                  # InputBuilder (src/qt/rules/inputs.py), §3
+  feature_versions: {comp_value: 4}      # every other feature name reads default_version
+  default_version: 1
+  adv_window_days: {equity: 20, etf: 20, crypto: 30}   # adv_usd = mean(close x volume)
+  returns_rows: 63                       # rows of daily returns handed to the engine (>= 63)
+  warmup_days: 150                       # calendar days of features/bars loaded before `start`
+  fill_lookahead_days: 10                # calendar days of bars loaded after `end` (fill bars)
+  fcf_quarters: 4                        # quarters counted for fcf_pos_quarters
