@@ -78,8 +78,9 @@ Same CLI as macOS: `install` (default, replaces an existing task), `--dry-run` (
 Run on Windows, against the empty DB, in the order the collectors and features already define:
 collector backfills (Phase 2 runbook: Alpaca bars and assets, S&P membership, FRED/ALFRED, HY archive,
 yfinance, corporate actions, EDGAR facts, earnings, Congress, crypto, SoSoValue, news/Fed RSS), then
-`scripts/map_delisted_ciks.py` (survivorship), then the full-history feature build (`features` from
-2016-01-01) and the HMM fits. Each step's report goes to `reports/` as on the Mac. Long steps run in
+`scripts/map_delisted_ciks.py` (survivorship), then the HMM fits (`build --refit-hmm`), then the
+full-history feature build (`features` from 2016-01-01). The HMMs must come first, or `hmm_p_*` are
+NaN (D-054). Loop the budgeted earnings backfill (`--source earnings`) until its cursor reaches tomorrow. Each step's report goes to `reports/` as on the Mac. Long steps run in
 the background and are checked, not polled.
 Check: the row counts and date ranges match the Mac's S08 state where they're comparable (`features`
 2016-01-01 → latest, 350 registry rows, survivorship ≥ 80%). The earnings features are non-NaN on

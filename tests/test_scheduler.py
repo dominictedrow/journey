@@ -44,7 +44,7 @@ def test_build_scheduler_jobs(settings, cal):
     assert set(js) == {
         "news_loop", "heartbeat", "freshness", "crypto_daily", "congress_daily",
         "earnings_daily", "weekly", "backup", "daily_summary", "stock_daily_replan",
-        "stock_daily", "features_daily", "hmm_refit",
+        "stock_daily", "features_daily", "hmm_refit", "labels_daily",
     }  # fmt: skip
     sc = settings.config.collect.schedule
     assert isinstance(js["news_loop"].trigger, IntervalTrigger)
@@ -68,6 +68,8 @@ def test_build_scheduler_jobs(settings, cal):
     assert (f.strftime("%H:%M"), f.date()) == ("18:00", date(2026, 11, 24))
     sat = fire("features_daily", utc(2026, 11, 28, 12, 0)).astimezone(ET)
     assert sat.date() == date(2026, 11, 28)  # weekends too (crypto)
+    lab = fire("labels_daily", now).astimezone(ET)
+    assert (lab.strftime("%H:%M"), lab.date()) == ("19:30", date(2026, 11, 24))  # after features
     h = fire("hmm_refit", now).astimezone(ET)
     assert (h.strftime("%a %H:%M"), h.date()) == ("Sun 06:00", date(2026, 12, 6))
     h2 = fire("hmm_refit", h + timedelta(hours=1)).astimezone(ET)
@@ -172,3 +174,20 @@ def test_features_daily_gate(settings, cal, monkeypatch):
 def test_stale_gate_only_checks_feature_feeds(settings, cal):
     gate = settings.config.features.build.gate_feeds
     assert "news" not in gate and {"bars_equity", "fred"} <= set(gate)
+
+
+def test_main_profile_flag_beats_env(monkeypatch):
+    from qt.common import config
+    from qt.orchestrator import scheduler
+
+    seen = {}
+
+    def fake_load(profile=None):
+        seen["profile"] = profile
+        raise SystemExit(0)
+
+    monkeypatch.setenv("QT_PROFILE", "dev")
+    monkeypatch.setattr(config, "load", fake_load)
+    with pytest.raises(SystemExit):
+        scheduler.main(["--profile", "paper"])
+    assert seen["profile"] == "paper"

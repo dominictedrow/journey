@@ -162,8 +162,12 @@ class JobRunner:
         """First Sunday of the month: fit the new monthly HMM (and any missed ones)."""
         return self._run_build(["--refit-hmm"], "hmm_refit")
 
-    def _run_build(self, args: list[str], job: str) -> str:
-        """Run ``python -m qt.features.build`` in a subprocess: the build loads the full history
+    def labels_daily(self) -> str:
+        """After features_daily: label rows whose horizon closed in the lookback window."""
+        return self._run_build(["--daily"], "labels_daily", module="qt.labels.build")
+
+    def _run_build(self, args: list[str], job: str, module: str = "qt.features.build") -> str:
+        """Run ``python -m <module>`` in a subprocess: the build loads the full history
         (~1-2 GB), which shouldn't stay resident in the long-running scheduler."""
         import subprocess
         import sys
@@ -172,7 +176,7 @@ class JobRunner:
 
         timeout = self.settings.config.features.build.job_timeout_min * 60
         env = {**os.environ, "QT_PROFILE": self.settings.profile}
-        p = subprocess.run([sys.executable, "-m", "qt.features.build", *args], cwd=REPO_ROOT,
+        p = subprocess.run([sys.executable, "-m", module, *args], cwd=REPO_ROOT,
                            env=env, timeout=timeout, capture_output=True, text=True)  # fmt: skip
         if p.returncode != 0:
             raise RuntimeError(f"{job} failed ({p.returncode}): {p.stderr[-2000:]}")

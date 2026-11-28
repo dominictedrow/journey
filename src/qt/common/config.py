@@ -105,10 +105,22 @@ class ReportsCfg(_Strict):
     daily_dir: str
 
 
+class WindowsServiceCfg(_Strict):
+    task_name: str = Field(min_length=1)
+    logon_delay_min: int = Field(ge=0)
+    restart_interval_min: int = Field(ge=1)
+    restart_count: int = Field(ge=1, le=999)
+
+
+class ServiceCfg(_Strict):
+    windows: WindowsServiceCfg
+
+
 class AppCfg(_Strict):
     logging: LoggingCfg
     alerts: AlertsCfg
     reports: ReportsCfg
+    service: ServiceCfg
 
 
 # ---------------------------------------------------------------- backup.yaml
@@ -1000,6 +1012,9 @@ class LabelsCfg(_Strict):
     sigma_span: PositiveInt
     sigma_min_periods: PositiveInt
     barrier_mult: dict[AssetClass, PositiveFloat]
+    version: PositiveInt
+    daily_et: str
+    daily_lookback_days: PositiveInt
 
 
 class WalkForwardCfg(_Strict):

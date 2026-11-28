@@ -18,3 +18,10 @@ alerts:
     - {logger: yfinance, contains: "$WYND: possibly delisted"}
 reports:
   daily_dir: reports/daily
+# Windows Task Scheduler service (Phase 12, scripts/install_scheduler.py).
+service:
+  windows:
+    task_name: '\quant_trader\scheduler'
+    logon_delay_min: 2        # Docker Desktop needs time to bring the DB up after sign-in
+    restart_interval_min: 1
+    restart_count: 999

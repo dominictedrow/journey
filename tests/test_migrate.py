@@ -92,6 +92,7 @@ def test_hypertables(settings, db_conn):
         "features": ("asof", ht["features"].chunk_days),
         "predictions": ("asof", ht["predictions"].chunk_days),
         "raw_prices": ("ts", ht["raw_prices"].chunk_days),
+        "labels": ("decision_at", 365),  # small (~0.3M rows/yr), uncompressed: no db.yaml entry
     }
     policies = dict(
         db_conn.execute(

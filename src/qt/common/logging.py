@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 import threading
 from collections.abc import Callable
 from contextvars import ContextVar
@@ -152,7 +153,7 @@ def setup(
 
     ctx = ContextFilter()
     handlers: list[logging.Handler] = []
-    if console:
+    if console and sys.stderr is not None:  # None under pythonw.exe (Task Scheduler)
         ch = logging.StreamHandler()
         ch.setFormatter(ConsoleFormatter())
         handlers.append(ch)

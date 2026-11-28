@@ -46,7 +46,7 @@ def test_backup_roundtrip(settings, db, backup_db_name, tmp_path):
                 "SELECT hypertable_name FROM timescaledb_information.hypertables"
             ).fetchall()
         }
-        assert hts == {"raw_prices", "features", "predictions"}
+        assert hts == {"raw_prices", "features", "predictions", "labels"}
 
 
 def test_refuses_same_cluster(settings, db, tmp_path, monkeypatch):

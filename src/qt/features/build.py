@@ -554,9 +554,17 @@ class Writer:
                 cur.execute("TRUNCATE _features_stage")
                 with cur.copy(f"COPY _features_stage ({', '.join(self.COLS)}) FROM STDIN") as cp:
                     cp.write(self.buf.getvalue())
+                # Market rows (asset_id NULL) need the explicit NOT EXISTS: TimescaleDB 2.32 skips
+                # NULLS NOT DISTINCT when checking conflicts against compressed chunks, so ON
+                # CONFLICT alone lets a re-run over compressed history duplicate them (S11).
                 cur.execute(
-                    f"INSERT INTO features ({', '.join(self.COLS)}) SELECT {', '.join(self.COLS)} "
-                    "FROM _features_stage ON CONFLICT DO NOTHING"
+                    f"INSERT INTO features ({', '.join(self.COLS)}) "
+                    f"SELECT {', '.join('s.' + c for c in self.COLS)} FROM _features_stage s "
+                    "WHERE s.asset_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM features f "
+                    "WHERE f.asof = s.asof AND f.asset_id IS NULL "
+                    "AND f.feature_name = s.feature_name "
+                    "AND f.feature_version = s.feature_version) "
+                    "ON CONFLICT DO NOTHING"
                 )
                 self.written += cur.rowcount
             self.offered += self.n_buf
@@ -727,6 +735,14 @@ def build(
     log.info("build_done", extra={"since": str(since), "until": str(until),
                                   "offered": res.rows_offered, "written": res.rows_written,
                                   "secs": round(res.secs, 1)})  # fmt: skip
+    # S11: a re-run left duplicated market rows (cause not reproduced); detect, don't trust.
+    dups = conn.execute(
+        "SELECT count(*) FROM (SELECT 1 FROM features WHERE asset_id IS NULL AND asof >= %s "
+        "AND asof <= %s GROUP BY asof, feature_name, feature_version HAVING count(*) > 1) x",
+        (pd.Timestamp(int(grid.t[0]), tz=UTC), t_until),
+    ).fetchone()[0]  # fmt: skip
+    if dups:
+        log.error("features_duplicate_market_rows", extra={"keys": dups})
     return res
 
 

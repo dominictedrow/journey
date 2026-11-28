@@ -421,3 +421,15 @@ def test_ensure_fits_and_stability_alert(cfg_settings, tmp_path, monkeypatch):
             p.unlink()
     finally:
         _drop(s, name)
+
+
+def test_rerun_over_compressed_chunk_writes_nothing(built, cfg_settings):
+    """Re-run into a compressed chunk is a no-op (S11 guard; the S11 bug not reproduced)."""
+    with connect(cfg_settings, "primary", built["a"]) as c:
+        assert c.execute(
+            "SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_name = "
+            "'features' AND is_compressed AND range_start <= %s AND range_end > %s",
+            (_t(SINCE), _t(SINCE))).fetchone()[0] == 1  # fmt: skip
+        res = build.build(c, cfg_settings, SINCE, SINCE, compress=False)
+        c.commit()
+        assert res.rows_offered > 0 and res.rows_written == 0
