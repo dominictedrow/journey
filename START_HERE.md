@@ -4,7 +4,34 @@
 
 ---
 
-## CURRENT CHECKPOINT: v21 / 2026-11-28 (Session 13, Phase 4 labels build)
+## CURRENT CHECKPOINT: v22 / 2026-11-28 (Session 14, Phase 5 rules engine + EXP-001)
+
+| | |
+|---|---|
+| **Phase** | Phase 5: all three exit gates met, EXP-001 = RETAIN as the bar. Awaiting Dom's scoring. Phase 4 gate 7 still open (`labels_daily` on 11-30, 12-01, 12-02) |
+| **Last session** | S14 ([handoff](docs/handoffs/2026-11-28_s14_rules_engine_exp001.md)) |
+| **Git** | `manual-transformer`, S10–S14 committed locally (`049c6b3` to HEAD), **nothing pushed** |
+| **Data** | + SHY/GLD/DBC/VTI bars from 2016 and per-asset features through 2025-11-30 (D-059) |
+| **Service** | Dom shut the PC down 2026-11-28 evening (PSU swap for 2nd GPU). **Check the scheduler restarted and catch up missed daily jobs** |
+| **Tests** | 974 passed and ruff clean at `23e13ac`; rules tests green at `fbeaf56` |
+
+### Next exact task
+1. After reboot: check the scheduler task `\quant_trader\scheduler`, then run any missed 11-28/11-29 daily collectors by hand.
+2. Dom scores EXP-001 (`experiments/EXP-001_momentum_baseline/results.md`). Then push, with his OK.
+3. Phase 4 gate 7 checks; then Phase 6 (executor).
+
+### Open questions for Dom
+- [ ] EXP-001 satisfied? OK to push?
+- [ ] Keep the active-tier c bars (0.62–0.75) for the meta learner? Equity momentum c is flat at about 0.47.
+- [ ] Holdout-period features for the 4 new ETFs need a `--since 2025-12-01` build before the holdout is ever used.
+- [ ] Alpaca paper reset to $10k (Dom, dashboard)
+- [ ] Carried: LLM size, crypto volume source
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v21 / 2026-11-28 (Session 13, Phase 4 labels build)
 
 | | |
 |---|---|
@@ -27,7 +54,6 @@
 
 ---
 
-## Prior checkpoints
 ### v20 / 2026-11-28 (Sessions 11–12, Phase 12 build)
 - Phase 12 gates 2, 3, 4, 6, 7 pass; Windows scheduler service, watchdog fix D-055, `verify_setup`, 814 passed. [Handoff](docs/handoffs/2026-11-28_s12_windows_build.md)
 ### v19 / 2026-11-26 (Session 10, Phase 5 questioning)
