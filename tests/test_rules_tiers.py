@@ -371,3 +371,8 @@ def test_commodity_bought_low_gate():
     assert gate({})["commodity"] is False  # both missing
     b = gate({"p_sma200": 1.2})
     assert b["bond"] is True and b["broad"] is True
+
+
+def test_asymmetric_zero_median_sigma_is_never_inf_eligible():
+    cand = universe({10: ASYM, **{i: {"sigma_63d": 0.0} for i in range(1, 10)}})
+    assert tiers_of(cand).get(10) != "asymmetric"

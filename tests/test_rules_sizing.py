@@ -56,12 +56,12 @@ def test_active_weights_cap_excess_goes_to_cash():
 
 def test_active_weights_zero_edge_and_bad_sigma_get_zero():
     # c=0.5 -> e=0; c=0.4 -> e=0 (clipped); sigma 0 and NaN -> 0; only id 5 is live and gets all
-    # of B = 0.113 capped at 1.5 * 0.113/5 = 0.0339
+    # of B = 0.112 capped at 1.5 * 0.112/5 = 0.0336
     c = pd.Series([0.5, 0.4, 0.9, 0.9, 0.9], index=[1, 2, 3, 4, 5])
     sigma = pd.Series([0.2, 0.2, 0.0, np.nan, 0.25], index=[1, 2, 3, 4, 5])
     w = active_weights("standards", c, sigma, CFG)
     assert w[[1, 2, 3, 4]].tolist() == [0.0, 0.0, 0.0, 0.0]
-    assert w[5] == pytest.approx(0.0339)
+    assert w[5] == pytest.approx(0.0336)
 
 
 def test_active_weights_all_zero():

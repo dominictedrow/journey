@@ -1261,6 +1261,7 @@ class RulesBacktestCfg(_Strict):
     fill_fallback: Literal["vwap", "open"]
     sensitivity_fills: list[Literal["vwap", "open"]]
     fractional: bool
+    delist_haircut: Frac  # fraction of the last close lost when a held name loses its price
 
 
 class BaselineCfg(_Strict):
@@ -1275,6 +1276,7 @@ class InputsCfg(_Strict):
     warmup_days: PositiveInt
     fill_lookahead_days: PositiveInt
     fcf_quarters: PositiveInt
+    max_price_staleness_sessions: PositiveInt  # px is forward-filled at most this many sessions
 
 
 class RulesCfg(_Strict):
@@ -1309,6 +1311,10 @@ class RulesCfg(_Strict):
             raise ValueError("crypto_core_weights must sum to tiers.crypto_core.budget")
         if len(self.crypto_core_weights) != core.slots:
             raise ValueError("crypto_core_weights needs one weight per crypto_core slot")
+        # the asymmetric slot is funded from cash (to opportunity.cash_floor), not from the budgets
+        budgets = sum(t.budget for n, t in self.tiers.items() if n != "asymmetric")
+        if budgets + self.modes.normal.cash_target > 1.0 + 1e-9:
+            raise ValueError("rules.tiers budgets (ex asymmetric) + cash target exceed 1")
         return self
 
 

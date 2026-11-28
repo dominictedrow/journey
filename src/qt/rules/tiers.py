@@ -126,12 +126,20 @@ def _qualifies(df: pd.DataFrame, cfg: RulesCfg) -> dict[str, pd.Series]:
         & in_top(pct, asy.s_top_fraction)
         & (risk > 0)
         & (reward / risk >= asy.min_reward_risk)
-        & (sig / sig.median() >= asy.min_move_vs_median)
+        & _move_ok(sig, asy.min_move_vs_median)
         & (_col(df, "catalyst_days_ago") <= asy.catalyst_days)
         & (_col(df, "news_shock_pct") >= asy.min_news_shock_pct)
         & (~crypto | (df["adv_usd"] >= el.crypto_risk.min_adv_30d_usd))
     )
     return {k: v.fillna(False).astype(bool) for k, v in out.items()}
+
+
+def _move_ok(sig: pd.Series, min_ratio: float) -> pd.Series:
+    """sig / median(sig) >= min_ratio; a zero or NaN median means no usable universe move: False."""
+    med = sig.median()
+    if not med > 0:
+        return pd.Series(False, index=sig.index)
+    return sig / med >= min_ratio
 
 
 def map_tiers(inp: EngineInput, anchors: tuple[int, ...], cfg: RulesCfg) -> pd.Series:

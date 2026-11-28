@@ -1,17 +1,22 @@
 """Momentum baseline score source (component doc §8).
 
 s = comp_momentum (equity/etf) or the cross-sectional percentile of ret_63d (crypto).
-c = isotonic P(label == +1 | s), refit per walk-forward fold and asset class on that fold's
-training rows only, applied to that fold's test block (out-of-fold, no lookahead).
+c = isotonic P(up | a barrier was hit) = P(label == +1 | label != 0, s) (D-059), refit per
+walk-forward fold and asset class on that fold's decisive (label != 0) training rows only, applied
+to every row of that fold's test block (out-of-fold, no lookahead).
 """
 
 from __future__ import annotations
+
+from datetime import UTC, date, datetime
 
 import numpy as np
 import pandas as pd
 from sklearn.isotonic import IsotonicRegression
 
+from qt.common import config
 from qt.common.config import RulesCfg, ValidationCfg
+from qt.rules.inputs import asof_dates
 from qt.validation import splits
 
 
@@ -24,13 +29,17 @@ def scores_s(feats: pd.DataFrame) -> pd.Series:
 
 
 def fit_oof_c(panel: pd.DataFrame, vcfg: ValidationCfg, min_train_rows: int) -> pd.Series:
-    """panel: decision, known (datetime64[D]), asset_id, asset_class, s, label -> c per row."""
+    """panel: decision, known (datetime64[D]), asset_id, asset_class, s, label -> c per row.
+
+    c = P(up | barrier hit): trained on fold-train rows with label != 0 (y = label == +1),
+    predicted for every test row with an s, including label-0 rows.
+    """
     c = pd.Series(np.nan, index=panel.index, name="c")
     for fold in splits.walk_forward(panel.decision, panel.known, vcfg):
         train, test = panel.iloc[fold.train_idx], panel.iloc[fold.test_idx]
         for cls, te in test.groupby("asset_class"):
-            tr = train[(train["asset_class"] == cls) & train["s"].notna()]
-            if len(tr) < min_train_rows:
+            tr = train[(train["asset_class"] == cls) & train["s"].notna() & (train["label"] != 0)]
+            if len(tr) < min_train_rows:  # counts decisive rows only
                 continue
             iso = IsotonicRegression(out_of_bounds="clip", y_min=0, y_max=1, increasing=True)
             iso.fit(tr["s"].to_numpy(float), (tr["label"] == 1).to_numpy(float))
@@ -39,27 +48,43 @@ def fit_oof_c(panel: pd.DataFrame, vcfg: ValidationCfg, min_train_rows: int) -> 
     return c
 
 
+def _et_day(asof: pd.Series) -> pd.Series:
+    """ET decision date (naive midnight). Naive values are taken as dates; tz-aware as instants."""
+    a = pd.to_datetime(asof)
+    if a.dt.tz is None:
+        return a.dt.normalize()
+    return asof_dates(a)
+
+
 class MomentumBaseline:
     """ScoreSource over a precomputed frame with columns asof, asset_id, s, c."""
 
     def __init__(self, frame: pd.DataFrame) -> None:
-        self._by_asof = {
-            k: g.set_index("asset_id")[["s", "c"]]
-            for k, g in frame.dropna(subset=["s", "c"]).groupby("asof")
-        }
+        f = frame.dropna(subset=["s", "c"])
+        day = _et_day(f["asof"])
+        self._by_asof = {k: g.set_index("asset_id")[["s", "c"]] for k, g in f.groupby(day)}
         self._empty = pd.DataFrame({"s": [], "c": []}, index=pd.Index([], name="asset_id"))
 
     def scores(self, asof) -> pd.DataFrame:
-        return self._by_asof.get(pd.Timestamp(asof), self._empty)
+        """asof: a date, naive or tz-aware Timestamp -> the rows of that ET decision date."""
+        return self._by_asof.get(_et_day(pd.Series([asof])).iloc[0], self._empty)
 
 
-def load_panel(conn, cfg: RulesCfg) -> pd.DataFrame:
-    """Labelled panel (decision, known, asset_id, asset_class, s, label) from the DB."""
+def load_panel(conn, cfg: RulesCfg, holdout_start: date | None = None) -> pd.DataFrame:
+    """Labelled panel (decision, known, asset_id, asset_class, s, label) from the DB.
+
+    Never reads the sealed holdout: labels with decision_at, and features with asof, before
+    ``holdout_start`` (default validation.holdout.start).
+    """
+    hs = holdout_start or config.load().config.validation.holdout.start
+    hs = datetime(hs.year, hs.month, hs.day, tzinfo=UTC)
     lab = pd.DataFrame(
         conn.execute(
             "SELECT l.decision_at, l.known_at, l.asset_id, a.asset_class, l.label "
             "FROM labels l JOIN assets a USING (asset_id) WHERE l.label_name = 'triple_barrier' "
-            "AND l.version = (SELECT max(version) FROM labels WHERE label_name = 'triple_barrier')"
+            "AND l.decision_at < %s "
+            "AND l.version = (SELECT max(version) FROM labels WHERE label_name = 'triple_barrier')",
+            (hs,),
         ).fetchall(),
         columns=["asof", "known_at", "asset_id", "asset_class", "label"],
     )
@@ -67,7 +92,8 @@ def load_panel(conn, cfg: RulesCfg) -> pd.DataFrame:
         conn.execute(
             "SELECT f.asof, f.asset_id, a.asset_class, f.feature_name, f.value FROM features f "
             "JOIN assets a USING (asset_id) WHERE f.feature_version = 1 "
-            "AND f.feature_name IN ('comp_momentum', 'ret_63d')"
+            "AND f.feature_name IN ('comp_momentum', 'ret_63d') AND f.asof < %s",
+            (hs,),
         ).fetchall(),
         columns=["asof", "asset_id", "asset_class", "feature_name", "value"],
     )
@@ -77,9 +103,6 @@ def load_panel(conn, cfg: RulesCfg) -> pd.DataFrame:
     s = scores_s(wide).reset_index()
     p = lab.merge(s, on=["asof", "asset_id"], how="left")
 
-    def day(col):
-        return (
-            pd.to_datetime(p[col], utc=True).dt.tz_convert(None).to_numpy().astype("datetime64[D]")
-        )
-
-    return p.assign(decision=day("asof"), known=day("known_at"))
+    known = pd.to_datetime(p["known_at"], utc=True).dt.tz_convert(None)
+    return p.assign(decision=asof_dates(p["asof"]).to_numpy().astype("datetime64[D]"),
+                    known=known.to_numpy().astype("datetime64[D]"))
