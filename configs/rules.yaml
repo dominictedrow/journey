@@ -94,6 +94,8 @@ constraints:
   max_sector_of_equity_sleeve: 0.30      # broad ETFs exempt
   redundancy_max_corr: 0.85
   redundancy_window_days: 63
+  protected_exempt_redundancy: true      # core tiers are fixed-weight: never vetoed as redundant (D-064)
+  protected_exempt_liquidity: true       # ... nor clipped by the ADV cap (Alpaca crypto volume is thin) (D-064)
   max_adv_fraction: {equity: 0.01, etf: 0.01, crypto: 0.005}
   adv_window_days: {equity: 20, etf: 20, crypto: 1}
   earnings_blackout_sessions: 3          # no new Standards/Satellites this close to earnings

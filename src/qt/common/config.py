@@ -1211,6 +1211,8 @@ class ConstraintsCfg(_Strict):
     max_sector_of_equity_sleeve: Frac
     redundancy_max_corr: Frac
     redundancy_window_days: PositiveInt
+    protected_exempt_redundancy: bool
+    protected_exempt_liquidity: bool
     max_adv_fraction: dict[Literal["equity", "etf", "crypto"], Frac]
     adv_window_days: dict[Literal["equity", "etf", "crypto"], PositiveInt]
     earnings_blackout_sessions: NonNegativeInt

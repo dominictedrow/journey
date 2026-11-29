@@ -106,3 +106,54 @@ def load_panel(conn, cfg: RulesCfg, holdout_start: date | None = None) -> pd.Dat
     known = pd.to_datetime(p["known_at"], utc=True).dt.tz_convert(None)
     return p.assign(decision=asof_dates(p["asof"]).to_numpy().astype("datetime64[D]"),
                     known=known.to_numpy().astype("datetime64[D]"))
+
+
+# ---------------------------------------------------------------- live scoring (Phase 6, D-063)
+def fit_live_c(panel: pd.DataFrame, holdout_start: date, asof: datetime,
+               min_train_rows: int) -> dict[str, IsotonicRegression]:  # fmt: skip
+    """One isotonic c per asset class for the live cycle, fit on every decisive label that is
+    both before the sealed holdout (decision < holdout_start) and known by ``asof`` (PIT).
+    The holdout's labels never reach a live fit (D-063)."""
+    hs = np.datetime64(holdout_start, "D")
+    known_by = np.datetime64(pd.Timestamp(asof).tz_convert(None).date(), "D")
+    ok = (panel["decision"] < hs) & (panel["known"] <= known_by)
+    ok &= panel["s"].notna() & (panel["label"] != 0)
+    fits = {}
+    for cls, tr in panel[ok].groupby("asset_class"):
+        if len(tr) < min_train_rows:
+            continue
+        iso = IsotonicRegression(out_of_bounds="clip", y_min=0, y_max=1, increasing=True)
+        iso.fit(tr["s"].to_numpy(float), (tr["label"] == 1).to_numpy(float))
+        fits[str(cls)] = iso
+    return fits
+
+
+def live_scores(conn, asof: datetime, fits: dict[str, IsotonicRegression]) -> pd.DataFrame:
+    """s and c for the feature rows at decision time ``asof`` -> DataFrame[s, c] by asset_id.
+    Classes without a fit get c = NaN (the engine treats a missing c as no conviction)."""
+    rows = conn.execute(
+        "SELECT f.asof, f.asset_id, a.asset_class, f.feature_name, f.value FROM features f "
+        "JOIN assets a USING (asset_id) WHERE f.feature_version = 1 "
+        "AND f.feature_name IN ('comp_momentum', 'ret_63d') AND f.asof = %s",
+        (asof,),
+    ).fetchall()
+    empty = pd.DataFrame({"s": [], "c": []}, index=pd.Index([], name="asset_id"))
+    if not rows:
+        return empty
+    ft = pd.DataFrame(rows, columns=["asof", "asset_id", "asset_class", "feature_name", "value"])
+    wide = ft.pivot_table(
+        index=["asof", "asset_id", "asset_class"], columns="feature_name", values="value"
+    ).reset_index()
+    for col in ("comp_momentum", "ret_63d"):
+        if col not in wide:
+            wide[col] = np.nan
+    s = scores_s(wide).reset_index(level="asof", drop=True)
+    cls = wide.set_index("asset_id")["asset_class"]
+    out = pd.DataFrame({"s": s}).reindex(cls.index)
+    out["c"] = np.nan
+    for k, iso in fits.items():
+        m = (cls == k) & out["s"].notna()
+        if m.any():
+            out.loc[m, "c"] = iso.predict(out.loc[m, "s"].to_numpy(float))
+    out.index.name = "asset_id"
+    return out

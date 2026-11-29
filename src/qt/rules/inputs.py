@@ -136,7 +136,10 @@ def cut_released(df: pd.DataFrame, t: datetime, col: str = "released_at") -> pd.
 
 # ---------------------------------------------------------------- the builder
 class InputBuilder:
-    def __init__(self, conn, cfg: Config, start: date, end: date) -> None:
+    def __init__(self, conn, cfg: Config, start: date, end: date, *, live: bool = False) -> None:
+        """``live=True`` (D-063): the live cycle may READ inputs dated after holdout.start to
+        make today's decision. Nothing here fits on labels; fits stay pre-holdout
+        (baseline.fit_live_c)."""
         self.cfg, self.rc = cfg, cfg.rules
         ic = self.rc.inputs
         self.run_et = cfg.features.build.run_et
@@ -144,7 +147,7 @@ class InputBuilder:
         lo = start - timedelta(days=ic.warmup_days)
         hi = end + timedelta(days=ic.fill_lookahead_days)
         ho = cfg.validation.holdout  # the sealed holdout is never read: clip every upper bound
-        self._cap = None if ho.unlock else pd.Timestamp(ho.start, tz="UTC")
+        self._cap = None if (ho.unlock or live) else pd.Timestamp(ho.start, tz="UTC")
         if self._cap is not None:
             hi = min(hi, ho.start)
         self.sessions = self.cal.sessions(lo, hi)
