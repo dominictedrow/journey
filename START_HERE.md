@@ -20,9 +20,9 @@
 3. Phase 4 gate 7 checks (11-30, 12-01, 12-02). Then the Phase 8 build plan (approval first).
 
 ### Open questions for Dom
-- [ ] Push the S19 docs commit?
-- [ ] `llm.max_finetune_hours` (the trigger for falling back to the ~2–3k hybrid context)?
-- [ ] Where does nano-gpt_manual (`manual-models`) live?
+- [x] S19 pushed
+- [x] `llm.max_finetune_hours` = **48** (Dom, S19)
+- [x] nano-gpt_manual: `origin/manual-models`, `fundamentals/nano-gpt_manual/`
 - [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; crypto volume source
 
 ---
