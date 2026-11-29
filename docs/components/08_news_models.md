@@ -62,7 +62,7 @@ used (non-commercial license).
 
 ## 6. LLM (8b)
 ### 6.1 Architecture (Q8, Q10, Q12, Q14)
-- Decoder-only trunk based on Dom's nano-gpt_manual (`manual-models` branch; locate it at build start).
+- Decoder-only trunk based on Dom's nano-gpt_manual (`origin/manual-models`: `fundamentals/nano-gpt_manual/{prepare,train}.py`).
   16 layers, 8 heads, d = 512, FFN 4d with ReLU. Pre-norm, tied input/output embeddings.
 - Init: Kaiming normal (fan_in, ReLU gain) on the FFN layers; PyTorch default for attention and embeddings.
 - Residual: standard by default. `attn_residuals: true` switches on the *Attention Residuals* method (an EXP).
@@ -136,7 +136,7 @@ analyst rating, bankruptcy/delisting, other (the list is in config).
   rebuild: weekly}.
 - `tokenizer:` vocab 32000.
 - `llm:` layers 16, heads 8, d 512, activation relu, attn_residuals false, context full|hybrid,
-  max_finetune_hours, pretrain_ctx 2048, pretrain_tokens 1.3e9, sentiment_bins 21, huber_delta, delta_clip 1.0,
+  max_finetune_hours 48, pretrain_ctx 2048, pretrain_tokens 1.3e9, sentiment_bins 21, huber_delta, delta_clip 1.0,
   delta_top_frac 0.2, catalyst_top_frac 0.05, risk_article_share 0.25, events [...].
 
 ## 10. Module layout
