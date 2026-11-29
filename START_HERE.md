@@ -4,7 +4,31 @@
 
 ---
 
-## CURRENT CHECKPOINT: v24 / 2026-11-29 (Session 16, Phase 6 executor jobs + report)
+## CURRENT CHECKPOINT: v25 / 2026-11-29 (Session 17, Phase 6 verify pass + step 5)
+
+| | |
+|---|---|
+| **Phase** | Phase 6: steps 1–5 built, verify pass clean (D-067). Next: push (Dom's OK), then the paper probe. Phase 4 gate 7 still open (`labels_daily` on 11-30, 12-01, 12-02) |
+| **Last session** | S17 ([handoff](docs/handoffs/2026-11-29_s17_verify_step5.md)) |
+| **Workflow** | Follow `docs/plan/AGENTIC_WORKFLOW.md`. Plan: `docs/plan/06_executor_build_plan.md` |
+| **Git** | `vibe/quant_trader` committed through step 5 (`668d089` fix, then feat), **not pushed** (S15–S17, since `d5bf16f`) |
+| **Scheduler** | The running service has the **old** job set; exec jobs start only on restart (step G) |
+| **Tests** | 1093 passed, ruff clean |
+
+### Next exact task
+1. Push S15–S17 (needs Dom's OK).
+2. **Mon 11-30, market hours: the paper order probe** + a bracket buy on a held name + the cancel-then-sell timing. Pre-open Tue: a fractional DAY stop at 09:00. Then the $1 live smoke test.
+3. Phase 4 gate 7 checks; then step G (restart the scheduler with the exec jobs; paper reset to $10k).
+
+### Open questions for Dom
+- [ ] OK to commit? Push S15–S17?
+- [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; paper reset to $10k; LLM size; crypto volume source
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v24 / 2026-11-29 (Session 16, Phase 6 executor jobs + report)
 
 | | |
 |---|---|
@@ -29,7 +53,6 @@
 
 ---
 
-## Prior checkpoints
 
 ## CHECKPOINT: v23 / 2026-11-29 (Session 15, Phase 6 executor build)
 
