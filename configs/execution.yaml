@@ -22,3 +22,4 @@ report:                     # slippage report
   min_fills: 5              # minimum fills before alerting
   worst_n: 10               # worst fills listed
   dir: reports/slippage     # relative; resolved with pathlib elsewhere
+  weekly: {day: sun, time_et: "18:00"}  # slippage_weekly job slot

@@ -161,6 +161,8 @@ def build_scheduler(
     add(runner.exec, IntervalTrigger(minutes=es.fills_every_min), "exec_fills", ["exec_fills"])
     add(plan_exec_sweep, _cron_et(sc.replan_et), "exec_sweep_replan", [sched, runner, cal])
     plan_exec_sweep(sched, runner, cal, now=now)
+    wk = settings.config.execution.report.weekly
+    add(runner.slippage_weekly, _cron_et(wk.time_et, day_of_week=wk.day), "slippage_weekly")
 
     sched.add_listener(_on_event, EVENT_JOB_ERROR | EVENT_JOB_MISSED | EVENT_JOB_MAX_INSTANCES)
     return sched

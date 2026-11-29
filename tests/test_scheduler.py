@@ -46,7 +46,7 @@ def test_build_scheduler_jobs(settings, cal):
         "earnings_daily", "weekly", "backup", "daily_summary", "stock_daily_replan",
         "stock_daily", "features_daily", "hmm_refit", "labels_daily",
         "rules_daily", "exec_preopen", "exec_preopen_watch", "exec_place", "exec_place_watch",
-        "exec_fills", "exec_sweep_replan", "exec_sweep", "exec_sweep_watch",
+        "exec_fills", "exec_sweep_replan", "exec_sweep", "exec_sweep_watch", "slippage_weekly",
     }  # fmt: skip
     sc = settings.config.collect.schedule
     assert isinstance(js["news_loop"].trigger, IntervalTrigger)
@@ -84,6 +84,7 @@ def test_build_scheduler_jobs(settings, cal):
     assert et("exec_preopen") == "Wed 09:00" and et("exec_preopen_watch") == "Wed 09:15"
     assert et("exec_place") == "Wed 09:45" and et("exec_place_watch") == "Tue 10:00"
     assert et("exec_preopen", utc(2026, 11, 28, 12)) == "Mon 09:00"  # skips the weekend
+    assert et("slippage_weekly") == "Sun 18:00"
     assert js["exec_sweep"].trigger.run_date == utc(2026, 11, 24, 20, 30)  # 15:30 ET
     assert js["exec_sweep_watch"].trigger.run_date == utc(2026, 11, 24, 20, 45)
     # jobs pick these up when the scheduler starts (pending jobs don't carry them yet)

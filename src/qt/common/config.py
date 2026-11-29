@@ -1339,6 +1339,7 @@ class ExecReportCfg(_Strict):
     min_fills: PositiveInt
     worst_n: PositiveInt
     dir: str
+    weekly: WeeklyCfg
 
 
 class ExecutionCfg(_Strict):
