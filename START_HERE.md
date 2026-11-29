@@ -4,7 +4,34 @@
 
 ---
 
-## CURRENT CHECKPOINT: v23 / 2026-11-29 (Session 15, Phase 6 executor build)
+## CURRENT CHECKPOINT: v24 / 2026-11-29 (Session 16, Phase 6 executor jobs + report)
+
+| | |
+|---|---|
+| **Phase** | Phase 6: build steps 1–4 done (D-066). Next: the verify pass, then the paper probe. Phase 4 gate 7 still open (`labels_daily` on 11-30, 12-01, 12-02) |
+| **Last session** | S16 ([handoff](docs/handoffs/2026-11-29_s16_executor_jobs.md)) |
+| **Workflow** | Follow `docs/plan/AGENTIC_WORKFLOW.md`. Plan: `docs/plan/06_executor_build_plan.md` (step V next) |
+| **Git** | `vibe/quant_trader` at `2177009`, **not pushed** (7 commits since `d5bf16f`) |
+| **Scheduler** | The running service has the **old** job set; exec jobs start only on restart (step G). Don't restart before the probe and the verify pass |
+| **Bar** | EXP-001b: Sharpe 0.69 after 1× costs (D-065), and SPY buy-and-hold 0.82 |
+| **Tests** | 1065 passed, ruff clean (full suite ~6.5 min) |
+
+### Next exact task
+1. **Verify pass** (all Sonnet): Code Review 1 → Debugger 1 (money paths), Code Review 2 → Debugger 2 (spec + hard rules), QA (pytest/ruff). Loop until clean.
+2. **Mon 11-30, market hours: the paper order probe** + the 2 extra checks in the S16 handoff. Pre-open Tue: a fractional DAY stop at 09:00. Then the $1 live smoke test.
+3. Phase 4 gate 7 checks; then step G (restart the scheduler with the exec jobs; paper reset to $10k).
+
+### Open questions for Dom
+- [ ] D-066 (4): no broker stop while an order on that name rests (until fill or the 15:30 sweep; up to 24 h for crypto). OK?
+- [ ] D-066 (5): the 09:00 stress re-run is alert-only until an intraday stress feed exists. OK?
+- [ ] Push the S15–S16 commits?
+- [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; paper reset to $10k; LLM size; crypto volume source
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v23 / 2026-11-29 (Session 15, Phase 6 executor build)
 
 | | |
 |---|---|
@@ -29,8 +56,6 @@
 - [ ] Carried: LLM size, crypto volume source
 
 ---
-
-## Prior checkpoints
 
 ## CHECKPOINT: v22 / 2026-11-28 (Session 14, Phase 5 rules engine + EXP-001)
 
