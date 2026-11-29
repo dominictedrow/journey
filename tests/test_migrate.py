@@ -40,6 +40,7 @@ COLLECTOR_TABLES = {  # 005
     "collector_state",
 }
 FEATURE_TABLES = {"hmm_fits"}  # 008
+MODEL_TABLES = {"model_registry", "model_activation", "model_votes", "article_relevance"}  # 013
 
 
 def test_migrate_empty_db(settings, empty_db):
@@ -56,7 +57,7 @@ def test_migrate_empty_db(settings, empty_db):
             r[0]
             for r in c.execute("SELECT viewname FROM pg_views WHERE schemaname='public'").fetchall()
         }
-    assert SPEC_TABLES | EXTRA_TABLES | COLLECTOR_TABLES | FEATURE_TABLES <= tables
+    assert SPEC_TABLES | EXTRA_TABLES | COLLECTOR_TABLES | FEATURE_TABLES | MODEL_TABLES <= tables
     assert "model_input_latest" not in views  # dropped in 008 (matrix.features_asof replaces it)
 
 

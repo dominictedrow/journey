@@ -25,28 +25,34 @@ from qt.features.build import decision_time
 from qt.labels.barrier import benchmark_for, label_asset
 
 LABEL_NAME = "triple_barrier"
+MARKET_NAME = "market_cash"  # market-level vote labels: market_labels symbols vs cash (D-068)
 CLASSES = ("equity", "etf", "crypto")
 COLS = ("decision_at", "asset_id", "label_name", "version", "label", "meta_target",
         "excess_ret", "sigma", "known_at", "run_id")  # fmt: skip
 
 
-def params(settings: Settings) -> dict:
-    """The label definition the version pins (everything but the job settings)."""
-    return settings.config.labels.model_dump(
-        mode="json", exclude={"version", "daily_et", "daily_lookback_days"}
-    )
+def params(settings: Settings, label_name: str = LABEL_NAME) -> dict:
+    """The label definition the version pins (everything but the job settings). triple_barrier
+    excludes ``market_labels`` so its stored params match what was registered before market_cash."""
+    skip = {"version", "daily_et", "daily_lookback_days"}
+    cfg = settings.config.labels
+    if label_name == MARKET_NAME:
+        keep = {"horizon", "sigma_span", "sigma_min_periods", "barrier_mult", "market_labels"}
+        return cfg.model_dump(mode="json", include=keep)
+    return cfg.model_dump(mode="json", exclude=skip | {"market_labels"})
 
 
-def sync_registry(conn: psycopg.Connection, settings: Settings) -> None:
+def sync_registry(conn: psycopg.Connection, settings: Settings,
+                  label_name: str = LABEL_NAME) -> None:  # fmt: skip
     """Register this version, or refuse if the config changed under the same version."""
-    v, p = settings.config.labels.version, params(settings)
+    v, p = settings.config.labels.version, params(settings, label_name)
     row = conn.execute("SELECT params FROM label_registry WHERE label_name = %s AND version = %s",
-                       (LABEL_NAME, v)).fetchone()  # fmt: skip
+                       (label_name, v)).fetchone()  # fmt: skip
     if row is None:
         conn.execute("INSERT INTO label_registry (label_name, version, params) VALUES (%s, %s, %s)",
-                     (LABEL_NAME, v, json.dumps(p)))  # fmt: skip
+                     (label_name, v, json.dumps(p)))  # fmt: skip
     elif row[0] != p:
-        raise RuntimeError(f"labels config changed but labels.version is still {v}: bump it")
+        raise RuntimeError(f"{label_name} config changed but labels.version is still {v}: bump it")
 
 
 def decision_slots(ready: pd.Series, hhmm: str) -> pd.Series:
@@ -94,6 +100,7 @@ def build(conn: psycopg.Connection, settings: Settings, since: date, until: date
     now = now or datetime.now(UTC)
     f = settings.config.features
     sync_registry(conn, settings)
+    sync_registry(conn, settings, MARKET_NAME)
     assets = inputs.load_assets(conn)
     assets = assets[assets["asset_class"].isin(CLASSES)].set_index("asset_id")
     excl = inputs.bar_exclusions(conn, settings.config.collect.identity_overrides)
@@ -129,6 +136,17 @@ def build(conn: psycopg.Connection, settings: Settings, since: date, until: date
                 rows = rows[(rows["decision_at"] >= lo) & (rows["decision_at"] <= hi)]
                 for r in rows.itertuples(index=False):
                     cp.write_row((r.decision_at, aid, LABEL_NAME, v, r.label, r.meta_target,
+                                  r.excess_ret, r.sigma, r.known_at, run_id))  # fmt: skip
+            # market_cash: the market_labels symbols vs cash, in their configured class
+            for cls, sym in settings.config.labels.market_labels.items():
+                aid = by_ticker.get(sym, by_ticker.get(f"{sym}/USD"))
+                if aid not in series:
+                    continue
+                rows = asset_rows(series[aid], None, cls, pd.notna(assets.loc[aid, "listed_until"]),
+                                  settings)  # fmt: skip
+                rows = rows[(rows["decision_at"] >= lo) & (rows["decision_at"] <= hi)]
+                for r in rows.itertuples(index=False):
+                    cp.write_row((r.decision_at, aid, MARKET_NAME, v, r.label, r.meta_target,
                                   r.excess_ret, r.sigma, r.known_at, run_id))  # fmt: skip
         cur.execute(f"INSERT INTO labels ({', '.join(COLS)}) SELECT {', '.join(COLS)} "
                     "FROM _labels_stage ON CONFLICT DO NOTHING")  # fmt: skip

@@ -5,6 +5,8 @@ horizon: {equity: 5, etf: 5, crypto: 7}
 benchmark: {equity: SPY, etf: SPY}
 crypto_majors: [BTC, ETH, SOL]
 crypto_alt_benchmark: BTC
+# Market-level vote labels (Phase 7, D-068): label_name "market_cash", each symbol vs cash, same barrier rule.
+market_labels: {equity: SPY, crypto: BTC}
 sigma_span: 63            # EWMA span (days) of daily excess log-return vol
 sigma_min_periods: 63     # no label before this much history (default 4)
 barrier_mult: {equity: 1.5, etf: 1.5, crypto: 1.5}   # symmetric ±m·σ·√h, same for all classes (Q1)
