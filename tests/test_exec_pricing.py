@@ -1,0 +1,102 @@
+from decimal import Decimal as D
+
+import pytest
+
+from qt.common.config import ExecutionCfg
+from qt.execution.pricing import (
+    URGENT,
+    PricedOrder,
+    Reject,
+    entry_limit,
+    marketable_limit,
+    price_order,
+    qty_for,
+    round_price,
+    tick,
+)
+from qt.rules.reasons import Reason
+from qt.rules.types import ProposedOrder
+
+CFG = ExecutionCfg.model_validate({
+    "schedule_et": {"preopen": "09:00", "place": "09:45", "sweep": "15:30", "rules": "18:30",
+                    "fills_every_min": 5},
+    "rerun_stress_delta": 1.0, "entry_limit_atr": 0.25, "marketable_pct": 0.001,
+    "crypto_stop_limit_atr": 0.5, "crypto_entry_cancel_hours": 24, "qty_decimals": 9,
+    "min_notional_usd": 1.0, "max_order_nav_frac": 0.10, "max_limit_dev_from_last": 0.05,
+    "qty_tolerance": 1e-6, "unknown_position_stop_atr": 2.5, "late_after_min": 15,
+    "report": {"slippage_alert_bps": 10, "min_fills": 5, "worst_n": 10, "dir": "r"},
+})
+
+
+def po(side="buy", notional=1000.0, reason=Reason.REBAL_SIZING, tw=0.05):
+    return ProposedOrder(1, "AAA", side, 0.0, tw, notional, reason, 5)
+
+
+def run(o, **kw):
+    a = dict(symbol="AAA", asset_class="equity", prior_close=D("100"), atr=D("2"), bid=D("99.9"),
+             ask=D("100.1"), last=D("100"), nav=D("100000"), held_qty=None, cfg=CFG)
+    a.update(kw)
+    return price_order(o, **a)
+
+
+def test_tick_boundary():
+    assert tick(D("0.9999"), "equity") == D("0.0001")
+    assert tick(D("1.00"), "etf") == D("0.01")
+    assert tick(D("5"), "crypto", D("0.5")) == D("0.5")
+    with pytest.raises(ValueError):
+        tick(D("5"), "crypto")
+
+
+def test_rounding_directions_and_no_float_artefacts():
+    assert str(round_price(D("552.3"), "buy_limit", "equity")) == "552.30"
+    assert round_price(D("10.019"), "buy_limit", "equity") == D("10.01")
+    assert round_price(D("10.011"), "sell_limit", "equity") == D("10.02")
+    assert round_price(D("10.011"), "sell_stop", "equity") == D("10.02")
+    assert round_price(D("0.50019"), "stop_limit_limit", "equity") == D("0.5001")
+    assert round_price(D("1234.7"), "buy_limit", "crypto", D("1")) == D("1234")
+    assert round_price(D("1234.2"), "sell_limit", "crypto", D("1")) == D("1235")
+
+
+def test_entry_and_marketable():
+    assert entry_limit("buy", D("100"), D("2"), 0.25) == D("99.50")
+    assert entry_limit("sell", D("100"), D("2"), 0.25) == D("100.50")
+    with pytest.raises(ValueError):
+        entry_limit("buy", D("1"), D("10"), 0.25)
+    assert marketable_limit("buy", D("99"), D("100"), 0.001) == D("100.100")
+    assert marketable_limit("sell", D("99"), D("100"), 0.001) == D("98.901")
+
+
+def test_qty():
+    assert qty_for(D("100"), D("3"), 9) == D("33.333333333")
+    assert qty_for(D("100"), D("3"), 9, D("0.0001")) == D("33.3333")
+
+
+def test_normal_vs_urgent():
+    assert Reason.STOP_HARD in URGENT and Reason.REBAL_SIZING not in URGENT
+    n = run(po())
+    assert isinstance(n, PricedOrder) and not n.urgent and n.limit_price == D("99.50")
+    assert (n.tif, n.kind, n.decision_price) == ("day", "entry", D("100"))
+    u = run(po("sell", reason=Reason.STOP_HARD))
+    assert u.urgent and u.limit_price == D("99.81") and u.kind == "exit"
+
+
+def test_sell_all_uses_held_qty():
+    assert run(po("sell", tw=0.0), held_qty=D("7.123456789123")).qty == D("7.123456789123")
+    assert run(po("sell", tw=0.02), held_qty=D("5")).qty == D("5")  # computed ~10 >= 5
+    assert run(po("sell", tw=0.02, notional=100.0), held_qty=D("50")).qty < D("50")
+
+
+def test_rejects():
+    assert run(po(notional=0.5)).reason is Reason.BLOCK_MIN_TRADE
+    assert run(po(notional=20000.0)).reason is Reason.BLOCK_SANITY
+    assert run(po(), last=D("90")).reason is Reason.BLOCK_SANITY
+    r = run(po("sell", tw=0.0), held_qty=D("0"))
+    assert isinstance(r, Reject) and r.reason is Reason.BLOCK_MIN_TRADE
+
+
+def test_crypto():
+    r = run(po(notional=1000.0), asset_class="crypto", prior_close=D("50000"), atr=D("1000"),
+            bid=D("49990"), ask=D("50010"), last=D("50000"), price_increment=D("1"),
+            min_trade_increment=D("0.0001"))
+    assert r.tif == "gtc" and r.limit_price == D("49750")
+    assert r.qty == D("0.0201")
