@@ -15,6 +15,7 @@ no-op stub, so the daily cycle decides exactly as the momentum baseline does tod
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
 from datetime import date, datetime
 from pathlib import Path
@@ -36,7 +37,7 @@ def stub_name(slot: str) -> str:
     return f"stub_{slot}"
 
 
-def ensure_stubs(conn: psycopg.Connection, root: Path = registry.MODELS_DIR) -> None:
+def ensure_stubs(conn: psycopg.Connection, root: Path | None = None) -> None:
     """Register every slot's stub and activate it where the slot has no active model yet."""
     for slot in SLOT_NAMES:
         registry.register(conn, stub_name(slot), STUB_VERSION, slot, {"stub": True}, {},
@@ -153,3 +154,36 @@ def meta_stub(conn: psycopg.Connection, run_id: str, asof: datetime,
     """Pass the baseline's live (s, c) through: store them, then return what was stored."""
     write_meta_scores(conn, run_id, asof, stub_name("meta"), STUB_VERSION, scores)
     return load_meta_scores(conn, run_id, stub_name("meta"), STUB_VERSION)
+
+
+def load_meta_scores_asof(conn: psycopg.Connection, asof: datetime, model: str,
+                          version: int) -> pd.DataFrame:  # fmt: skip
+    """The newest run's meta_scores at ``asof`` (the 09:00 re-run reuses the 18:30 scores)."""
+    row = conn.execute("SELECT run_id FROM meta_scores WHERE asof = %s AND model = %s AND "
+                       "version = %s ORDER BY run_id DESC LIMIT 1",
+                       (asof, model, version)).fetchone()  # fmt: skip
+    if row is None:
+        return load_meta_scores(conn, "", model, version)  # empty frame, same shape
+    return load_meta_scores(conn, row[0], model, version)
+
+
+def run_chain(conn: psycopg.Connection, settings: Settings, run_id: str, asof: datetime,
+              baseline_scores: pd.DataFrame) -> pd.DataFrame:  # fmt: skip
+    """The 18:30 slot chain (doc 07 §4): news quota -> svm -> llm -> votes -> meta. Every slot
+    runs its active model; only stubs exist yet, so a non-stub active model raises (and the
+    caller turns any failure into NO TRADE). Returns the meta slot's (s, c)."""
+    ensure_stubs(conn)
+    for slot in SLOT_NAMES:
+        a = registry.active(conn, slot)
+        if a != (stub_name(slot), STUB_VERSION):
+            raise NotImplementedError(f"slot {slot}: active model {a} has no runner yet")
+    from qt.news import quota
+
+    nc = settings.config.models.news
+    svm_stub(conn, quota.candidates(conn, asof, nc.window_hours))
+    # the llm stub changes nothing, so nothing reads the selection yet
+    quota.select(conn, asof, nc.window_hours, nc.quota_per_day, stub_name("svm"), STUB_VERSION)
+    vote_stubs(conn, settings, run_id, asof, settings.config.validation.holdout.start)
+    conn.execute("UPDATE runs SET model_versions = %s WHERE run_id = %s",
+                 (json.dumps(active_versions(conn)), run_id))  # fmt: skip
+    return meta_stub(conn, run_id, asof, baseline_scores)

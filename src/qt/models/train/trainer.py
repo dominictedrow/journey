@@ -139,7 +139,7 @@ def train_one(build: Builder, x: np.ndarray, y: np.ndarray, inner: Inner, ms: Mo
         with torch.no_grad(), cast():
             v = float(loss_fn(fwd(xs[vi]).float(), ys[vi]))
         hist.append(v)
-        if v < best - 1e-6:
+        if v < best - ms.min_delta:
             best, best_epoch, bad = v, epoch, 0
             best_state = copy.deepcopy(model.state_dict())
         else:

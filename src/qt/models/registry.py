@@ -19,12 +19,13 @@ from qt.common.runs import git_sha
 MODELS_DIR = REPO_ROOT / "models"
 
 
-def model_dir(name: str, version: int, root: Path = MODELS_DIR) -> Path:
-    return root / name / str(version)
+def model_dir(name: str, version: int, root: Path | None = None) -> Path:
+    return (root or MODELS_DIR) / name / str(version)
 
 
 def register(conn: psycopg.Connection, name: str, version: int, slot: str, config: dict,
-             pins: dict, metrics: dict | None = None, root: Path = MODELS_DIR) -> Path:  # fmt: skip
+             pins: dict, metrics: dict | None = None,
+             root: Path | None = None) -> Path:  # fmt: skip
     """Register (name, version) and write its meta.json. Re-registering the same definition is a
     no-op; a different config or pin set under the same version is refused (bump the version)."""
     row = conn.execute("SELECT slot, config, pins FROM model_registry WHERE name = %s AND "

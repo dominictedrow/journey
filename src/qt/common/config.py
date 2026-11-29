@@ -1394,6 +1394,7 @@ class ModelDefaults(_Strict):
     dropout: float = Field(ge=0, lt=1)
     max_epochs: PositiveInt
     patience: PositiveInt
+    min_delta: NonNegativeFloat  # a val-loss drop smaller than this isn't an improvement
     val_frac: float = Field(gt=0, lt=0.5)  # tail of a fold's training rows for early stopping
     cal_frac: float = Field(ge=0, lt=0.5)  # tail after that for calibration (0 = none)
     batch_size: PositiveInt
@@ -1429,6 +1430,7 @@ class ResourcesCfg(_Strict):
 
 class ModelsNewsCfg(_Strict):
     quota_per_day: PositiveInt
+    window_hours: PositiveInt
 
 
 class ModelsCfg(_Strict):
