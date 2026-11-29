@@ -1327,6 +1327,7 @@ class ExecScheduleCfg(_Strict):
     sweep: str
     rules: str
     fills_every_min: PositiveInt
+    crypto_every_min: PositiveInt
 
     @field_validator("preopen", "place", "sweep", "rules")
     @classmethod
@@ -1342,9 +1343,16 @@ class ExecReportCfg(_Strict):
     weekly: WeeklyCfg
 
 
+class PreopenVixCfg(_Strict):
+    url: str
+    max_age_min: PositiveInt
+
+
 class ExecutionCfg(_Strict):
     schedule_et: ExecScheduleCfg
-    rerun_stress_delta: PositiveFloat
+    crypto_watchdog_min: PositiveInt
+    entry_max_open_min: PositiveInt
+    preopen_vix: PreopenVixCfg
     entry_limit_atr: PositiveFloat
     marketable_pct: PositiveFloat
     crypto_stop_limit_atr: PositiveFloat

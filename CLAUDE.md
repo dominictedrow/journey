@@ -19,6 +19,17 @@ Each phase runs in two steps.
 1. **Questioning session.** Work through `docs/interrogation/<component>.md` with Dom one question at a time. Record his answers inline. Then write `docs/components/<component>.md`, the build spec.
 2. **Build session(s).** Implement from the component doc, test, and meet the phase's exit gate in `MASTER_PLAN.md`.
 
+## Agent structure (every build, full detail in `docs/plan/AGENTIC_WORKFLOW.md`)
+The main agent is Opus. Every subagent is Sonnet (`model: "sonnet"`).
+1. **Plan.** Research Agent 1 covers external facts and codebase reuse, then Research Agent 2 reviews and extends that work. Main writes the plan. **Dom approves the plan before any code.**
+2. **Build, per step.** For an easy or parallel step, Main sends Workers 1–3 in parallel, each owning separate files. Otherwise Main codes it, with a Sonnet Helper for side tasks. Dom checks each step.
+3. **Verify, all in parallel.**
+   - Code Review 1 (correctness, money paths), then Debugger 1.
+   - Code Review 2 (spec and hard rules), then Debugger 2.
+   - QA: full `pytest` + `ruff`, or a live run.
+   - Main checks every finding against the code before it reaches a fixer. Fixers that would edit the same file run one after another, never in parallel. Main loops until the pass is clean.
+4. **Ship.** Dom tests or scores the result. Main alone commits, and a push needs Dom's OK.
+
 `docs/spec/system_spec_v2.md` is Dom's original spec. Never edit it. Where they disagree, the component docs and DECISIONS.md win.
 
 ## Hard rules

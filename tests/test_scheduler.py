@@ -46,7 +46,8 @@ def test_build_scheduler_jobs(settings, cal):
         "earnings_daily", "weekly", "backup", "daily_summary", "stock_daily_replan",
         "stock_daily", "features_daily", "hmm_refit", "labels_daily",
         "rules_daily", "exec_preopen", "exec_preopen_watch", "exec_place", "exec_place_watch",
-        "exec_fills", "exec_sweep_replan", "exec_sweep", "exec_sweep_watch", "slippage_weekly",
+        "exec_fills", "exec_crypto", "exec_crypto_watch", "exec_sweep_replan", "exec_sweep",
+        "exec_sweep_watch", "slippage_weekly",
     }  # fmt: skip
     sc = settings.config.collect.schedule
     assert isinstance(js["news_loop"].trigger, IntervalTrigger)

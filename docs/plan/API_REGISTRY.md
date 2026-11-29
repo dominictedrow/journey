@@ -12,6 +12,7 @@ Legend: ✅ free, no key · 🔑 free with a key · ⚠️ fragile, unofficial o
 | Assets (tradability) | Alpaca Trading API | 🔑 | Paper key | | Check every run (`asset_class=crypto, tradable=true`) |
 | Paper trading | `paper-api.alpaca.markets` | 🔑 | Paper key (`PK…`) | | $100k default. No slippage model. About 10% of fills are random partial fills |
 | SPY, NQ=F, GC=F, DX-Y.NYB, ^VIX, ^VIX3M | yfinance | ⚠️ | none | IP-based 429s | Unofficial. Cache everything. VIX fallback: FRED `VIXCLS` |
+| Pre-open live ^VIX (1-minute bars, from 03:15 ET) | Yahoo chart JSON `query1.finance.yahoo.com/v8/finance/chart/%5EVIX?interval=1m&range=1d` (the endpoint yfinance itself calls) | ⚠️ | none | IP-based 429s; one call per session at 09:00 | Added 2026-11-28 (D-067). Free, unofficial; some 1m closes are null, so take the last non-null bar. ^VIX3M has regular-hours bars only. Cboe CDN (403, Cloudflare) and Stooq (404) were probed and are unusable. On failure, the 18:30 proposals stand |
 | Yields, rates, inflation, labor, GDP, liquidity series | FRED | 🔑 | FRED key | ~120 req/min | Series listed in the spec. See the HY OAS caveat below |
 | Macro vintages (first-release values) | ALFRED (same API) | 🔑 | FRED key | same | `realtime_start` / `vintage_dates` |
 | HY credit spread | FRED `BAMLH0A0HYM2` | ⚠️ | FRED key | | **Truncated to about 3 years (starts 2023-11-27)**. Archive it daily. Long-history proxy: `BAA10Y` (D-001) |

@@ -62,3 +62,10 @@ Tests run with `python -m pytest`, and every step ends with `ruff` clean.
 1. Approve the plan?
 2. Holdout proposal above (live reads, no live fits on holdout labels)?
 3. OK to run the step-0 paper probe on Monday (it places and cancels a few $1–$5 paper orders)?
+
+## Step 5 (S17, D-067): verify-pass follow-ups, approved by Dom 2026-11-28
+- **A. Pre-open stress (Main + Helper):** `execution/live_stress.py` (live ^VIX from the Yahoo 1m chart, stress with the last VIX sample replaced); `rules_daily` stores its pre-run snapshot in `_marks`; `exec_preopen` -> `preopen_rerun` redoes the 18:30 decision with the live stress in a savepoint and keeps it only if the mode changes.
+- **B. Crypto checker (Worker 1):** `execution/crypto.py` `exec_crypto` every 5 min while XNYS is closed, crypto only; `exec_crypto_watch` watchdog.
+- **C. Stops during open orders (Worker 2 + Main wiring):** `rearm_plan(sells_pending: dict, buys_pending)`: the stop covers the shares not being sold; a buy on a held name is cancelled after 15 min.
+- **D. Records:** D-067, 06_executor.md sections 3 and 9.
+- **E. Verify:** both reviews and fixers, then QA.

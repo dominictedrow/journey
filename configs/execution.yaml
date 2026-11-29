@@ -5,7 +5,12 @@ schedule_et:                # America/New_York wall-clock times (Q-schedule)
   sweep: "15:30"            # end-of-day sweep of unfilled/stale orders
   rules: "18:30"            # evening rules run produces next-day orders
   fills_every_min: 5        # fill-poll cadence, minutes
-rerun_stress_delta: 1.0     # stress change that forces an intraday rules rerun
+  crypto_every_min: 5       # exec_crypto cadence while XNYS is closed (24/7 crypto checker)
+crypto_watchdog_min: 20     # no ok exec_crypto run for this long while XNYS is closed -> critical
+entry_max_open_min: 15      # unfilled buy on a held name is cancelled after this, stop re-armed
+preopen_vix:                # 09:00 live stress (D-067): live ^VIX, re-run rules only if the mode changes
+  url: "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1m&range=1d"
+  max_age_min: 30           # last non-null 1m bar older than this -> no live stress, proposals stand
 entry_limit_atr: 0.25       # equity entry limit offset, in ATRs from last
 marketable_pct: 0.001       # marketable-limit pad (fraction of price)
 crypto_stop_limit_atr: 0.5  # crypto stop-limit gap, in ATRs

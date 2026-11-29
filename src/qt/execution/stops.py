@@ -90,11 +90,13 @@ def rearm_plan(
     exec_cfg: ExecutionCfg,
     atr_now: dict[int, float],
     session: date,
-    sells_pending: Iterable[int] = frozenset(),
+    sells_pending: dict[int, Decimal] | None = None,  # asset -> open qty of our qt- sells
+    buys_pending: Iterable[int] = frozenset(),  # assets with a resting qt- buy
     increments: dict[int, Decimal] | None = None,  # crypto price_increment per asset
     used_cids: Iterable[str] = (),  # ids already spent today (Alpaca won't reuse a dead one)
 ) -> RearmPlan:
-    pending = set(sells_pending)
+    sells = sells_pending or {}
+    buys = set(buys_pending)
     used = {str(o.get("client_order_id") or "") for o in open_orders} | set(used_cids)
     cancels: list[str] = []
     submits: list[StopIntent] = []
@@ -119,7 +121,11 @@ def rearm_plan(
         if q <= 0:
             cancels += [str(o["id"]) for o in mine]
             continue
-        if aid in pending:  # the sell needs the qty; the cycle re-arms afterwards
+        if aid in buys:  # wash-trade rule: no stop beside a resting buy; the cycle bounds this
+            cancels += [str(o["id"]) for o in mine]
+            continue
+        q -= sells.get(aid, Decimal(0))  # the pending sell holds its qty; stop the rest
+        if q <= 0:  # the sell is the protection
             cancels += [str(o["id"]) for o in mine]
             continue
         atr = pos.entry_atr

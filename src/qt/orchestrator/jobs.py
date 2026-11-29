@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -60,6 +61,9 @@ JOB_COLLECTORS: dict[str, Callable[[], list[Collector]]] = {
 
 def known_collectors() -> list[str]:
     return [c.name for make in JOB_COLLECTORS.values() for c in make()]
+
+
+_EXEC_LOCK = threading.Lock()  # ponytail: in-process only; one scheduler service
 
 
 @dataclass
@@ -192,8 +196,12 @@ class JobRunner:
 
         if self._broker is None:
             self._broker = PaperBroker.from_settings(self.settings, self.http)
-        fn = cycle.run_rules_daily if job == "rules_daily" else getattr(cycle, job)
-        status = fn(self.settings, self.connect, self._broker, now)
+        if job == "exec_crypto":
+            from qt.execution.crypto import exec_crypto as fn
+        else:
+            fn = cycle.run_rules_daily if job == "rules_daily" else getattr(cycle, job)
+        with _EXEC_LOCK:  # exec jobs share positions and stops: one at a time
+            status = fn(self.settings, self.connect, self._broker, now)
         log.info("job_done", extra={"job": job, "status": status})
         return status
 
@@ -207,6 +215,12 @@ class JobRunner:
         from qt.execution.cycle import missed_job
 
         return missed_job(self.connect, self.cal, job, now)
+
+    def crypto_watchdog(self, now: datetime | None = None) -> bool:
+        from qt.execution.crypto import crypto_watchdog
+
+        return crypto_watchdog(self.connect, self.cal,
+                               self.settings.config.execution.crypto_watchdog_min, now)
 
     def backup(self) -> bool:
         from qt.db.backup import backup_job

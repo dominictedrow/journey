@@ -135,6 +135,17 @@ def _pos_json(p: Position | None, qty: Decimal | None) -> dict | None:
     return {k: None if v != v else v for k, v in d.items()}  # NaN is not valid jsonb
 
 
+def pos_from_json(d: dict) -> Position:
+    """Inverse of ``_pos_json`` (the rules_daily pre-run snapshot, D-067)."""
+    return Position(
+        asset_id=int(d["asset_id"]), ticker=d["ticker"], asset_class=d["asset_class"],
+        tier=d["tier"], qty=float(d["qty"]), entry_date=date.fromisoformat(d["entry_date"]),
+        entry_price=_flt(d["entry_price"]), entry_atr=_flt(d["entry_atr"]),
+        peak_price=_flt(d["peak_price"]), sessions_held=d["sessions_held"],
+        days_held=d["days_held"], partial_taken=d["partial_taken"], low_c_runs=d["low_c_runs"],
+    )  # fmt: skip
+
+
 def _event(conn, run_id, reason, aid, before, after) -> None:
     conn.execute(
         "INSERT INTO risk_events (type, details, run_id) VALUES ('position_change', %s, %s)",
