@@ -159,6 +159,10 @@ def build_scheduler(
         add(runner.watchdog, _cron_et(f"{w:%H:%M}", day_of_week="mon-fri"), f"{job}_watch",
             [job])  # fmt: skip
     add(runner.exec, IntervalTrigger(minutes=es.fills_every_min), "exec_fills", ["exec_fills"])
+    add(runner.exec, IntervalTrigger(minutes=es.crypto_every_min), "exec_crypto", ["exec_crypto"])
+    add(runner.crypto_watchdog,
+        IntervalTrigger(minutes=settings.config.execution.crypto_watchdog_min),
+        "exec_crypto_watch")  # fmt: skip
     add(plan_exec_sweep, _cron_et(sc.replan_et), "exec_sweep_replan", [sched, runner, cal])
     plan_exec_sweep(sched, runner, cal, now=now)
     wk = settings.config.execution.report.weekly

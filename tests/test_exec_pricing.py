@@ -19,8 +19,10 @@ from qt.rules.types import ProposedOrder
 
 CFG = ExecutionCfg.model_validate({
     "schedule_et": {"preopen": "09:00", "place": "09:45", "sweep": "15:30", "rules": "18:30",
-                    "fills_every_min": 5},
-    "rerun_stress_delta": 1.0, "entry_limit_atr": 0.25, "marketable_pct": 0.001,
+                    "fills_every_min": 5, "crypto_every_min": 5},
+    "crypto_watchdog_min": 20, "entry_max_open_min": 15,
+    "preopen_vix": {"url": "u{symbol}", "max_age_min": 30},
+    "entry_limit_atr": 0.25, "marketable_pct": 0.001,
     "crypto_stop_limit_atr": 0.5, "crypto_entry_cancel_hours": 24, "qty_decimals": 9,
     "min_notional_usd": 1.0, "max_order_nav_frac": 0.10, "max_limit_dev_from_last": 0.05,
     "qty_tolerance": 1e-6, "unknown_position_stop_atr": 2.5, "late_after_min": 15,

@@ -34,11 +34,17 @@ arrival price, paper only.
 | Time (ET) | Job | Does |
 |---|---|---|
 | 18:30 (after `features_daily`) | `rules_daily` | reconcile → build `EngineInput` from live data (`InputBuilder` for one session + the live `Book` and `EngineState`) → `run_cycle` → write `proposed_orders` (status `proposed`) and the new `EngineState`. NO TRADE (zero rows, `BLOCK_STALE_FEED`) if a critical feed is stale |
-| 09:00 | `exec_preopen` | reconcile → **re-arm DAY stops** for all held equities (cancel yesterday's leftovers first) and move the crypto stop_limits → recompute the stress score; if \|Δ\| > `rerun_stress_delta` (1.0) vs the 18:30 value, re-run `rules_daily` and mark the old proposals `superseded` |
+| 09:00 | `exec_preopen` | reconcile → **re-arm DAY stops** for all held equities (cancel yesterday's leftovers first) and move the crypto stop_limits → **live stress (D-067):** live ^VIX from the Yahoo 1m chart (VIX3M stays the prior close), stress recomputed with only that sample replaced; redo the 18:30 decision from its stored pre-run snapshot with the live stress, and **keep it only if the mode changes** (new proposals supersede the old; state/positions are the re-run's). No VIX / bar > 30 min old / a fill since 18:30 → the 18:30 proposals stand (warn) |
 | 09:45 | `exec_place` | reconcile → for each `proposed` row from the latest live run: price it (§4), check the breakers (single order > 10% NAV, limit > 5% from last trade → reject), submit → `orders` row. Sells go before buys (the engine's order is kept). After an entry fill, its stop is armed in the same cycle |
 | 15:30 | `exec_sweep` | cancel unfilled equity entries (never chased); turn unfilled exits into marketable limits; write `portfolio_daily` |
 | every 5 min, 09:30–16:00 | `exec_fills` (**default**) | poll the orders and activities endpoints for fills → update `orders`, `positions`; arm stops for new fills; take partials |
+| every 5 min while XNYS is closed (24/7) | `exec_crypto` (D-067) | crypto positions only: book fills, arm/move stops, convert a triggered-unfilled stop_limit to a marketable sell, cancel crypto entries > 24 h; own watchdog (`crypto_watchdog_min` 20) |
 | Sunday 18:00 | `slippage_weekly` | §7 report |
+
+**Stops during open orders (D-067):** an open qt- sell leaves the stop on the shares it isn't selling (a
+full exit has no stop; the sell is the protection). Alpaca's wash-trade rule rejects any buy while a sell
+stop rests, so an open buy on a held name has no stop and is cancelled after `entry_max_open_min` (15),
+then the stop is re-armed.
 
 The 09:00 stops are DAY orders queued before the open, so they are live from 09:30. Between 16:00 and
 the next 09:30 equities have no broker stop. That's accepted: a GTC stop would also only trigger at the
@@ -124,8 +130,11 @@ constant and the `PK` key check. It also refuses an account whose `account_numbe
 
 ## 9. Config (`configs/execution.yaml`, new)
 ```yaml
-schedule_et: {preopen: "09:00", place: "09:45", sweep: "15:30", rules: "18:30", fills_every_min: 5}
-rerun_stress_delta: 1.0
+schedule_et: {preopen: "09:00", place: "09:45", sweep: "15:30", rules: "18:30", fills_every_min: 5,
+              crypto_every_min: 5}
+crypto_watchdog_min: 20          # D-067
+entry_max_open_min: 15           # D-067
+preopen_vix: {url: <yahoo 1m chart>, max_age_min: 30}   # D-067; replaces rerun_stress_delta
 entry_limit_atr: 0.25            # Q8, until the Phase 7 q70
 marketable_pct: 0.001
 crypto_stop_limit_atr: 0.5       # Q3
@@ -137,6 +146,8 @@ max_limit_dev_from_last: 0.05
 qty_tolerance: 1.0e-6
 unknown_position_stop_atr: 2.5   # default
 late_after_min: 15
+max_quote_age_sec: 120           # D-067: older equity quote = no quote
+cancel_wait_tries: 20            # + cancel_wait_pause_sec 0.5, first_fill_lookback_days 7, fill_overlap_min 1
 report: {slippage_alert_bps: 10, min_fills: 5, worst_n: 10, dir: reports/slippage}
 ```
 

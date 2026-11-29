@@ -75,12 +75,13 @@ def test_stop_level_matches_check_exit():
 
 
 # ---------------------------------------------------------------- re-arm
-def _plan(positions, qty=None, orders=(), prev=None, pending=frozenset(), atr_now=None, inc=None):
+def _plan(positions, qty=None, orders=(), prev=None, pending=None, buys=(), atr_now=None, inc=None):
     ps = {p.asset_id: p for p in positions}
     qty = qty or {a: Decimal("10") for a in ps}
     syms = {a: p.ticker for a, p in ps.items()}
     return rearm_plan(
-        ps, qty, syms, list(orders), prev or {}, RULES, EX, atr_now or {}, SESSION, pending, inc
+        ps, qty, syms, list(orders), prev or {}, RULES, EX, atr_now or {}, SESSION,
+        pending, buys, inc,
     )
 
 
@@ -167,7 +168,20 @@ def test_equity_stop_already_resting_is_kept():
 
 
 def test_sells_pending_cancels_and_submits_nothing():
-    plan = _plan([pos("standards")], orders=[order("o1", "S1")], pending={1})
+    plan = _plan([pos("standards")], orders=[order("o1", "S1")], pending={1: Decimal("10")})
+    assert plan.cancels == ["o1"] and plan.submits == [] and plan.unprotected == []
+
+
+def test_partial_sell_pending_stops_the_remainder():
+    plan = _plan([pos("standards")], pending={1: Decimal("4")})
+    assert [s.qty for s in plan.submits] == [Decimal("6")] and plan.unprotected == []
+    rest = order("o1", "S1", cid="qt-stop-1-20261130-0", stop=95.0, qty="10")
+    plan = _plan([pos("standards")], orders=[rest], pending={1: Decimal("4")})
+    assert plan.cancels == ["o1"] and [s.qty for s in plan.submits] == [Decimal("6")]
+
+
+def test_buy_pending_cancels_and_submits_nothing():
+    plan = _plan([pos("standards")], orders=[order("o1", "S1")], buys={1})
     assert plan.cancels == ["o1"] and plan.submits == [] and plan.unprotected == []
 
 

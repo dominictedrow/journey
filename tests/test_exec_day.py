@@ -90,8 +90,11 @@ def test_simulated_day(env, alerted):
 
     # ---- 09:45 place: sells first, HLD stop cancelled before its sell
     assert env.run(cycle.exec_place, T_PLACE, sleep=NOSLEEP) == "ok"
-    assert stop["status"] == "canceled" and _live_stops(env, "HLD") == []
+    assert stop["status"] == "canceled"
     placed = [o for o in b.order_list if not o["client_order_id"].startswith("qt-stop-")]
+    keep = 100 - Decimal(placed[0]["qty"])  # D-067: the shares the trim isn't selling keep a stop
+    (hs,) = _live_stops(env, "HLD")
+    assert (Decimal(hs["qty"]), hs["stop_price"]) == (keep, "95.00")
     assert [o["side"] for o in placed] == ["sell", "buy", "buy"]
     sell, nb, cb = placed
     pids = dict(q("SELECT asset_id, proposed_id FROM proposed_orders"))
@@ -130,7 +133,8 @@ def test_simulated_day(env, alerted):
     assert (ns["type"], ns["time_in_force"], ns["stop_price"]) == ("stop", "day", "47.70")
     (bs,) = _live_stops(env, "BTC/USD")
     assert (bs["type"], bs["time_in_force"], bs["stop_price"]) == ("stop_limit", "gtc", "84.50")
-    assert _live_stops(env, "HLD") == []  # the partially filled sell still owns the qty
+    (hs,) = _live_stops(env, "HLD")  # the partially filled sell owns only what it still sells
+    assert (Decimal(hs["qty"]), hs["stop_price"]) == (keep, "95.00")
 
     # ---- 15:30 sweep: the unfilled remainder becomes a marketable sweep limit
     b.quotes["HLD"] = {"bid": Decimal("99.9"), "ask": Decimal("100.1")}
@@ -141,8 +145,9 @@ def test_simulated_day(env, alerted):
     assert (sw["side"], Decimal(sw["qty"]), sw["type"], sw["time_in_force"]) == (
         "sell", left, "limit", "day")  # fmt: skip
     assert Decimal(sw["limit_price"]) < Decimal("99.9")
-    assert _live_stops(env, "HLD") == []
-    assert len(_live_stops(env)) == 2  # NEW and BTC keep theirs
+    (hs,) = _live_stops(env, "HLD")
+    assert Decimal(hs["qty"]) == keep == 100 - half - left
+    assert len(_live_stops(env)) == 3  # NEW and BTC keep theirs
 
     # ---- sweep order fills; the remaining position gets its stop back
     b.fill(sw["id"], left, "99.80", ts=ts(20, 40))

@@ -96,52 +96,84 @@ def run_rules_daily(settings: Settings, connect, broker, now: datetime | None = 
         return "skipped"
     with run_context("rules_daily", settings, connect) as run, connect() as conn:
         broker.verify_paper()
-        acct, bpos = broker.account(), broker.positions()
-        builder = InputBuilder(conn, cfg, session, session, live=True)  # reads only (D-063)
-        t = builder._t(session)
-        atr = atr_now(builder, session)
-
         state, bought, last = bk.load_state(conn, session)
-        held = bk.advance_sessions(bk.load_positions(conn), last, session, cal)
-        synced, qty, diff = reconcile(conn, bpos, held, session=session, run_id=run.run_id,
-                                      atr_now=atr, tol=cfg.execution.qty_tolerance)  # fmt: skip
-
-        # ponytail: an Alpaca-only ('unknown' tier) position stays outside the engine: its value
-        # counts as cash and its stop protects it until Dom assigns a tier by hand.
-        px = _row(builder.px, pd.Timestamp(session))
-        unknown = {a: p for a, p in synced.items() if p.tier == UNKNOWN}
-        unknown_mv = sum(float(qty[a]) * float(px.get(a, p.entry_price))
-                         for a, p in unknown.items())  # fmt: skip
-        engine_pos = {a: replace(p, qty=float(qty[a])) for a, p in synced.items()
-                      if p.tier != UNKNOWN}  # fmt: skip
-        cash = float(acct["cash"]) + unknown_mv
-        book = bk.load_book(conn, cash, engine_pos, float(acct["equity"]), session)
-
-        panel = baseline.load_panel(conn, cfg.rules, cfg.validation.holdout.start)
-        fits = baseline.fit_live_c(panel, cfg.validation.holdout.start, t.to_pydatetime(),
-                                   cfg.rules.baseline.min_train_rows)  # fmt: skip
-        scores = baseline.live_scores(conn, t.to_pydatetime(), fits)
-
-        stale = stale_critical(conn, settings, now, cal)
-        if scores.empty:  # features_daily hasn't written today's rows: NO TRADE
-            stale += ("features",)
-        inp = replace(builder.build(session, book, state, bought, scores), stale_feeds=stale)
-        res = run_cycle(inp, cfg.rules)
-
-        n = write_proposals(conn, run.run_id, res)
-        ids = set(synced) | {o.asset_id for o in res.orders}
-        marks = {"session": session.isoformat(), "stress": _finite(inp.regime.stress_score),
-                 "px": {str(a): [_finite(float(px.get(a, math.nan))), _finite(atr.get(a))]
-                        for a in ids}}  # fmt: skip
-        bk.save_state(conn, session, run.run_id, res.state, bought, marks)
-        after: dict[int, Position] = {**res.positions, **unknown}
-        bk.save_positions(conn, after, qty, run.run_id, "rules_daily")
-        log.info("rules_daily_done", extra={"session": session.isoformat(), "orders": n,
-                                            "mode": res.mode.value, "stale": list(stale),
+        pre = {"state": bk.state_to_json(state), "bought": sorted(bought),
+               "last": last.isoformat() if last else None,
+               "pos": {str(a): bk._pos_json(p, q) for a, (p, q) in bk.load_exact(conn).items()}}
+        res, stale, diff = _decide_and_save(conn, settings, cal, session, now, run.run_id, broker,
+                                            pre)  # fmt: skip
+        log.info("rules_daily_done", extra={"session": session.isoformat(),
+                                            "orders": len(res.orders), "mode": res.mode.value,
+                                            "stale": list(stale),
                                             "reconcile_empty": diff.empty})  # fmt: skip
         if stale:
             run.status = "stale_inputs"
         return run.status
+
+
+def _decide(conn, settings: Settings, cal: TradingCalendar, session: date, now: datetime,
+            run_id: str, broker, pre: dict, stress: float | None = None):  # fmt: skip
+    """The rules decision for ``session`` from the pre-run snapshot ``pre`` (engine state,
+    bought, last session, stored positions); ``stress`` overrides the regime stress score (the
+    09:00 re-run, D-067). Writes nothing but reconcile's own events."""
+    cfg = settings.config
+    acct, bpos = broker.account(), broker.positions()
+    builder = InputBuilder(conn, cfg, session, session, live=True)  # reads only (D-063)
+    t = builder._t(session)
+    atr = atr_now(builder, session)
+
+    state, bought = bk.state_from_json(pre["state"]), frozenset(pre["bought"])
+    last = date.fromisoformat(pre["last"]) if pre["last"] else None
+    raw = {int(a): bk.pos_from_json(j) for a, j in pre["pos"].items()}
+    held = bk.advance_sessions(raw, last, session, cal)
+    synced, qty, diff = reconcile(conn, bpos, held, session=session, run_id=run_id,
+                                  atr_now=atr, tol=cfg.execution.qty_tolerance)  # fmt: skip
+
+    # ponytail: an Alpaca-only ('unknown' tier) position stays outside the engine: its value
+    # counts as cash and its stop protects it until Dom assigns a tier by hand.
+    px = _row(builder.px, pd.Timestamp(session))
+    unknown = {a: p for a, p in synced.items() if p.tier == UNKNOWN}
+    unknown_mv = sum(float(qty[a]) * float(px.get(a, p.entry_price))
+                     for a, p in unknown.items())  # fmt: skip
+    engine_pos = {a: replace(p, qty=float(qty[a])) for a, p in synced.items()
+                  if p.tier != UNKNOWN}  # fmt: skip
+    cash = float(acct["cash"]) + unknown_mv
+    book = bk.load_book(conn, cash, engine_pos, float(acct["equity"]), session)
+
+    panel = baseline.load_panel(conn, cfg.rules, cfg.validation.holdout.start)
+    fits = baseline.fit_live_c(panel, cfg.validation.holdout.start, t.to_pydatetime(),
+                               cfg.rules.baseline.min_train_rows)  # fmt: skip
+    scores = baseline.live_scores(conn, t.to_pydatetime(), fits)
+
+    stale = stale_critical(conn, settings, now, cal)
+    if scores.empty:  # features_daily hasn't written today's rows: NO TRADE
+        stale += ("features",)
+    inp = replace(builder.build(session, book, state, bought, scores), stale_feeds=stale)
+    if stress is not None:
+        inp = replace(inp, regime=replace(inp.regime, stress_score=stress))
+    res = run_cycle(inp, cfg.rules)
+    return inp, res, synced, qty, unknown, px, atr, stale, diff, bought
+
+
+def _save_decision(conn, session, now, run_id, pre, inp, res, synced, qty, unknown, px, atr,
+                   bought) -> None:  # fmt: skip
+    write_proposals(conn, run_id, res)
+    ids = set(synced) | {o.asset_id for o in res.orders}
+    marks = {"session": session.isoformat(), "stress": _finite(inp.regime.stress_score),
+             "mode": res.mode.value, "at": now.isoformat(), "pre": pre,
+             "px": {str(a): [_finite(float(px.get(a, math.nan))), _finite(atr.get(a))]
+                    for a in ids}}  # fmt: skip
+    bk.save_state(conn, session, run_id, res.state, bought, marks)
+    after: dict[int, Position] = {**res.positions, **unknown}
+    bk.save_positions(conn, after, qty, run_id, "rules_daily")
+
+
+def _decide_and_save(conn, settings, cal, session, now, run_id, broker, pre, stress=None):
+    inp, res, synced, qty, unknown, px, atr, stale, diff, bought = _decide(
+        conn, settings, cal, session, now, run_id, broker, pre, stress)  # fmt: skip
+    _save_decision(conn, session, now, run_id, pre, inp, res, synced, qty, unknown, px, atr,
+                   bought)  # fmt: skip
+    return res, stale, diff
 
 
 # ====================================================================== executor jobs (step 3b)
@@ -321,14 +353,31 @@ def _sync(conn, broker, cfg, session: date, run_id: str, marks: dict):
 
 def arm_stops(conn, broker, cfg, session: date, positions: dict[int, Position],
               qty: dict[int, Decimal], marks: dict, run_id: str,
-              sleep=time.sleep) -> list[int]:  # fmt: skip
+              sleep=time.sleep, now: datetime | None = None) -> list[int]:  # fmt: skip
     """Cancel/keep/submit so each non-protected held position has one live stop at its (never
     lowered) level. A stop at or above the bid (a gap) goes out as an urgent marketable sell
     instead. A crypto stop_limit that triggered (bid below its stop) but didn't fill is
-    cancelled and goes the same way. A symbol with an open qt- entry/exit waits: its stop is
-    armed once that's done. Returns the assets left without a stop (alerted critical, once per
-    asset per session)."""
+    cancelled and goes the same way. An open qt- sell leaves the stop on the shares it isn't
+    selling; an open qt- buy on a held name has no stop (Alpaca's wash-trade rule) and is
+    cancelled after ``entry_max_open_min`` so the stop comes back (D-067). Returns the assets
+    left without a stop (alerted critical, once per asset per session)."""
     ec = cfg.execution
+    now = now or datetime.now(UTC)
+    held = set(positions)
+    held_syms = {norm(p.ticker) for p in positions.values()}
+    cutoff = now - timedelta(minutes=ec.entry_max_open_min)
+    stale = [str(o["id"]) for o in broker.open_orders()
+             if o.get("side") == "buy" and _cid_kind(o.get("client_order_id")) not in (None, "stop")
+             and norm(str(o.get("symbol", ""))) in held_syms and o.get("submitted_at")
+             and _ts(o["submitted_at"]) <= cutoff]  # fmt: skip
+    if stale:
+        log.warning("held_buy_timeout", extra={"ids": stale})
+        for oid in stale:
+            broker.cancel(oid)
+        _await_cancel(broker, stale, sleep, ec.cancel_wait_tries, ec.cancel_wait_pause_sec)
+        synced, q2 = _sync(conn, broker, cfg, session, run_id, marks)  # fills that raced it
+        positions = {a: p for a, p in synced.items() if a in held}
+        qty = {a: q for a, q in q2.items() if a in positions}
     syms = {a: p.ticker for a, p in positions.items()}
     by_sym = {norm(t): a for a, t in syms.items()}
     open_orders = broker.open_orders()
@@ -349,8 +398,17 @@ def arm_stops(conn, broker, cfg, session: date, positions: dict[int, Position],
         "SELECT client_order_id FROM orders WHERE client_order_id LIKE %s "
         "OR client_order_id LIKE %s", (f"qt-stop-%-{session:%Y%m%d}-%",
                                        f"qt-gap-%-{session:%Y%m%d}-%"))}  # fmt: skip
-    pending = {by_sym.get(norm(str(o.get("symbol", "")))) for o in open_orders
-               if _cid_kind(o.get("client_order_id")) not in (None, "stop")} - {None}  # fmt: skip
+    sells: dict[int, Decimal] = {}
+    buys: set[int] = set()
+    for o in open_orders:
+        a = by_sym.get(norm(str(o.get("symbol", ""))))
+        if a is None or _cid_kind(o.get("client_order_id")) in (None, "stop"):
+            continue
+        if o.get("side") == "sell":
+            left = Decimal(str(o.get("qty") or 0)) - Decimal(str(o.get("filled_qty") or 0))
+            sells[a] = sells.get(a, Decimal(0)) + left
+        else:
+            buys.add(a)
     prev = {a: float(v) for a, v in conn.execute(
         "SELECT asset_id, stop_price FROM positions WHERE stop_price IS NOT NULL")}  # fmt: skip
     inc = {}
@@ -359,7 +417,8 @@ def arm_stops(conn, broker, cfg, session: date, positions: dict[int, Position],
             inc[a] = v
     atr = {int(a): v[1] for a, v in marks.get("px", {}).items() if v[1] is not None}
     plan = rearm_plan(positions, qty, syms, open_orders, prev, cfg.rules, ec, atr, session,
-                      sells_pending=pending, increments=inc, used_cids=used)  # fmt: skip
+                      sells_pending=sells, buys_pending=buys, increments=inc,
+                      used_cids=used)  # fmt: skip
     for oid in plan.cancels:
         broker.cancel(oid)
     if plan.cancels:  # the qty stays reserved until the cancel completes: a moved stop needs it
@@ -411,24 +470,70 @@ def _run_exec(stage: str, settings: Settings, connect, broker, now: datetime | N
         return run.status
 
 
-def exec_preopen(settings: Settings, connect, broker, now: datetime | None = None) -> str:
-    """09:00: re-arm the DAY stops (crypto stop_limits move), then the stress check."""
+def exec_preopen(settings: Settings, connect, broker, now: datetime | None = None,
+                 http=None) -> str:  # fmt: skip
+    """09:00: re-arm the DAY stops (crypto stop_limits move), then the live-stress re-run."""
 
     def body(conn, cfg, cal, session, now, run_id, marks, positions, qty):
-        arm_stops(conn, broker, cfg, session, positions, qty, marks, run_id)
-        row = conn.execute(
-            "SELECT value FROM features WHERE asset_id IS NULL AND feature_name = 'stress_score' "
-            "AND asof <= %s ORDER BY asof DESC, computed_at DESC LIMIT 1", (now,)
-        ).fetchone()  # fmt: skip
-        then = marks.get("stress")
-        if row and row[0] is not None and then is not None:
-            if abs(float(row[0]) - float(then)) > cfg.execution.rerun_stress_delta:
-                # ponytail: stress is rebuilt only by features_daily (18:00), so it can't move
-                # between 18:30 and 09:00 yet; re-run rules here once an intraday stress exists.
-                alerts.alert("critical", "stress_jump", "Stress jumped pre-open",
-                             f"stress {then:.2f} -> {row[0]:.2f}; proposals left as they are")
+        arm_stops(conn, broker, cfg, session, positions, qty, marks, run_id, now=now)
+        preopen_rerun(conn, settings, cal, session, now, run_id, broker, marks,
+                      http if http is not None else getattr(broker, "http", None))  # fmt: skip
 
     return _run_exec("exec_preopen", settings, connect, broker, now, body)
+
+
+class _Discard(Exception):
+    """Rolls the re-run's savepoint back: the live mode equals the 18:30 mode."""
+
+
+def preopen_rerun(conn, settings: Settings, cal: TradingCalendar, session: date, now: datetime,
+                  run_id: str, broker, marks: dict, http) -> str:  # fmt: skip
+    """D-067: redo the 18:30 decision from its pre-run snapshot with the live pre-open stress
+    (live ^VIX, everything else as stored). Kept only when the mode changes; then the new
+    proposals supersede the old and the state/positions are the re-run's (counters counted
+    once). Any missing piece leaves the 18:30 proposals as they are. Returns what happened."""
+    from qt.execution.live_stress import fetch_live_vix, live_stress_score
+
+    ec, cfg = settings.config.execution, settings.config
+    prev = cal.previous_session(session)
+    pre, then = marks.get("pre"), marks.get("stress")
+    if now >= cal.session_open(session):  # exec_place may have sent the 18:30 orders
+        log.warning("preopen_rerun_skip", extra={"why": "past the open"})
+        return "too_late"
+    if not pre or marks.get("session") != prev.isoformat() or then is None or http is None:
+        log.warning("preopen_rerun_skip", extra={"why": "no 18:30 snapshot"})
+        return "no_snapshot"
+    got = fetch_live_vix(http, ec.preopen_vix.url, cfg.features.market.tickers["vix"], now,
+                         ec.preopen_vix.max_age_min)  # fmt: skip
+    if got is None:
+        alerts.alert("warn", "preopen_vix_missing", "No pre-open VIX",
+                     "live stress unavailable; the 18:30 proposals stand")  # fmt: skip
+        return "no_vix"
+    live = live_stress_score(conn, settings, prev, got[0])
+    if not math.isfinite(live):
+        log.warning("preopen_rerun_skip", extra={"why": "live stress NaN"})
+        return "no_stress"
+    # ponytail: a fill booked since 18:30 (overnight crypto) would be lost from the snapshot,
+    # so then the re-run is not attempted; a positions-merge lifts this if it bites.
+    if conn.execute("SELECT 1 FROM fills WHERE ts > %s LIMIT 1", (marks["at"],)).fetchone():
+        alerts.alert("warn", "preopen_rerun_blocked", "Stress re-run skipped",
+                     f"fills since 18:30; stress {then:.2f} -> {live:.2f} not acted on")
+        return "fills_since"
+    try:
+        with conn.transaction():
+            inp, res, synced, qty, unknown, px, atr, stale, _, bought = _decide(
+                conn, settings, cal, prev, now, run_id, broker, pre, stress=live)  # fmt: skip
+            if stale or res.mode.value == marks.get("mode"):
+                raise _Discard
+            _save_decision(conn, prev, now, run_id, pre, inp, res, synced, qty, unknown, px, atr,
+                           bought)  # fmt: skip
+    except _Discard:
+        log.info("preopen_rerun_same", extra={"stress": [then, live], "stale": list(stale)})
+        return "same_mode"
+    alerts.alert("critical", "stress_rerun", "Mode changed pre-open",
+                 f"stress {then:.2f} -> {live:.2f}: {marks.get('mode')} -> {res.mode.value}; "
+                 f"{len(res.orders)} new proposals replace the 18:30 ones")  # fmt: skip
+    return "rerun"
 
 
 def _proposals(conn, cal: TradingCalendar, session: date) -> list[tuple]:
@@ -509,7 +614,7 @@ def exec_place(settings: Settings, connect, broker, now: datetime | None = None,
                            client_order_id=f"qt-{pid}-{kind}-0")  # fmt: skip
             _set_prop(conn, pid, "submitted" if sent else "rejected")
         pos, qn = _sync(conn, broker, cfg, session, run_id, marks)  # instant fills (crypto)
-        arm_stops(conn, broker, cfg, session, pos, qn, marks, run_id)
+        arm_stops(conn, broker, cfg, session, pos, qn, marks, run_id, now=now)
 
     return _run_exec("exec_place", settings, connect, broker, now, body)
 
@@ -521,7 +626,7 @@ def exec_fills(settings: Settings, connect, broker, now: datetime | None = None)
         return "skipped"
 
     def body(conn, cfg, cal, session, now, run_id, marks, positions, qty):
-        arm_stops(conn, broker, cfg, session, positions, qty, marks, run_id)
+        arm_stops(conn, broker, cfg, session, positions, qty, marks, run_id, now=now)
 
     return _run_exec("exec_fills", settings, connect, broker, now, body)
 
@@ -583,7 +688,7 @@ def exec_sweep(settings: Settings, connect, broker, now: datetime | None = None,
                     client_order_id=f"qt-{pid}-sweep-0" if pid
                     else f"{o['client_order_id']}-sweep")  # fmt: skip
         pos, qn = _sync(conn, broker, cfg, session, run_id, marks)
-        arm_stops(conn, broker, cfg, session, pos, qn, marks, run_id)
+        arm_stops(conn, broker, cfg, session, pos, qn, marks, run_id, now=now)
         write_portfolio_daily(conn, broker, session, pos, run_id)
 
     return _run_exec("exec_sweep", settings, connect, broker, now, body)
