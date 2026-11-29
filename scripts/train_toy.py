@@ -30,7 +30,8 @@ def main() -> int:
     n = m.shape[0]
     data = memmap.rows(m, np.arange(n))
     x, y = data[:, 1:], data[:, 0].astype(int)
-    days = np.datetime64("2018-01-01") + np.arange(n).astype("timedelta64[D]")
+    # 10 rows a day, like a cross-section; keeps 20k rows (~2018 to mid-2023) clear of the holdout
+    days = np.datetime64("2018-01-01") + (np.arange(n) // 10).astype("timedelta64[D]")
     inner = inner_split(days, days + np.timedelta64(1, "D"), np.arange(n), 0.15, 0.1,
                         settings.config.validation.holdout)  # fmt: skip
     ms = settings.config.models.for_slot("mlp").model_copy(update={"max_epochs": 10, "seeds": 1})
