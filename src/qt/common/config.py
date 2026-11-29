@@ -1009,6 +1009,8 @@ class LabelsCfg(_Strict):
     benchmark: dict[Literal["equity", "etf"], str]
     crypto_majors: list[str]
     crypto_alt_benchmark: str
+    # Market-level vote labels (D-068/D-069): label_name market_cash, each symbol vs cash.
+    market_labels: dict[Literal["equity", "crypto"], str]
     sigma_span: PositiveInt
     sigma_min_periods: PositiveInt
     barrier_mult: dict[AssetClass, PositiveFloat]
@@ -1372,6 +1374,81 @@ class ExecutionCfg(_Strict):
     report: ExecReportCfg
 
 
+# ---------------------------------------------------------------- models (Phase 7)
+SLOT_NAMES = (
+    "svm", "llm", "mlp", "cnn1", "cnn2", "transformer", "polymarket", "meta", "market_transformer",
+)
+
+
+class AugmentCfg(_Strict):
+    bootstrap: bool
+    mixup: bool
+    mean_block: PositiveInt
+    mixup_alpha: PositiveFloat
+
+
+class ModelDefaults(_Strict):
+    lr: PositiveFloat
+    weight_decay: NonNegativeFloat
+    grad_clip: PositiveFloat
+    dropout: float = Field(ge=0, lt=1)
+    max_epochs: PositiveInt
+    patience: PositiveInt
+    batch_size: PositiveInt
+    accum_steps: PositiveInt
+    seeds: PositiveInt
+    calibration: Literal["temperature", "isotonic", "none"]
+    augmentation: AugmentCfg
+    gpu: Literal[0, 1] | None
+    split: Literal["none", "pp", "ep"]
+    split_ratio: list[PositiveInt] = Field(min_length=2, max_length=2)
+    compile: Literal["auto", "off"]
+    checkpointing: bool
+    fused_ce: bool
+
+
+class ModelSettings(ModelDefaults):
+    """A slot's resolved settings: defaults merged with its overrides."""
+
+    kind: Literal["relevance", "llm", "vote", "meta", "price"]
+
+
+class ResourcesCfg(_Strict):
+    ram_cap_gb: PositiveFloat
+    train_blackout_et: list[str] = Field(min_length=2, max_length=2)
+    num_workers: NonNegativeInt
+    pin_memory_mb: PositiveInt
+
+    @field_validator("train_blackout_et")
+    @classmethod
+    def _hhmm(cls, v: list[str]) -> list[str]:
+        return [_check_hhmm(t) for t in v]
+
+
+class ModelsNewsCfg(_Strict):
+    quota_per_day: PositiveInt
+
+
+class ModelsCfg(_Strict):
+    defaults: ModelDefaults
+    slots: dict[str, dict[str, Any]]  # raw overrides; validated eagerly below
+    resources: ResourcesCfg
+    news: ModelsNewsCfg
+
+    def for_slot(self, name: str) -> ModelSettings:
+        if name not in self.slots:
+            raise ConfigError(f"unknown model slot {name!r}")
+        return ModelSettings.model_validate({**self.defaults.model_dump(), **self.slots[name]})
+
+    @model_validator(mode="after")
+    def _slots(self) -> ModelsCfg:
+        if set(self.slots) != set(SLOT_NAMES):
+            raise ValueError(f"models.slots must be exactly {SLOT_NAMES}")
+        for n in self.slots:
+            self.for_slot(n)  # unknown override keys / bad values fail here
+        return self
+
+
 class Config(_Strict):
     db: DbCfg
     app: AppCfg
@@ -1387,6 +1464,7 @@ class Config(_Strict):
     validation: ValidationCfg
     rules: RulesCfg
     execution: ExecutionCfg
+    models: ModelsCfg
 
 
 # ---------------------------------------------------------------- secrets

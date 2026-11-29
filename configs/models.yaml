@@ -1,0 +1,43 @@
+# Phase 7 model scaffolding (docs/components/07_model_scaffolding.md; D-068, D-069). Every number lives here.
+defaults:                   # shared trainer settings; a slot overrides any key
+  lr: 1.0e-3
+  weight_decay: 1.0e-2
+  grad_clip: 1.0
+  dropout: 0.1
+  max_epochs: 50
+  patience: 5               # early-stopping epochs without improvement
+  batch_size: 256
+  accum_steps: 1            # gradient accumulation
+  seeds: 1                  # vote/meta slots use 3
+  calibration: none         # temperature | isotonic | none
+  augmentation:
+    bootstrap: false
+    mixup: false
+    mean_block: 10          # block length for mean-block bootstrap
+    mixup_alpha: 0.2
+  gpu: 0                    # 0 | 1 | null (cpu)
+  split: none               # none | pp (pipeline parallel) | ep (expert parallel)
+  split_ratio: [12, 8]      # layer share per GPU when split != none
+  compile: auto             # auto | off
+  checkpointing: false
+  fused_ce: false
+
+slots:                      # exactly these nine; kind = relevance|llm|vote|meta|price
+  svm:                { kind: relevance }
+  llm:                { kind: llm, seeds: 1, gpu: 0 }                       # split pp/ep is a candidate here
+  mlp:                { kind: vote, seeds: 3, calibration: temperature, gpu: 1 }
+  cnn1:               { kind: vote, seeds: 3, calibration: temperature, gpu: 1 }
+  cnn2:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }
+  transformer:        { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }
+  polymarket:         { kind: vote, seeds: 3, calibration: temperature, gpu: 1 }
+  meta:               { kind: meta, seeds: 3, calibration: isotonic, gpu: 0 }  # split pp/ep candidate, default none
+  market_transformer: { kind: price, seeds: 1, gpu: 0 }                       # split pp/ep is a candidate here
+
+resources:
+  ram_cap_gb: 4             # RAM guard refuses to start over this
+  train_blackout_et: ["18:00", "19:45"]   # no training while the evening rules run
+  num_workers: 0
+  pin_memory_mb: 64
+
+news:
+  quota_per_day: 150

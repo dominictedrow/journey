@@ -11,6 +11,7 @@ dependencies = [
     "httpx>=0.28.1",
     "lxml>=6.0",
     "pandas>=3.1.1",
+    "psutil>=7",
     "psycopg[binary,pool]>=3.3.9",
     "pyarrow>=26.0.1",
     "pydantic>=2.14.4",
@@ -18,6 +19,8 @@ dependencies = [
     "pyyaml>=6.0.4",
     "rapidfuzz>=3.10",
     "scikit-learn>=1.6",
+    "torch>=2.11,<2.12",
+    "triton-windows>=3.7,<3.8; sys_platform == 'win32'",
     "trafilatura>=2.4.0",
     "yfinance>=0.2",
 ]
@@ -36,7 +39,18 @@ markers = [
     "db: needs the Docker TimescaleDB (skipped if it is not reachable)",
     "slow: slow test",
     "live: places real orders on the Alpaca PAPER account; run by hand",
+    "gpu: needs CUDA (skipped without it)",
+    "multigpu: needs 2 CUDA GPUs (skipped without them)",
 ]
+
+# CUDA torch on Windows/Linux; the Mac takes the default PyPI wheel (D-069).
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu128", marker = "sys_platform == 'win32' or sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
 
 [tool.ruff]
 line-length = 100
