@@ -13,7 +13,7 @@
   2. **Phase 8 mixes structure with models.** Dedup, SimHash and the quota are pipeline structure. They should be done before any model, so "pipeline complete" really is complete.
   3. **No shared training framework.** Dom's "General" section applies to every model (mixed precision, Adam, clipping, dropout, augmentation, k-fold, fused ops). Built once, it keeps every later model consistent. Built per model, the models drift apart.
   4. **The Market Transformer is new.** It overlaps the old Phase 10 price transformer and the executor.
-  5. **Real training needs the RTX 5070,** but Phase 12 (Windows) is last, and D-018 keeps the Mac (8 GB RAM) to smoke tests.
+  5. **Real training needs the GPUs:** the RTX 5070 (12 GB) and, since D-060, an RTX 5060 (8 GB), on the Windows PC (about 16 GB RAM). D-018 keeps the Mac (8 GB RAM) to smoke tests.
 
 ## 2. Proposed phase table
 Phase numbers 0–6, 11 and 12 are unchanged, so every existing reference stays valid. Phases 7–10 are re-scoped.
@@ -50,9 +50,9 @@ The old unanswered questions in 07–10 are merged into these, not lost (calibra
 | "k-fold on all models" | CLAUDE.md: no random splits; walk-forward with purge + embargo only | 04 Q8 |
 | "vote on bullish or bearish" | Spec: P(up/flat/down) per asset; labels have a 0 class | 07 Q3 |
 | Mixed precision everywhere | CLAUDE.md: fp32 on MPS | 07 Q6 |
-| TP / PP | One GPU, so neither is meaningful | 07 Q8 |
+| TP / PP / EP | Two GPUs since D-060 (12 + 8 GB, PCIe x16 + x4, no NVLink, no NCCL on Windows): PP and EP are real options, TP is weak over this link | 07 Q8, Q20–Q22 |
 | Speculative decoding everywhere | Only token-generating models (the LLM) | 07 Q13, 08 Q17 |
-| "16 GB of RAM" | The Mac has 8 GB; the PC's RAM is unknown | 07 Q4 |
+| "16 GB of RAM" | The Mac has 8 GB; the PC has about 16 GB (D-060), shared by two training jobs, the DB and the scheduler | 07 Q4, Q14, Q21 |
 | SVM with Kaiming / ReLU / MSE | That describes a neural net, not an SVM | 08 Q2 |
 | "Append a valid tag to each article" | Raw tables are append-only | 08 Q5 |
 | LLM 16 × 256 (~25M) | Spec said 50–125M | 08 Q10 |
@@ -74,17 +74,22 @@ Citations are as reported. Items marked *unverified* came from the agents' backg
 - **0-class:** 3-class softmax is the most faithful. Dropping 0 biases toward volatile samples; a soft 0.5 target blurs the signal. Sample weights for label overlap (AFML ch. 4) matter more than the 0-class choice.
 - **Augmentation:** evidence for return prediction is thin (Wen et al. 2021 survey). The label-safe set is jitter, mixup with soft labels, and block bootstrap, on training rows only, with labels recomputed on changed paths. Time warping breaks the 5-day barrier.
 
-### 6.2 Training infrastructure (1 × RTX 5070 sm_120, MPS)
+### 6.2 Training infrastructure (RTX 5070 12 GB + RTX 5060 8 GB, both sm_120, D-060; MPS)
 | Item | 5070 | MPS | Use |
 |---|---|---|---|
 | torch.compile | Yes, via `triton-windows` (officially supports RTX 50xx) | Prototype (*unverified*) | CUDA only, behind a config flag, eager fallback, parity test |
 | Fused Adam(W) | `fused=True` | Default `foreach` | Per device in config |
 | bf16 autocast | Yes, no GradScaler | Keep fp32 (rule) | Per device in config |
-| TP / PP | Not meaningful on 1 device | No | PP only as a learning EXP (micro-batched stages, parity check) |
+| Two jobs at once | One process per GPU (`CUDA_VISIBLE_DEVICES`), no communication; the biggest, safest win | No | Different models, folds or seeds in parallel; the device is set per job in config |
+| PP | One process, stages on `cuda:0` / `cuda:1`, micro-batches; only activations cross the x4 link; no `torch.distributed` needed | No | Split by VRAM (12:8), not by layer count; parity test against the single-device run |
+| EP | One process, one expert per GPU (the 8b LLM has 2 experts) | No | 08 Q8; tokens cross the link at every MoE layer, so measure it |
+| TP | Per-layer all-reduce over PCIe x4 through host RAM; gloo only (no NCCL on Windows); for 25–50M-param models the overhead likely beats the gain | No | EXP only; WSL2 + NCCL is the route if it's ever wanted |
+| DDP / FSDP | Needs `torch.distributed`, which is gloo on Windows (CPU-staged); with uneven GPUs the 5060 sets the pace | No | Not the default; two independent jobs do the same work with no sync |
 | flash-attn package | sm_120 unreliable (open build issues) | No | Use `F.scaled_dot_product_attention`; benchmark its flash/cuDNN/efficient backends once |
 | PagedAttention | Inference KV cache only (FlexAttention paged helpers, experimental, CUDA) | No | LLM generation + EXP-006 only |
 | Speculative decoding | Autoregressive generation only | — | LLM EXP only |
-| Memory | Weights + Adam state for 50M params < 1 GB; **activations dominate** | — | bf16, batch/accumulation, checkpointing on OOM, float16 memmap data. bitsandbytes/Liger not worth it |
+| Memory (VRAM) | Weights + Adam state for 50M params < 1 GB; **activations dominate** | — | bf16, batch/accumulation, checkpointing on OOM. bitsandbytes/Liger not worth it |
+| Memory (RAM, the real bottleneck) | ~16 GB shared by 2 jobs, the Docker DB and the scheduler's 1–2 GB build subprocesses | — | One float16 memmap of the training matrix on disk, mapped by both jobs (one page-cache copy); per-fold windows; small pinned staging buffers; low `num_workers` (each worker is a process); a RAM budget in config checked before a job starts |
 | Init | `kaiming_normal_` suits ReLU; `xavier_normal_` suits tanh/sigmoid. PyTorch defaults: Linear = kaiming_uniform(a=√5), MHA in_proj = xavier_uniform | — | As Dom wrote, in config; GPT-2 residual-projection scaling worth noting for the 16-layer LLM |
 | 2-expert MoE | A fixed route or a serial A→B is not MoE routing; a learned top-1 + aux balancing loss is, but expect no gain at this size | — | 08 Q8 |
 | Attention Residuals | Kimi Team, arXiv 2603.15031 (2026-03): softmax attention over earlier layers' outputs replaces the fixed residual sum; Block AttnRes (~8 blocks) recovers most of the gain; extra activation memory | Yes | 08 Q12; proven only at 3B-active scale |
