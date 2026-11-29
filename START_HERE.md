@@ -4,7 +4,35 @@
 
 ---
 
-## CURRENT CHECKPOINT: v22 / 2026-11-28 (Session 14, Phase 5 rules engine + EXP-001)
+## CURRENT CHECKPOINT: v23 / 2026-11-29 (Session 15, Phase 6 executor build)
+
+| | |
+|---|---|
+| **Phase** | Phase 6: questioning done (D-062); build steps 1, 2, 3a done. Phase 4 gate 7 still open (`labels_daily` on 11-30, 12-01, 12-02) |
+| **Last session** | S15 ([handoff](docs/handoffs/2026-11-29_s15_executor_build.md)) |
+| **Workflow** | Follow `docs/plan/AGENTIC_WORKFLOW.md` (Dom's agent architecture). Plan: `docs/plan/06_executor_build_plan.md` |
+| **Git** | `vibe/quant_trader` at `39f6340`, **not pushed** (5 commits since `d5bf16f`) |
+| **Data** | Migration 012 applied; features through 2026-11-28 incl. the holdout period for all assets |
+| **Bar** | **EXP-001b: Sharpe 0.69 after 1× costs** (D-065) and SPY buy-and-hold 0.82 (D-061) |
+| **Tests** | 1039 passed, ruff clean |
+
+### Next exact task
+1. **Mon 11-30, market hours: the paper order probe** (approved). Fractional stops are contradictory in Alpaca's docs; the result decides step 3b. Pre-open Tue: a fractional DAY stop at 09:00.
+2. Step 3b: the executor jobs (09:00 / 09:45 / fills / 15:30) + scheduler + watchdog. Then step 4 and the verify pass.
+3. Phase 4 gate 7 checks.
+
+### Open questions for Dom
+- [ ] Push the S15 commits?
+- [ ] BTC is held at 10.0% (not 10.2%) by the 10%-of-NAV single-order breaker: OK?
+- [ ] A fractional-share backtest variant?
+- [ ] Paper reset to $10k: deferred by Dom "until it matters" (D-065); needed before the 10-session run counts
+- [ ] Carried: LLM size, crypto volume source
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v22 / 2026-11-28 (Session 14, Phase 5 rules engine + EXP-001)
 
 | | |
 |---|---|
@@ -29,7 +57,7 @@
 
 ---
 
-## Prior checkpoints
+---
 
 ## CHECKPOINT: v21 / 2026-11-28 (Session 13, Phase 4 labels build)
 
