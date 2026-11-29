@@ -229,6 +229,39 @@ def test_crypto_stop_triggered_unfilled_becomes_gtc_gap_exit(env, alerted):
         "limit", "sell", "gtc", "79.92")  # fmt: skip
 
 
+class AsyncCancelBroker(FakeBroker):
+    """Alpaca-like: a cancel completes one poll later and the qty stays reserved until then."""
+
+    def cancel(self, order_id):
+        for o in self.order_list:
+            if o["id"] == order_id:
+                o["closing"] = True
+
+    def open_orders(self):
+        live = super().open_orders()
+        for o in live:
+            if o.get("closing"):
+                o["status"] = "canceled"  # visible this poll, gone on the next
+        return live
+
+    def submit(self, **kw):
+        if any(o.get("closing") and o["status"] in ("new", "accepted") for o in self.order_list):
+            raise BrokerReject(403, "insufficient qty available")
+        return super().submit(**kw)
+
+
+@pytest.mark.db
+def test_moved_stop_waits_for_async_cancel_before_resubmit(env, alerted):
+    env.broker = AsyncCancelBroker()
+    env.asset("AAA", bid="100")
+    env.hold("AAA")
+    assert env.run(cycle.exec_preopen, PRE) == "ok"
+    env.broker.position_list[0]["qty"] = "8"  # qty changed: the stop must be replaced
+    assert env.run(cycle.exec_preopen, PRE) == "ok"
+    (stop,) = _stops(env)
+    assert Decimal(stop["qty"]) == 8 and alerted == []
+
+
 # ------------------------------------------------------------------------------ exec_place
 def _place_setup(env):
     env.asset("AAA", bid="99.9", ask="100.1")
@@ -278,6 +311,26 @@ def test_place_rejects_unpriceable_and_skips_stale_proposals(env, alerted):
     assert env.q("SELECT kind FROM orders") == [("stop",)]  # only the held name's stop
     why = dict(env.q("SELECT proposed_id, rule_checks->>'exec' FROM proposed_orders"))
     assert "BLOCK" in why[tiny] and "BLOCK" in why[big] and why[noq] == "no price/ATR/quote"
+
+
+@pytest.mark.db
+def test_place_rejects_bad_quotes_and_unheld_sells_then_continues(env, alerted):
+    _place_setup(env)
+    env.asset("ZERO", bid="0", ask="0")
+    env.asset("XED", bid="51", ask="50")
+    env.asset("OLDQ", bid="49.9", ask="50.1")
+    env.broker.quotes["OLDQ"]["t"] = datetime(2026, 3, 3, 14, 0, tzinfo=UTC)  # 45 min old
+    env.marks(AAA=(100.0, 2.0), BBB=(50.0, 1.0), ZERO=(50.0, 1.0), XED=(50.0, 1.0),
+              OLDQ=(50.0, 1.0))  # fmt: skip
+    bad = [env.propose(t, "buy", "1000") for t in ("ZERO", "XED", "OLDQ")]
+    short = env.propose("BBB", "sell", "1000", target_w=0.0, reason="EXIT_SIGNAL")  # not held
+    good = env.propose("BBB", "buy", "5000")
+    assert env.run(cycle.exec_place, PLACE, sleep=NOSLEEP) == "ok"
+    st = dict(env.q("SELECT proposed_id, status FROM proposed_orders"))
+    assert [st[i] for i in (*bad, short)] == ["rejected"] * 4 and st[good] == "submitted"
+    why = dict(env.q("SELECT proposed_id, rule_checks->>'exec' FROM proposed_orders"))
+    assert why[short].startswith("BLOCK_SANITY") and "bad quote" in why[bad[0]]
+    assert [o["side"] for o in env.broker.order_list if o["symbol"] == "BBB"] == ["buy"]
 
 
 @pytest.mark.db

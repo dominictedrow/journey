@@ -24,18 +24,19 @@ def rep(settings, db, db_conn, tmp_path, monkeypatch):
     conn = db_conn
     ids: dict[str, int] = {}
 
-    def order(ticker, cls, kind, slip, arr=None, filled=True, at=IN_WEEK, accepted=True):
+    def order(ticker, cls, kind, slip, arr=None, filled=True, at=IN_WEEK, accepted=True,
+              partial=False):
         if ticker not in ids:
             ids[ticker] = conn.execute(
                 "INSERT INTO assets (ticker, asset_class) VALUES (%s, %s) RETURNING asset_id",
                 (ticker, cls)).fetchone()[0]  # fmt: skip
         conn.execute(
             "INSERT INTO orders (alpaca_id, asset_id, side, qty, submitted_at, status, kind, "
-            "filled_at, slippage_bps, slippage_arrival_bps, client_order_id) "
-            "VALUES (%s, %s, 'buy', 1, %s, %s, %s, %s, %s, %s, %s)",
+            "filled_at, slippage_bps, slippage_arrival_bps, client_order_id, filled_qty) "
+            "VALUES (%s, %s, 'buy', 1, %s, %s, %s, %s, %s, %s, %s, %s)",
             (str(uuid.uuid4()) if accepted else None, ids[ticker], at,
              "filled" if filled else "accepted", kind, at if filled else None, slip, arr,
-             str(uuid.uuid4())))  # fmt: skip
+             str(uuid.uuid4()), 1 if filled else 0.5 if partial else 0))  # fmt: skip
 
     class R:
         pass
@@ -76,6 +77,14 @@ def test_tables_worst_recon_and_alert(rep):
     assert order_ == sorted(order_)  # worst first: 100, 100, 50, 40
     assert "1 reconcile_diff event(s)" in txt
     assert rep.alerts == [("warn", "slippage_high")]  # equity only
+
+
+@pytest.mark.db
+def test_partial_fill_then_cancelled_counts_as_filled(rep):
+    rep.order("P", "equity", "entry", 30, filled=False, partial=True)  # 0.5 filled, cancelled
+    rep.order("U", "equity", "entry", None, filled=False)
+    txt = rep.run().read_text(encoding="utf-8")
+    assert "| equity | entry | 2 | 50% | 30.0 |" in txt and "No fills this week." not in txt
 
 
 @pytest.mark.db
