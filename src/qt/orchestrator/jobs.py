@@ -197,6 +197,11 @@ class JobRunner:
         log.info("job_done", extra={"job": job, "status": status})
         return status
 
+    def slippage_weekly(self, now: datetime | None = None) -> str:
+        from qt.execution.report import slippage_weekly
+
+        return slippage_weekly(self.settings, self.connect, now)
+
     def watchdog(self, job: str, now: datetime | None = None) -> bool:
         """Late/missed-cycle check for ``job`` (alerts critical); True when it was missed."""
         from qt.execution.cycle import missed_job
