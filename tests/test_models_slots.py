@@ -134,12 +134,12 @@ def test_svm_stub_and_quota(db_conn, tmp_path):
     art(4, T + timedelta(minutes=1))  # after T: PIT excludes
     art(5, T - timedelta(hours=25))  # older than 24 h
     a6 = art(6, T - timedelta(hours=1))
-    assert quota.candidates(c, T) == [a1, a2, a6]
+    assert quota.candidates(c, T, 24) == [a1, a2, a6]
     assert slots.svm_stub(c, [a1, a2]) == 2  # a6 left unscored: ranks last
-    assert quota.select(c, T, 10, "stub_svm", 1) == [a1, a2, a6]  # ties -> earliest first
-    assert quota.select(c, T, 2, "stub_svm", 1) == [a1, a2]
+    assert quota.select(c, T, 24, 10, "stub_svm", 1) == [a1, a2, a6]  # ties -> earliest first
+    assert quota.select(c, T, 24, 2, "stub_svm", 1) == [a1, a2]
     c.execute("INSERT INTO model_registry (name, version, slot, config, pins) "
               "VALUES ('svm_x', 1, 'svm', '{}', '{}')")  # fmt: skip
     c.execute("INSERT INTO article_relevance (article_id, model, version, p_relevant) VALUES "
               "(%s, 'svm_x', 1, 0.2), (%s, 'svm_x', 1, 0.9)", (a1, a6))  # fmt: skip
-    assert quota.select(c, T, 2, "svm_x", 1) == [a6, a1]
+    assert quota.select(c, T, 24, 2, "svm_x", 1) == [a6, a1]

@@ -30,6 +30,7 @@ from qt.execution.broker import BrokerReject
 from qt.execution.pricing import Reject, marketable_limit, price_order, round_price
 from qt.execution.reconcile import norm, reconcile
 from qt.execution.stops import rearm_plan
+from qt.models import slots
 from qt.rules import baseline
 from qt.rules.engine import run_cycle
 from qt.rules.inputs import InputBuilder
@@ -111,6 +112,26 @@ def run_rules_daily(settings: Settings, connect, broker, now: datetime | None = 
         return run.status
 
 
+def _slot_scores(conn, settings: Settings, run_id: str, t: datetime, scores: pd.DataFrame,
+                 rerun: bool) -> tuple[pd.DataFrame, tuple[str, ...]]:  # fmt: skip
+    """The model slots' (s, c) for the engine (Phase 7, doc 07 §4). 18:30 runs the slot chain
+    once and stores it; the 09:00 re-run reads those stored scores back and writes nothing.
+    A failed slot, or no stored scores at 09:00, is a stale critical feed: NO TRADE."""
+    try:
+        if rerun:
+            got = slots.load_meta_scores_asof(conn, t, slots.stub_name("meta"),
+                                              slots.STUB_VERSION)  # fmt: skip
+            if got.empty and not scores.empty:
+                raise RuntimeError("no stored meta_scores for this decision time")
+            return got, ()
+        with conn.transaction():  # a failing slot rolls back its own rows
+            return slots.run_chain(conn, settings, run_id, t, scores), ()
+    except Exception as e:  # noqa: BLE001
+        log.exception("slot_chain_failed")
+        alerts.alert("critical", "slot_failed", "Model slot failed", f"NO TRADE: {e}")
+        return scores.iloc[0:0], ("slot:chain",)
+
+
 def _decide(conn, settings: Settings, cal: TradingCalendar, session: date, now: datetime,
             run_id: str, broker, pre: dict, stress: float | None = None):  # fmt: skip
     """The rules decision for ``session`` from the pre-run snapshot ``pre`` (engine state,
@@ -144,8 +165,10 @@ def _decide(conn, settings: Settings, cal: TradingCalendar, session: date, now: 
     fits = baseline.fit_live_c(panel, cfg.validation.holdout.start, t.to_pydatetime(),
                                cfg.rules.baseline.min_train_rows)  # fmt: skip
     scores = baseline.live_scores(conn, t.to_pydatetime(), fits)
+    scores, slot_stale = _slot_scores(conn, settings, run_id, t.to_pydatetime(), scores,
+                                      rerun=stress is not None)  # fmt: skip
 
-    stale = stale_critical(conn, settings, now, cal)
+    stale = stale_critical(conn, settings, now, cal) + slot_stale
     if scores.empty:  # features_daily hasn't written today's rows: NO TRADE
         stale += ("features",)
     inp = replace(builder.build(session, book, state, bought, scores), stale_feeds=stale)

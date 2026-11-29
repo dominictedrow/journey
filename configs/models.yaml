@@ -6,6 +6,7 @@ defaults:                   # shared trainer settings; a slot overrides any key
   dropout: 0.1
   max_epochs: 50
   patience: 5               # early-stopping epochs without improvement
+  min_delta: 1.0e-6         # smallest val log-loss drop that counts as an improvement
   # A fold's training rows split by date into fit | val | cal (purged between parts):
   val_frac: 0.15            # validation share (early stopping)
   cal_frac: 0.10            # calibration share, the newest rows (0 = no calibration slice)
@@ -44,3 +45,4 @@ resources:
 
 news:
   quota_per_day: 150
+  window_hours: 24          # candidates = articles first seen in the last 24 h before T
