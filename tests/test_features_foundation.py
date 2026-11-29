@@ -85,10 +85,10 @@ def test_registry_sync_insert_mismatch_freeze(clean_registry, settings, db):
 
 def test_pinned_old_version_keeps_computing(clean_registry, settings, db):
     with connect(settings, "primary", db, autocommit=True) as c:
-        c.execute(
-            "CREATE TABLE model_feature_pins (feature_name text, feature_version int, active bool)"
-        )
-        c.execute("INSERT INTO model_feature_pins VALUES ('vix_z', 1, true)")
+        # an active model pinning vix_z v1 (model_feature_pins is a view over these, migration 014)
+        c.execute("INSERT INTO model_registry (name, version, slot, config, pins) "
+                  "VALUES ('m', 1, 'mlp', '{}', '{\"vix_z\": 1}')")  # fmt: skip
+        c.execute("INSERT INTO model_activation (slot, name, version) VALUES ('mlp', 'm', 1)")
         _register("vix_z", 1)
         _register("vix_z", 2, "y")
         assert {s.key for s in registry.to_compute(c)} == {("vix_z", 1), ("vix_z", 2)}

@@ -20,7 +20,7 @@ import psycopg
 
 Kind = Literal["asset", "market"]
 
-# Phase 7 creates the model pin table; until then nothing is pinned.
+# A view over the active models' pins (migration 014).
 PIN_TABLE = "model_feature_pins"
 
 

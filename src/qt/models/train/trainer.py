@@ -21,6 +21,7 @@ import torch
 from torch import nn
 
 from qt.common.config import ModelSettings
+from qt.models.train.augment import mixup_lambda, stationary_bootstrap
 from qt.models.train.calibrate import apply_temperature, fit_isotonic, fit_temperature
 from qt.models.train.device import DevicePlan
 from qt.models.train.scaler import Scaler
@@ -108,15 +109,26 @@ def train_one(build: Builder, x: np.ndarray, y: np.ndarray, inner: Inner, ms: Mo
         else contextlib.nullcontext  # fmt: skip
     loss_fn = nn.functional.cross_entropy
     vi = torch.as_tensor(inner.val, device=dev)
+    aug = ms.augmentation
 
     best, best_state, best_epoch, bad, hist = np.inf, None, -1, 0, []
     for epoch in range(ms.max_epochs):
         model.train()
-        order = rng.permutation(inner.fit)  # shuffle within the fold's fit rows only (Q15)
+        rows = inner.fit
+        if aug.bootstrap:  # resample the fit rows in blocks (training rows only, Q12)
+            rows = rows[stationary_bootstrap(len(rows), aug.mean_block, rng)]
+        order = rng.permutation(rows)  # shuffle within the fold's fit rows only (Q15)
         for i, start in enumerate(range(0, len(order), ms.batch_size)):
             b = torch.as_tensor(order[start:start + ms.batch_size], device=dev)
             with cast():
-                loss = loss_fn(fwd(xs[b]).float(), ys[b]) / ms.accum_steps
+                if aug.mixup:  # convex mix of inputs, loss mixed with the same weight
+                    lam = mixup_lambda(aug.mixup_alpha, rng)
+                    perm = torch.as_tensor(rng.permutation(len(b)), device=dev)
+                    out = fwd(lam * xs[b] + (1 - lam) * xs[b][perm]).float()
+                    loss = lam * loss_fn(out, ys[b]) + (1 - lam) * loss_fn(out, ys[b][perm])
+                else:
+                    loss = loss_fn(fwd(xs[b]).float(), ys[b])
+                loss = loss / ms.accum_steps
             loss.backward()
             last = start + ms.batch_size >= len(order)
             if (i + 1) % ms.accum_steps == 0 or last:

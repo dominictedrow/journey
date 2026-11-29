@@ -1,0 +1,59 @@
+"""Shared on-disk float16 training matrix (D-068 Q14/Q21).
+
+The matrix is exported once to ``<dir>/<key>.f16.npy``. Every job opens it read-only with
+``mmap_mode="r"``, so the OS keeps one shared copy in its page cache, not one per process. Windows
+won't delete or replace a file that is still mapped, so a key is written to a temp name, then
+moved into place with ``os.replace``. A key is never rewritten (a new matrix means a new key), and
+old keys are deleted best-effort.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import numpy as np
+
+
+def path_for(d: Path, key: str) -> Path:
+    return d / f"{key}.f16.npy"
+
+
+def export(x: np.ndarray, d: Path, key: str) -> Path:
+    """Write ``x`` as float16 under ``key`` unless that key already exists. Returns its path."""
+    p = path_for(d, key)
+    if p.exists():
+        return p
+    d.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + f".tmp{os.getpid()}")
+    m = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.float16, shape=x.shape)
+    m[:] = x
+    m.flush()
+    del m
+    tmp.replace(p)  # atomic move into place (os.replace)
+    return p
+
+
+def open_ro(p: Path) -> np.memmap:
+    return np.load(p, mmap_mode="r")
+
+
+def rows(m: np.ndarray, idx: np.ndarray) -> np.ndarray:
+    """Load just these rows (one fold's window) into RAM as float32."""
+    return np.asarray(m[np.sort(idx)], dtype=np.float32)
+
+
+def prune(d: Path, keep: set[str]) -> list[str]:
+    """Delete every matrix whose key isn't in ``keep``; a file still mapped by a job is skipped
+    (Windows PermissionError) and tried again next time. Returns the keys deleted."""
+    gone = []
+    for p in d.glob("*.f16.npy"):
+        key = p.name.removesuffix(".f16.npy")
+        if key in keep:
+            continue
+        try:
+            p.unlink()
+            gone.append(key)
+        except PermissionError:
+            pass
+    return gone
