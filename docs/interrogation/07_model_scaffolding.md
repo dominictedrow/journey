@@ -7,7 +7,9 @@
 
 ## Pipeline structure
 1. **"Pipeline structure complete":** does it mean Phases 4–6 are done *and* the full daily cycle (collect → features → every model slot → rules → executor) runs on paper with **stub models**? Stubs: the baseline momentum vote for each vote model, Δ = 0 for the LLM, "keep all" for the SVM, the baseline score for the meta learner, and the q70 rule for the Market Transformer. Real models then replace stubs one at a time.
+   **A (Dom, 2026-11-29):** Everything but the models is built and ready. Every slot is wired end to end with a stub; Phases 8–10 only swap stubs for real models.
 2. **News pipeline plumbing (from old Phase 8):** exact dedup, 64-bit SimHash near-dedup (Hamming ≤ 3 over 30 days) and the ~150-article quota are pipeline structure, not models, so they move into this phase. Confirm.
+   **A (Dom, 2026-11-29):** Confirmed: exact dedup, SimHash near-dedup and the quota move into Phase 7.
 3. **The vote format, which every model shares:** your description says each model "only outputs a vote on bullish or bearish". The spec says P(up), P(flat), P(down), and the triple-barrier labels have a 0 class. Pick one:
    - (A) a 3-class softmax, with the vote derived as P(up) / (P(up) + P(down)) (research's pick);
    - (B) a binary sigmoid, with 0-labels dropped from training;
