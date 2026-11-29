@@ -81,3 +81,12 @@ This is the bar for every later model, using the same engine, window and costs:
   - a re-entered Opportunity day 1 emitted one sell labelled as an entry; the label is now fixed and the numbers did not change.
 - **D-058 engine choices** are provisional, and **D-059** changed the definition of c before this run.
 - **Fundamental coverage is partial:** quality rank about 62% and FCF margin about 74% of equities. Missing data means a name does not qualify, which shrinks the Anchor pool.
+
+## Human score (Dom, 2026-11-29): **Accept with very few notes** (D-061)
+| Question | Answer |
+|---|---|
+| 1. Is this the bar? | Yes, and **models must also beat SPY buy-and-hold** (Sharpe 0.82) to go live |
+| 2. Are the numbers believable? | Yes. The 2022 drawdown is plausible |
+| 3. Are the caveats acceptable? | Yes, none stand out |
+| 4. Fractional vs whole shares | **Fractional** (D-003 answered); this bar stays valid, no EXP-001b |
+| 5. Do the c bars stay at 0.62–0.75? | Yes |

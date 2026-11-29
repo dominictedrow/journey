@@ -4,6 +4,7 @@
 > Spec reference: Execution layer
 
 1. **D-003:** whole shares only, so broker-side GTC stops work, or fractional with daily re-armed DAY stops?
+   **A:** Fractional: it lets sizing be more exact (Dom, 2026-11-29, D-061). So stops are DAY orders re-armed every session; Q2 has to be re-asked on that basis.
 2. **Equity stops:** fixed stops as `stop` orders and Leaders as `trailing_stop` (GTC; auto-cancelled after 90 days, so the executor renews them). OK?
 3. **Crypto stops (D-004):** use stop_limit, with the limit how far below the stop? Trailing done by the executor each cycle?
 4. **Pre-open check:** what counts as a "large news_shock" on a held name (top 5%?) before the price transformer exists?
