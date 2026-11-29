@@ -1,0 +1,263 @@
+{
+  "run_id": "20261129T0508Z-exp001-b4eb",
+  "git_sha": "84390c3e4c7a",
+  "config_hash": "e554c41fae964a1790e284925560e4eb37fbe82d98a3c826a863edddbbd472ab",
+  "window": [
+    "2021-01-04",
+    "2025-11-28"
+  ],
+  "n_sessions": 1233,
+  "smoke": 0,
+  "clock_s": {
+    "baseline_s": 14.530103600000075,
+    "builder_s": 143.3766228000004,
+    "vwap_1x_s": 104.41831340000135,
+    "vwap_2x_s": 99.77222729999994,
+    "vwap_3x_s": 99.71014920000016,
+    "open_1x_s": 99.26362499999959
+  },
+  "summary": {
+    "vwap_1x": {
+      "sharpe": 0.6934167134788032,
+      "sortino": 0.9902131985533954,
+      "mdd": 0.2660537494226627,
+      "turnover": 0.9734990748627548,
+      "mode_days": {
+        "normal": 1042,
+        "opportunity": 15,
+        "risk_off": 176
+      },
+      "reasons": {
+        "ENTRY_CORE": 22,
+        "BLOCK_MIN_TRADE": 1810,
+        "BLOCK_SANITY": 1,
+        "REBAL_SLEEVE": 370,
+        "BLOCK_SAME_SESSION": 45,
+        "EXIT_SUPPORT_SWITCH": 13,
+        "REBAL_CORE_BAND": 15,
+        "ENTRY_TIER": 4,
+        "REBAL_SIZING": 10,
+        "EXIT_TIME": 9,
+        "ENTRY_OPPORTUNITY": 21,
+        "RISK_VOL_TARGET": 10,
+        "EXIT_ELIGIBILITY": 3,
+        "BLOCK_SINGLE_CAP": 11,
+        "STOP_HARD": 1,
+        "RISK_OFF": 1
+      },
+      "cap_cuts": 0,
+      "cash_skipped_buys": 0,
+      "delists": 1,
+      "fallback_fills": 0,
+      "zero_share_buys": 179,
+      "rounding_loss_usd": 13184.366137186897
+    },
+    "vwap_2x": {
+      "sharpe": 0.6731972685426324,
+      "sortino": 0.9603060094031799,
+      "mdd": 0.270186840294274,
+      "turnover": 0.9745777314206434,
+      "mode_days": {
+        "normal": 1042,
+        "opportunity": 15,
+        "risk_off": 176
+      },
+      "reasons": {
+        "ENTRY_CORE": 22,
+        "BLOCK_MIN_TRADE": 1815,
+        "BLOCK_SANITY": 1,
+        "REBAL_SLEEVE": 366,
+        "BLOCK_SAME_SESSION": 44,
+        "EXIT_SUPPORT_SWITCH": 13,
+        "REBAL_CORE_BAND": 15,
+        "ENTRY_TIER": 4,
+        "REBAL_SIZING": 10,
+        "EXIT_TIME": 9,
+        "ENTRY_OPPORTUNITY": 21,
+        "RISK_VOL_TARGET": 10,
+        "EXIT_ELIGIBILITY": 3,
+        "BLOCK_SINGLE_CAP": 11,
+        "STOP_HARD": 1,
+        "RISK_OFF": 1
+      },
+      "cap_cuts": 0,
+      "cash_skipped_buys": 0,
+      "delists": 1,
+      "fallback_fills": 0,
+      "zero_share_buys": 176,
+      "rounding_loss_usd": 13538.349056438172
+    },
+    "vwap_3x": {
+      "sharpe": 0.654127861585605,
+      "sortino": 0.9322132469104087,
+      "mdd": 0.27476497071760375,
+      "turnover": 0.9794154496563465,
+      "mode_days": {
+        "normal": 1042,
+        "opportunity": 15,
+        "risk_off": 176
+      },
+      "reasons": {
+        "ENTRY_CORE": 22,
+        "BLOCK_MIN_TRADE": 1809,
+        "BLOCK_SANITY": 1,
+        "REBAL_SLEEVE": 363,
+        "BLOCK_SAME_SESSION": 44,
+        "EXIT_SUPPORT_SWITCH": 13,
+        "REBAL_CORE_BAND": 16,
+        "ENTRY_TIER": 4,
+        "REBAL_SIZING": 10,
+        "EXIT_TIME": 9,
+        "ENTRY_OPPORTUNITY": 21,
+        "RISK_VOL_TARGET": 10,
+        "EXIT_ELIGIBILITY": 3,
+        "BLOCK_SINGLE_CAP": 11,
+        "STOP_HARD": 1,
+        "RISK_OFF": 1
+      },
+      "cap_cuts": 0,
+      "cash_skipped_buys": 0,
+      "delists": 1,
+      "fallback_fills": 0,
+      "zero_share_buys": 177,
+      "rounding_loss_usd": 14000.024978631274
+    },
+    "open_1x": {
+      "sharpe": 0.6892373054680768,
+      "sortino": 0.9829622239421969,
+      "mdd": 0.2634363675248319,
+      "turnover": 0.9755466026332558,
+      "mode_days": {
+        "normal": 1042,
+        "opportunity": 15,
+        "risk_off": 176
+      },
+      "reasons": {
+        "ENTRY_CORE": 22,
+        "BLOCK_MIN_TRADE": 1805,
+        "BLOCK_SANITY": 1,
+        "REBAL_SLEEVE": 376,
+        "BLOCK_SAME_SESSION": 46,
+        "EXIT_SUPPORT_SWITCH": 13,
+        "REBAL_CORE_BAND": 14,
+        "ENTRY_TIER": 4,
+        "REBAL_SIZING": 11,
+        "EXIT_TIME": 9,
+        "ENTRY_OPPORTUNITY": 21,
+        "RISK_VOL_TARGET": 9,
+        "EXIT_ELIGIBILITY": 3,
+        "BLOCK_SINGLE_CAP": 11,
+        "STOP_HARD": 1,
+        "RISK_OFF": 1
+      },
+      "cap_cuts": 0,
+      "cash_skipped_buys": 0,
+      "delists": 1,
+      "fallback_fills": 0,
+      "zero_share_buys": 183,
+      "rounding_loss_usd": 13066.086039287948
+    }
+  },
+  "ic": {
+    "crypto": {
+      "mean_ic": -0.004729091751735881,
+      "nw_t": -0.3136554700494898,
+      "n_days": 1729
+    },
+    "equity": {
+      "mean_ic": 0.0010556405287670486,
+      "nw_t": 0.09956504835366688,
+      "n_days": 1233
+    },
+    "etf": {
+      "mean_ic": NaN,
+      "nw_t": NaN,
+      "n_days": 0
+    }
+  },
+  "ece": 0.0035580643972092777,
+  "calibration": [
+    {
+      "bin_lo": 0.0,
+      "bin_hi": 0.1,
+      "n": 29,
+      "mean_p": 0.0,
+      "freq_up": 0.4827586206896552
+    },
+    {
+      "bin_lo": 0.1,
+      "bin_hi": 0.2,
+      "n": 0,
+      "mean_p": NaN,
+      "freq_up": NaN
+    },
+    {
+      "bin_lo": 0.2,
+      "bin_hi": 0.30000000000000004,
+      "n": 11,
+      "mean_p": 0.28571428571428564,
+      "freq_up": 0.7272727272727273
+    },
+    {
+      "bin_lo": 0.30000000000000004,
+      "bin_hi": 0.4,
+      "n": 37,
+      "mean_p": 0.3606832356832357,
+      "freq_up": 0.6486486486486487
+    },
+    {
+      "bin_lo": 0.4,
+      "bin_hi": 0.5,
+      "n": 97432,
+      "mean_p": 0.47109843521225797,
+      "freq_up": 0.46882954265539045
+    },
+    {
+      "bin_lo": 0.5,
+      "bin_hi": 0.6000000000000001,
+      "n": 3321,
+      "mean_p": 0.5310079851889143,
+      "freq_up": 0.5185185185185185
+    },
+    {
+      "bin_lo": 0.6000000000000001,
+      "bin_hi": 0.7000000000000001,
+      "n": 577,
+      "mean_p": 0.6551930010001894,
+      "freq_up": 0.5823223570190641
+    },
+    {
+      "bin_lo": 0.7000000000000001,
+      "bin_hi": 0.8,
+      "n": 84,
+      "mean_p": 0.7391398805051788,
+      "freq_up": 0.5
+    },
+    {
+      "bin_lo": 0.8,
+      "bin_hi": 0.9,
+      "n": 0,
+      "mean_p": NaN,
+      "freq_up": NaN
+    },
+    {
+      "bin_lo": 0.9,
+      "bin_hi": 1.0,
+      "n": 21,
+      "mean_p": 1.0,
+      "freq_up": 0.6666666666666666
+    }
+  ],
+  "context_sharpe": {
+    "SPY": 0.8164205723380503,
+    "BTC/USD": 0.6468671571667137
+  },
+  "sanity": {
+    "replay_bit_identical": true,
+    "holdout_untouched": true,
+    "ece_le_0.05": true,
+    "min_cash_frac": 0.44909021835409824,
+    "cash_floor_breaches": 0,
+    "nav_finite_positive": true
+  }
+}
