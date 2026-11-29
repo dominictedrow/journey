@@ -1394,6 +1394,8 @@ class ModelDefaults(_Strict):
     dropout: float = Field(ge=0, lt=1)
     max_epochs: PositiveInt
     patience: PositiveInt
+    val_frac: float = Field(gt=0, lt=0.5)  # tail of a fold's training rows for early stopping
+    cal_frac: float = Field(ge=0, lt=0.5)  # tail after that for calibration (0 = none)
     batch_size: PositiveInt
     accum_steps: PositiveInt
     seeds: PositiveInt
