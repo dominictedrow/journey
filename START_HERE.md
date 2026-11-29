@@ -4,7 +4,32 @@
 
 ---
 
-## CURRENT CHECKPOINT: v26 / 2026-11-29 (Session 18, Phase 7 build)
+## CURRENT CHECKPOINT: v27 / 2026-11-29 (Session 19, Phase 7 two-job gate + Phase 8 questioning)
+
+| | |
+|---|---|
+| **Phase** | Phase 7: the two-job gate **passed** (`c5cc2e1`). Only the paper cycle through stubs (step G) is still open. Phase 8: questioning done (D-071), spec `docs/components/08_news_models.md`, build after the Phase 7 gate. Phase 4 gate 7 still open |
+| **Last session** | S19 ([handoff](docs/handoffs/2026-11-29_s19_phase8_questioning.md)) |
+| **Workflow** | **Subagents disabled** (CLAUDE.md). The plan gate holds: Dom approves the Phase 8 build plan before any code |
+| **Git** | pushed through `c5cc2e1`; the S19 docs commit is local |
+| **Scheduler** | still the **old** job set. Step G is deferred until after Monday's probe (Dom agreed) |
+
+### Next exact task
+1. **Mon 11-30, market hours: the paper order probe** + bracket buy + cancel-then-sell timing. Pre-open Tue: a fractional DAY stop at 09:00. Then the $1 live smoke test.
+2. Dom: paper reset to $10k, and set the PC to never sleep. Then **step G Mon evening**, and check the first 18:30 run (`model_votes`, `meta_scores`, `runs.model_versions`).
+3. Phase 4 gate 7 checks (11-30, 12-01, 12-02). Then the Phase 8 build plan (approval first).
+
+### Open questions for Dom
+- [ ] Push the S19 docs commit?
+- [ ] `llm.max_finetune_hours` (the trigger for falling back to the ~2–3k hybrid context)?
+- [ ] Where does nano-gpt_manual (`manual-models`) live?
+- [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; crypto volume source
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v26 / 2026-11-29 (Session 18, Phase 7 build)
 
 | | |
 |---|---|
@@ -28,7 +53,6 @@
 
 ---
 
-## Prior checkpoints
 
 ## CHECKPOINT: v25 / 2026-11-29 (Session 17, Phase 6 verify pass + step 5)
 
