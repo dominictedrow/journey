@@ -10,6 +10,7 @@ from datetime import date
 from decimal import Decimal
 
 from qt.common.config import ExecutionCfg, RulesCfg
+from qt.execution.pricing import round_price
 from qt.rules.types import Position
 
 log = logging.getLogger(__name__)
@@ -62,8 +63,8 @@ class StopIntent:
     qty: Decimal
     order_type: str  # "stop" (equity/etf, tif "day") | "stop_limit" (crypto, tif "gtc")
     tif: str
-    stop_price: float
-    limit_price: float | None
+    stop_price: Decimal  # on the tick
+    limit_price: Decimal | None
     client_order_id: str
 
 
@@ -90,9 +91,11 @@ def rearm_plan(
     atr_now: dict[int, float],
     session: date,
     sells_pending: Iterable[int] = frozenset(),
+    increments: dict[int, Decimal] | None = None,  # crypto price_increment per asset
+    used_cids: Iterable[str] = (),  # ids already spent today (Alpaca won't reuse a dead one)
 ) -> RearmPlan:
     pending = set(sells_pending)
-    used = {str(o.get("client_order_id") or "") for o in open_orders}
+    used = {str(o.get("client_order_id") or "") for o in open_orders} | set(used_cids)
     cancels: list[str] = []
     submits: list[StopIntent] = []
     unprotected: list[int] = []
@@ -127,23 +130,34 @@ def rearm_plan(
             unprotected.append(aid)
             continue
         crypto = pos.asset_class == "crypto"
+        inc = (increments or {}).get(aid)
+        if crypto and inc is None:
+            cancels += [str(o["id"]) for o in mine]
+            unprotected.append(aid)
+            continue
+        stop_px = round_price(Decimal(str(target)), "sell_stop", pos.asset_class, inc)
         limit = None
         if crypto:
             a = atr_now.get(aid)
             a = a if a is not None and math.isfinite(a) and a > 0 else atr
-            limit = target - exec_cfg.crypto_stop_limit_atr * a
-            keep = next(
-                (
-                    o for o in mine
-                    if o.get("type") == "stop_limit" and Decimal(str(o.get("qty"))) == q
-                    and o.get("stop_price") is not None
-                    and abs(float(o["stop_price"]) - target) <= 1e-9 * abs(target)
-                ),
-                None,
-            )  # fmt: skip
-            if keep is not None:
-                cancels += [str(o["id"]) for o in mine if o is not keep]
+            raw = stop_px - Decimal(str(exec_cfg.crypto_stop_limit_atr * a))
+            limit = round_price(raw, "stop_limit_limit", "crypto", inc) if raw > 0 else None
+            if limit is None or limit <= 0:
+                cancels += [str(o["id"]) for o in mine]
+                unprotected.append(aid)
                 continue
+        otype = "stop_limit" if crypto else "stop"
+        keep = next(
+            (
+                o for o in mine
+                if o.get("type") == otype and Decimal(str(o.get("qty"))) == q
+                and o.get("stop_price") is not None and Decimal(str(o["stop_price"])) == stop_px
+            ),
+            None,
+        )  # fmt: skip
+        if keep is not None:  # already armed at this level: no churn
+            cancels += [str(o["id"]) for o in mine if o is not keep]
+            continue
         cancels += [str(o["id"]) for o in mine]
         n = 0
         while (cid := f"qt-stop-{aid}-{session:%Y%m%d}-{n}") in used:
@@ -151,9 +165,8 @@ def rearm_plan(
         used.add(cid)
         submits.append(
             StopIntent(
-                aid, sym, pos.asset_class, q,
-                "stop_limit" if crypto else "stop", "gtc" if crypto else "day",
-                target, limit, cid,
+                aid, sym, pos.asset_class, q, otype, "gtc" if crypto else "day",
+                stop_px, limit, cid,
             )
         )  # fmt: skip
     return RearmPlan(cancels, submits, unprotected, foreign)

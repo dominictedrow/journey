@@ -69,6 +69,7 @@ class JobRunner:
     http: HttpClient
     cal: TradingCalendar
     _stale: set[str] = field(default_factory=set)  # feeds already alerted as stale
+    _broker: object = None  # PaperBroker, built on the first exec job
 
     def run_job(self, job: str) -> list[Outcome]:
         collectors = JOB_COLLECTORS[job]()
@@ -182,6 +183,25 @@ class JobRunner:
             raise RuntimeError(f"{job} failed ({p.returncode}): {p.stderr[-2000:]}")
         log.info("job_done", extra={"job": job, "out": p.stdout[-500:]})
         return "ok"
+
+    # ------------------------------------------------------------ executor jobs (Phase 6)
+    def exec(self, job: str, now: datetime | None = None) -> str:
+        """Run one live paper-cycle job (``rules_daily`` or ``exec_*``) with the paper broker."""
+        from qt.execution import cycle
+        from qt.execution.broker import PaperBroker
+
+        if self._broker is None:
+            self._broker = PaperBroker.from_settings(self.settings, self.http)
+        fn = cycle.run_rules_daily if job == "rules_daily" else getattr(cycle, job)
+        status = fn(self.settings, self.connect, self._broker, now)
+        log.info("job_done", extra={"job": job, "status": status})
+        return status
+
+    def watchdog(self, job: str, now: datetime | None = None) -> bool:
+        """Late/missed-cycle check for ``job`` (alerts critical); True when it was missed."""
+        from qt.execution.cycle import missed_job
+
+        return missed_job(self.connect, self.cal, job, now)
 
     def backup(self) -> bool:
         from qt.db.backup import backup_job

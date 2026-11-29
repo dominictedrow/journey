@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -56,11 +57,12 @@ class FakeBroker:
             return dup
         self._n += 1
         o = {
-            "id": f"ord-{self._n}", "client_order_id": client_order_id, "symbol": symbol,
+            "id": str(uuid.UUID(int=self._n)), "client_order_id": client_order_id, "symbol": symbol,
             "side": side, "qty": format(qty, "f"), "type": type, "time_in_force": tif,
             "limit_price": None if limit_price is None else format(limit_price, "f"),
             "stop_price": None if stop_price is None else format(stop_price, "f"),
             "status": "accepted", "submitted_at": datetime.now(UTC).isoformat(),
+            "filled_qty": "0", "filled_avg_price": None, "filled_at": None,
         }  # fmt: skip
         self.order_list.append(o)
         return o
@@ -84,3 +86,37 @@ class FakeBroker:
 
     def asset(self, symbol: str) -> dict[str, Any]:
         return self.assets.get(symbol, {"symbol": symbol, "tradable": True})
+
+    def fill(self, order_id: str, qty, price, ts: datetime | None = None) -> dict[str, Any]:
+        """Test helper: fill ``qty`` of an order at ``price``; books the activity, the order's
+        cumulative fill fields and the position (Alpaca shapes)."""
+        o = next(x for x in self.order_list if x["id"] == order_id)
+        qty, price = Decimal(str(qty)), Decimal(str(price))
+        ts = ts or datetime.now(UTC)
+        done = Decimal(o["filled_qty"])
+        avg = Decimal(o["filled_avg_price"] or 0)
+        tot = done + qty
+        o["filled_avg_price"] = format((avg * done + price * qty) / tot, "f")
+        o["filled_qty"] = format(tot, "f")
+        o["filled_at"] = ts.isoformat()
+        o["status"] = "filled" if tot >= Decimal(o["qty"]) else "partially_filled"
+        act = {"id": f"{ts:%Y%m%d%H%M%S%f}-{len(self.fill_list)}", "order_id": order_id,
+               "symbol": o["symbol"], "side": o["side"], "qty": format(qty, "f"),
+               "price": format(price, "f"), "transaction_time": ts.isoformat()}  # fmt: skip
+        self.fill_list.append(act)
+        sgn = 1 if o["side"] == "buy" else -1
+        bp = next((p for p in self.position_list if p["symbol"] == o["symbol"]), None)
+        held = Decimal(bp["qty"]) if bp else Decimal(0)
+        new = held + sgn * qty
+        if bp is None:
+            bp = {"symbol": o["symbol"], "avg_entry_price": format(price, "f")}
+            self.position_list.append(bp)
+        elif sgn > 0:
+            old = Decimal(bp["avg_entry_price"])
+            bp["avg_entry_price"] = format((old * held + price * qty) / new, "f")
+        if new == 0:
+            self.position_list.remove(bp)
+        else:
+            bp["qty"] = format(new, "f")
+            bp["market_value"] = format(new * price, "f")
+        return act

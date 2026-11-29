@@ -65,6 +65,38 @@ def plan_stock_daily(
     return t
 
 
+def sweep_time(cal: TradingCalendar, d: date, hhmm: str) -> datetime | None:
+    """UTC time of ``exec_sweep`` on ET date ``d``: the configured slot, or close - (60 - slot
+    minutes) on an early close (15:30 vs a 16:00 close -> 12:30 vs a 13:00 close)."""
+    if not cal.is_session(d):
+        return None
+    t = parse_hhmm(hhmm)
+    slot = datetime(d.year, d.month, d.day, t.hour, t.minute, tzinfo=ET).astimezone(UTC)
+    normal = datetime(d.year, d.month, d.day, 16, 0, tzinfo=ET).astimezone(UTC)
+    return min(slot, cal.session_close(d) - (normal - slot))
+
+
+def plan_exec_sweep(
+    sched: BaseScheduler, runner: JobRunner, cal: TradingCalendar, now: datetime | None = None,
+) -> datetime | None:  # fmt: skip
+    """Schedule today's ``exec_sweep`` and its watchdog (like stock_daily, it moves on early
+    closes). A sweep slot already passed today is not caught up: the watchdog reports it."""
+    ec = runner.settings.config.execution
+    now = now or datetime.now(UTC)
+    t = sweep_time(cal, now.astimezone(ET).date(), ec.schedule_et.sweep)
+    if t is None:
+        return None
+    w = t + timedelta(minutes=ec.late_after_min)
+    if t > now:
+        sched.add_job(runner.exec, DateTrigger(t), args=["exec_sweep"], id="exec_sweep",
+                      name="exec_sweep", replace_existing=True)  # fmt: skip
+    if w > now:
+        sched.add_job(runner.watchdog, DateTrigger(w), args=["exec_sweep"],
+                      id="exec_sweep_watch", name="exec_sweep_watch",
+                      replace_existing=True)  # fmt: skip
+    return t if t > now else None
+
+
 def _cron_et(hhmm: str, **kw: Any) -> CronTrigger:
     t = parse_hhmm(hhmm)
     return CronTrigger(hour=t.hour, minute=t.minute, timezone=ET, **kw)
@@ -117,6 +149,18 @@ def build_scheduler(
     add(runner.hmm_refit, _cron_et(hm.refit_et, day="1-7", day_of_week=hm.refit_weekday),
         "hmm_refit")  # fmt: skip
     plan_stock_daily(sched, runner, cal, now=now, catch_up=True)
+
+    # Phase 6 executor (06_executor.md section 3); each job skips non-sessions itself
+    es, late = settings.config.execution.schedule_et, settings.config.execution.late_after_min
+    add(runner.exec, _cron_et(es.rules), "rules_daily", ["rules_daily"])
+    for job, hhmm in (("exec_preopen", es.preopen), ("exec_place", es.place)):
+        add(runner.exec, _cron_et(hhmm, day_of_week="mon-fri"), job, [job])
+        w = (datetime.combine(date(2000, 1, 1), parse_hhmm(hhmm)) + timedelta(minutes=late))
+        add(runner.watchdog, _cron_et(f"{w:%H:%M}", day_of_week="mon-fri"), f"{job}_watch",
+            [job])  # fmt: skip
+    add(runner.exec, IntervalTrigger(minutes=es.fills_every_min), "exec_fills", ["exec_fills"])
+    add(plan_exec_sweep, _cron_et(sc.replan_et), "exec_sweep_replan", [sched, runner, cal])
+    plan_exec_sweep(sched, runner, cal, now=now)
 
     sched.add_listener(_on_event, EVENT_JOB_ERROR | EVENT_JOB_MISSED | EVENT_JOB_MAX_INSTANCES)
     return sched
