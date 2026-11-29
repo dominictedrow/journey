@@ -157,7 +157,7 @@ def _cid_kind(cid: str | None) -> str | None:
     return {"stop": "stop", "gap": "exit"}.get(parts[1], parts[2])
 
 
-def _await_cancel(broker, ids: list[str], sleep, tries: int = 20, pause: float = 0.5) -> bool:
+def _await_cancel(broker, ids: list[str], sleep, tries: int, pause: float) -> bool:
     """Alpaca cancels asynchronously and keeps the qty reserved until then: wait for it."""
     want = set(ids)
     for _ in range(tries):
@@ -166,6 +166,15 @@ def _await_cancel(broker, ids: list[str], sleep, tries: int = 20, pause: float =
         sleep(pause)
     log.warning("cancel_not_confirmed", extra={"ids": sorted(want)})
     return False
+
+
+def _quote_ok(q, now: datetime, ec, cls: str) -> bool:
+    """A usable quote: positive, uncrossed and (equities) fresh. Crypto trades round the clock
+    but thin books go quiet, so only equities are age-checked; a quote with no ``t`` skips it."""
+    if q is None or q["bid"] <= 0 or q["ask"] <= 0 or q["bid"] > q["ask"]:
+        return False
+    t = q.get("t")
+    return not (cls != "crypto" and t and (now - t).total_seconds() > ec.max_quote_age_sec)
 
 
 def _dec(x) -> Decimal | None:
@@ -221,13 +230,15 @@ def _submit(conn, broker, *, asset_id: int, proposed_id: int | None, kind: str, 
     return o
 
 
-def apply_fills(conn, broker, session: date, run_id: str, marks: dict) -> int:
+def apply_fills(conn, broker, cfg, session: date, run_id: str, marks: dict) -> int:
     """Book new FILL activities of our orders into ``fills`` and ``positions`` (entry fields
     like the backtest: a new buy opens at the fill price with the proposal's tier and the run's
     ATR; an add averages the entry), then refresh our open orders. Returns the new fill count.
     Fills of orders we didn't place are left to reconcile."""
     last = conn.execute("SELECT max(ts) FROM fills").fetchone()[0]
-    since = last - timedelta(minutes=1) if last else datetime.now(UTC) - timedelta(days=7)
+    ec = cfg.execution
+    since = (last - timedelta(minutes=ec.fill_overlap_min) if last
+             else datetime.now(UTC) - timedelta(days=ec.first_fill_lookback_days))  # fmt: skip
     ours = {str(r[0]): r[1:] for r in conn.execute(
         "SELECT alpaca_id, order_id, asset_id, proposed_id FROM orders "
         "WHERE alpaca_id IS NOT NULL")}  # fmt: skip
@@ -298,7 +309,7 @@ def _refresh_orders(conn, broker) -> None:
 
 def _sync(conn, broker, cfg, session: date, run_id: str, marks: dict):
     """Fills first (so our own new positions aren't 'unknown'), then reconcile: Alpaca wins."""
-    apply_fills(conn, broker, session, run_id, marks)
+    apply_fills(conn, broker, cfg, session, run_id, marks)
     atr = {int(a): v[1] for a, v in marks.get("px", {}).items() if v[1] is not None}
     synced, qty, diff = reconcile(conn, broker.positions(), bk.load_positions(conn),
                                   session=session, run_id=run_id, atr_now=atr,
@@ -331,7 +342,8 @@ def arm_stops(conn, broker, cfg, session: date, positions: dict[int, Position],
         log.warning("crypto_stop_triggered_unfilled", extra={"ids": [o["id"] for o in hit]})
         for o in hit:
             broker.cancel(str(o["id"]))
-        _await_cancel(broker, [str(o["id"]) for o in hit], sleep)
+        _await_cancel(broker, [str(o["id"]) for o in hit], sleep, ec.cancel_wait_tries,
+                      ec.cancel_wait_pause_sec)  # fmt: skip
         open_orders = broker.open_orders()
     used = {c.replace("qt-gap-", "qt-stop-") for (c,) in conn.execute(
         "SELECT client_order_id FROM orders WHERE client_order_id LIKE %s "
@@ -350,6 +362,9 @@ def arm_stops(conn, broker, cfg, session: date, positions: dict[int, Position],
                       sells_pending=pending, increments=inc, used_cids=used)  # fmt: skip
     for oid in plan.cancels:
         broker.cancel(oid)
+    if plan.cancels:  # the qty stays reserved until the cancel completes: a moved stop needs it
+        _await_cancel(broker, list(plan.cancels), sleep, ec.cancel_wait_tries,
+                      ec.cancel_wait_pause_sec)  # fmt: skip
     quotes = broker.latest_quotes([s.symbol for s in plan.submits]) if plan.submits else {}
     unarmed = list(plan.unprotected)
     for s in plan.submits:
@@ -455,6 +470,13 @@ def exec_place(settings: Settings, connect, broker, now: datetime | None = None,
             if not mk or mk[0] is None or mk[1] is None or q is None:
                 _set_prop(conn, pid, "rejected", "no price/ATR/quote")
                 continue
+            if not _quote_ok(q, now, ec, cls):  # zero/crossed/stale: never price off it
+                _set_prop(conn, pid, "rejected", "bad quote (zero, crossed or stale)")
+                continue
+            if side == "sell" and not qty.get(aid):  # never open a short
+                _set_prop(conn, pid, "rejected",
+                          f"{Reason.BLOCK_SANITY.value}: sell of an asset not held")
+                continue
             info = broker.asset(sym) if cls == "crypto" else {}
             o = ProposedOrder(aid, sym, side, float(checks.get("current_weight") or 0.0),
                               float(tw or 0.0), float(notional), Reason(code),
@@ -477,7 +499,8 @@ def exec_place(settings: Settings, connect, broker, now: datetime | None = None,
                 for oid in mine:
                     broker.cancel(oid)
                 if mine:
-                    _await_cancel(broker, mine, sleep)
+                    _await_cancel(broker, mine, sleep, ec.cancel_wait_tries,
+                                  ec.cancel_wait_pause_sec)
             kind = "partial" if o.reason == Reason.STOP_PARTIAL else priced.kind
             sent = _submit(conn, broker, asset_id=aid, proposed_id=pid, kind=kind,
                            decision=priced.decision_price, arrival=(bid + ask) / 2, run_id=run_id,
@@ -539,8 +562,8 @@ def exec_sweep(settings: Settings, connect, broker, now: datetime | None = None,
         for oid in ids:
             broker.cancel(oid)
         if ids:
-            _await_cancel(broker, ids, sleep)
-        apply_fills(conn, broker, session, run_id, marks)  # fills that raced the cancel
+            _await_cancel(broker, ids, sleep, ec.cancel_wait_tries, ec.cancel_wait_pause_sec)
+        apply_fills(conn, broker, cfg, session, run_id, marks)  # fills that raced the cancel
         syms = sorted({assets[c[1]][0] for c in convert})
         quotes = broker.latest_quotes(syms) if syms else {}
         for o, aid, pid, side, dec in convert:
@@ -549,7 +572,7 @@ def exec_sweep(settings: Settings, connect, broker, now: datetime | None = None,
                                 (o["id"],)).fetchone()  # fmt: skip
             left = Decimal(str(o["qty"])) - (done[0] if done else Decimal(0))
             q = quotes.get(sym)
-            if left <= 0 or q is None:
+            if left <= 0 or not _quote_ok(q, now, ec, "equity"):
                 log.warning("sweep_skip", extra={"symbol": sym, "left": str(left)})
                 continue
             lim = round_price(marketable_limit(side, q["bid"], q["ask"], ec.marketable_pct),

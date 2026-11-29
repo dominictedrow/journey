@@ -17,6 +17,11 @@ max_limit_dev_from_last: 0.05  # fat-finger cap: limit price vs last trade
 qty_tolerance: 1.0e-6       # position-vs-broker quantity match tolerance
 unknown_position_stop_atr: 2.5  # protective stop for positions we did not open
 late_after_min: 15          # a job later than this counts as late
+max_quote_age_sec: 120      # an equity quote older than this counts as no quote
+cancel_wait_tries: 20       # polls waiting for an async cancel to complete
+cancel_wait_pause_sec: 0.5  # seconds between those polls
+first_fill_lookback_days: 7 # fill lookback on the very first run (no fills booked yet)
+fill_overlap_min: 1         # minutes of overlap when polling fills after the last booked one
 report:                     # slippage report
   slippage_alert_bps: 10    # alert above this mean slippage
   min_fills: 5              # minimum fills before alerting

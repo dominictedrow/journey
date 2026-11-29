@@ -24,6 +24,8 @@ CFG = ExecutionCfg.model_validate({
     "crypto_stop_limit_atr": 0.5, "crypto_entry_cancel_hours": 24, "qty_decimals": 9,
     "min_notional_usd": 1.0, "max_order_nav_frac": 0.10, "max_limit_dev_from_last": 0.05,
     "qty_tolerance": 1e-6, "unknown_position_stop_atr": 2.5, "late_after_min": 15,
+    "max_quote_age_sec": 120, "cancel_wait_tries": 20, "cancel_wait_pause_sec": 0.5,
+    "first_fill_lookback_days": 7, "fill_overlap_min": 1,
     "report": {"slippage_alert_bps": 10, "min_fills": 5, "worst_n": 10, "dir": "r",
                "weekly": {"day": "sun", "time_et": "18:00"}},
 })

@@ -30,7 +30,7 @@ def write_slippage_report(settings: Settings, connect: Callable[[], Any], week_e
     end = datetime.combine(week_end + timedelta(days=1), time(), ET)
     with connect() as conn:
         orders = conn.execute(
-            """SELECT a.asset_class, o.kind, o.filled_at IS NOT NULL, o.slippage_bps,
+            """SELECT a.asset_class, o.kind, o.filled_qty > 0, o.slippage_bps,
                       o.slippage_arrival_bps, a.ticker, o.order_id
                FROM orders o JOIN assets a USING (asset_id)
                WHERE o.alpaca_id IS NOT NULL AND o.submitted_at >= %s AND o.submitted_at < %s

@@ -1356,6 +1356,11 @@ class ExecutionCfg(_Strict):
     qty_tolerance: PositiveFloat
     unknown_position_stop_atr: PositiveFloat
     late_after_min: PositiveInt
+    max_quote_age_sec: PositiveFloat
+    cancel_wait_tries: PositiveInt
+    cancel_wait_pause_sec: PositiveFloat
+    first_fill_lookback_days: PositiveInt
+    fill_overlap_min: PositiveInt
     report: ExecReportCfg
 
 
