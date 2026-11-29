@@ -48,13 +48,31 @@ def state_from_json(d: dict) -> EngineState:
 
 
 def save_state(
-    conn: psycopg.Connection, session: date, run_id: str, state: EngineState, bought: frozenset[int]
+    conn: psycopg.Connection, session: date, run_id: str, state: EngineState,
+    bought: frozenset[int], marks: dict | None = None,
 ) -> None:
+    """``marks`` (the executor's snapshot of the run: prior close, ATR, stress) rides along in the
+    same jsonb under the key ``_marks``; state_from_json ignores it."""
+    js = state_to_json(state)
+    if marks is not None:
+        js["_marks"] = marks
     conn.execute(
         "INSERT INTO engine_state (session, run_id, state, bought_this_session) "
         "VALUES (%s, %s, %s, %s)",
-        (session, run_id, Jsonb(state_to_json(state)), sorted(bought)),
-    )
+        (session, run_id, Jsonb(js), sorted(bought)),
+    )  # fmt: skip
+
+
+def load_marks(conn: psycopg.Connection) -> dict:
+    """``_marks`` of the newest engine_state row: {"px": {aid: [close, atr]}, "stress": x,
+    "session": iso}. Empty when no live run has written one."""
+    row = conn.execute(
+        "SELECT state->'_marks' FROM engine_state ORDER BY session DESC, id DESC LIMIT 1"
+    ).fetchone()
+    js = row[0] if row else None
+    if isinstance(js, str):
+        js = json.loads(js)
+    return js or {}
 
 
 def load_state(
@@ -88,7 +106,7 @@ def _flt(x) -> float:
     return float("nan") if x is None else float(x)
 
 
-def _load(conn) -> dict[int, tuple[Position, Decimal]]:
+def load_exact(conn) -> dict[int, tuple[Position, Decimal]]:
     """Positions with their exact stored qty."""
     out = {}
     for r in conn.execute(f"SELECT {_COLS} FROM positions"):
@@ -105,7 +123,7 @@ def _load(conn) -> dict[int, tuple[Position, Decimal]]:
 
 
 def load_positions(conn: psycopg.Connection) -> dict[int, Position]:
-    return {a: p for a, (p, _) in _load(conn).items()}
+    return {a: p for a, (p, _) in load_exact(conn).items()}
 
 
 def _pos_json(p: Position | None, qty: Decimal | None) -> dict | None:
@@ -133,7 +151,7 @@ def save_positions(
 ) -> None:
     """Make the table equal ``positions``; one ``position_change`` event per changed/deleted row."""
     ov = qty_override or {}
-    before = _load(conn)
+    before = load_exact(conn)
     for aid, p in positions.items():
         q = ov.get(aid, _num(p.qty))
         b = before.get(aid)

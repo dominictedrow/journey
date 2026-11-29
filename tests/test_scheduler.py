@@ -45,6 +45,8 @@ def test_build_scheduler_jobs(settings, cal):
         "news_loop", "heartbeat", "freshness", "crypto_daily", "congress_daily",
         "earnings_daily", "weekly", "backup", "daily_summary", "stock_daily_replan",
         "stock_daily", "features_daily", "hmm_refit", "labels_daily",
+        "rules_daily", "exec_preopen", "exec_preopen_watch", "exec_place", "exec_place_watch",
+        "exec_fills", "exec_sweep_replan", "exec_sweep", "exec_sweep_watch",
     }  # fmt: skip
     sc = settings.config.collect.schedule
     assert isinstance(js["news_loop"].trigger, IntervalTrigger)
@@ -74,6 +76,16 @@ def test_build_scheduler_jobs(settings, cal):
     assert (h.strftime("%a %H:%M"), h.date()) == ("Sun 06:00", date(2026, 12, 6))
     h2 = fire("hmm_refit", h + timedelta(hours=1)).astimezone(ET)
     assert h2.date() == date(2027, 1, 3)
+    # Phase 6 executor slots (ET), weekdays for the 09:00/09:45 jobs and their watchdogs
+    def et(job_id, after=now):
+        return fire(job_id, after).astimezone(ET).strftime("%a %H:%M")
+
+    assert et("rules_daily") == "Tue 18:30"
+    assert et("exec_preopen") == "Wed 09:00" and et("exec_preopen_watch") == "Wed 09:15"
+    assert et("exec_place") == "Wed 09:45" and et("exec_place_watch") == "Tue 10:00"
+    assert et("exec_preopen", utc(2026, 11, 28, 12)) == "Mon 09:00"  # skips the weekend
+    assert js["exec_sweep"].trigger.run_date == utc(2026, 11, 24, 20, 30)  # 15:30 ET
+    assert js["exec_sweep_watch"].trigger.run_date == utc(2026, 11, 24, 20, 45)
     # jobs pick these up when the scheduler starts (pending jobs don't carry them yet)
     assert sched._job_defaults == {
         "coalesce": True, "max_instances": 1, "misfire_grace_time": sc.misfire_grace_s,
@@ -88,6 +100,28 @@ def test_plan_early_close_holiday_and_catch_up(settings, cal):
     late = utc(2026, 11, 24, 23, 0)  # 18:00 ET, after the 16:30 decision time
     assert plan_stock_daily(s, r, cal, now=late) is None
     assert plan_stock_daily(s, r, cal, now=late, catch_up=True) == late
+
+
+def test_sweep_moves_on_early_close_and_skips_holiday(settings, cal):
+    from qt.orchestrator.scheduler import plan_exec_sweep, sweep_time
+
+    assert sweep_time(cal, date(2026, 11, 24), "15:30") == utc(2026, 11, 24, 20, 30)
+    assert sweep_time(cal, date(2026, 11, 27), "15:30") == utc(2026, 11, 27, 17, 30)  # 12:30 ET
+    assert sweep_time(cal, date(2026, 11, 26), "15:30") is None  # Thanksgiving
+    s = BackgroundScheduler(timezone=ET)
+    r = _runner(settings, cal)
+    assert plan_exec_sweep(s, r, cal, now=utc(2026, 11, 24, 22)) is None  # passed: no catch-up
+    assert {j.id for j in s.get_jobs()} == set()
+
+
+def test_exec_job_dispatch(settings, cal, monkeypatch):
+    from qt.execution import cycle
+
+    r = _runner(settings, cal)
+    r._broker = object()
+    seen = []
+    monkeypatch.setattr(cycle, "exec_place", lambda s, c, b, now: seen.append(b) or "ok")
+    assert r.exec("exec_place") == "ok" and seen == [r._broker]
 
 
 def test_session_job_skips_holiday(settings, cal, monkeypatch):

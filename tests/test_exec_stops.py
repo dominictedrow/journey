@@ -75,12 +75,12 @@ def test_stop_level_matches_check_exit():
 
 
 # ---------------------------------------------------------------- re-arm
-def _plan(positions, qty=None, orders=(), prev=None, pending=frozenset(), atr_now=None):
+def _plan(positions, qty=None, orders=(), prev=None, pending=frozenset(), atr_now=None, inc=None):
     ps = {p.asset_id: p for p in positions}
     qty = qty or {a: Decimal("10") for a in ps}
     syms = {a: p.ticker for a, p in ps.items()}
     return rearm_plan(
-        ps, qty, syms, list(orders), prev or {}, RULES, EX, atr_now or {}, SESSION, pending
+        ps, qty, syms, list(orders), prev or {}, RULES, EX, atr_now or {}, SESSION, pending, inc
     )
 
 
@@ -108,7 +108,7 @@ def test_equity_cancels_leftover_and_submits_one_per_position():
     assert [s.asset_id for s in plan.submits] == [1, 2]
     s = plan.submits[0]
     assert (s.order_type, s.tif, s.limit_price, s.qty) == ("stop", "day", None, Decimal("10"))
-    assert s.stop_price == pytest.approx(95.0)
+    assert s.stop_price == Decimal("95.00")
     assert s.client_order_id == "qt-stop-1-20261130-0"
     assert plan.unprotected == [] and plan.foreign == []
 
@@ -118,8 +118,11 @@ def test_ratchet_applied_and_cid_unique():
         [pos("standards")], prev={1: 99.0},
         orders=[order("o1", "S1", cid="qt-stop-1-20261130-0")],
     )  # fmt: skip
-    assert plan.submits[0].stop_price == 99.0
+    assert plan.submits[0].stop_price == Decimal("99.00")
     assert plan.submits[0].client_order_id == "qt-stop-1-20261130-1"
+
+
+CINC = {3: Decimal("0.01")}
 
 
 def test_crypto_keep_vs_replace():
@@ -127,19 +130,40 @@ def test_crypto_keep_vs_replace():
     c = replace(c, ticker="BTC/USD")
     tgt = 100 - 3.0 * 5.0
     keep = order("k1", "BTC/USD", "stop_limit", "qt-stop-3-20261129-0", "10", tgt)
-    plan = _plan([c], orders=[keep])
+    plan = _plan([c], orders=[keep], inc=CINC)
     assert plan.cancels == [] and plan.submits == []
     plan = _plan(
-        [c], orders=[order("k1", "BTC/USD", "stop_limit", "qt-stop-3-20261129-0", "10", tgt - 1)]
-    )
+        [c], inc=CINC,
+        orders=[order("k1", "BTC/USD", "stop_limit", "qt-stop-3-20261129-0", "10", tgt - 1)],
+    )  # fmt: skip
     assert plan.cancels == ["k1"]
     s = plan.submits[0]
     assert (s.order_type, s.tif) == ("stop_limit", "gtc")
-    assert s.limit_price == pytest.approx(tgt - EX.crypto_stop_limit_atr * 5.0)
-    plan = _plan([c], atr_now={3: 8.0})
-    assert plan.submits[0].limit_price == pytest.approx(tgt - EX.crypto_stop_limit_atr * 8.0)
-    plan = _plan([c], qty={3: Decimal("9")}, orders=[keep])  # qty changed -> replace
+    assert s.stop_price == Decimal("85.00")
+    assert float(s.limit_price) == pytest.approx(tgt - EX.crypto_stop_limit_atr * 5.0)
+    plan = _plan([c], atr_now={3: 8.0}, inc=CINC)
+    assert float(plan.submits[0].limit_price) == pytest.approx(tgt - EX.crypto_stop_limit_atr * 8.0)
+    plan = _plan([c], qty={3: Decimal("9")}, orders=[keep], inc=CINC)  # qty changed -> replace
     assert plan.cancels == ["k1"] and len(plan.submits) == 1
+
+
+def test_crypto_without_increment_is_unprotected():
+    c = replace(pos("crypto_risk", aid=3, cls="crypto", atr=5.0), ticker="BTC/USD")
+    old = order("k1", "BTC/USD", "stop_limit", "qt-stop-3-20261129-0", "10", 85.0)
+    plan = _plan([c], orders=[old])
+    assert plan.submits == [] and plan.unprotected == [3] and plan.cancels == ["k1"]
+
+
+def test_equity_stop_already_resting_is_kept():
+    p = pos("standards", atr=2.003)  # 100 - 2.5 * 2.003 = 94.9925 -> rounded UP to 95.00
+    rest = order("o1", "S1", cid="qt-stop-1-20261130-0", stop=95.0)
+    plan = _plan([p], orders=[rest])
+    assert plan.cancels == [] and plan.submits == []  # no churn every 5 minutes
+    for bad in (order("o1", "S1", stop=94.99), order("o1", "S1", stop=95.0, qty="9")):
+        plan = _plan([p], orders=[bad])
+        assert plan.cancels == ["o1"] and plan.submits[0].stop_price == Decimal("95.00")
+    dup = [rest, order("o2", "S1", cid="qt-stop-1-20261130-1", stop=95.0)]
+    assert _plan([p], orders=dup).cancels == ["o2"]  # one keeper, the extra goes
 
 
 def test_sells_pending_cancels_and_submits_nothing():
@@ -154,7 +178,7 @@ def test_protected_tiers_nothing():
 
 def test_unknown_tier_gets_a_stop():
     plan = _plan([pos("unknown")])
-    assert plan.submits[0].stop_price == pytest.approx(100 - UNK * 2)
+    assert float(plan.submits[0].stop_price) == pytest.approx(100 - UNK * 2)
 
 
 def test_missing_atr_is_unprotected():
