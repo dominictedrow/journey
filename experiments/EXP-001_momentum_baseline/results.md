@@ -90,3 +90,20 @@ This is the bar for every later model, using the same engine, window and costs:
 | 3. Are the caveats acceptable? | Yes, none stand out |
 | 4. Fractional vs whole shares | **Fractional** (D-003 answered); this bar stays valid, no EXP-001b |
 | 5. Do the c bars stay at 0.62–0.75? | Yes |
+
+## EXP-001b (2026-11-29): re-run after D-064
+D-064 exempts the protected core (anchors, supports, crypto core) from the redundancy check and the ADV cap.
+Same script, data and window; run `20261129T0508Z-exp001-b4eb` (EXP-001 was `20261128T2031Z-exp001-3d2e`).
+
+| Variant | EXP-001 Sharpe | EXP-001b Sharpe | MDD (b) |
+|---|---|---|---|
+| VWAP 1× costs | 0.673 | **0.693** | 26.6% |
+| VWAP 2× | 0.653 | 0.673 | 27.0% |
+| VWAP 3× | 0.634 | 0.654 | 27.5% |
+| Open 1× | 0.690 | 0.689 | 26.3% |
+
+- Context: SPY buy-and-hold 0.82, BTC buy-and-hold 0.65 (unchanged).
+- IC, calibration (ECE 0.004) and every sanity check are unchanged: replay bit-identical, holdout untouched, no cash-floor breaches.
+- The gain is small (+0.02 Sharpe). Which of the two exemptions drives it was not split out; at the backtest's $10k NAV the ADV cap binds far less than at the live $97k.
+- **Still whole shares:** the backtest rounds to whole shares (≈180 zero-share buys; `rounding_loss_usd` ≈ $13k over the run, as the script reports it), while live trades fractional (D-061). A fractional-share backtest variant would match live better. Proposed as a follow-up, not run.
+- **Status: proposed as the new bar** (Sharpe 0.69 after 1× costs), pending Dom's score.
