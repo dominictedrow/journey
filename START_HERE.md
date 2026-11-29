@@ -4,7 +4,33 @@
 
 ---
 
-## CURRENT CHECKPOINT: v25 / 2026-11-29 (Session 17, Phase 6 verify pass + step 5)
+## CURRENT CHECKPOINT: v26 / 2026-11-29 (Session 18, Phase 7 build)
+
+| | |
+|---|---|
+| **Phase** | Phase 7 built (D-068..070), green. Exit gate open: two toy jobs at once (RAM guard refused, Bloons bot running) and the paper cycle through stubs (at step G). Phase 6: probe Mon 11-30, then step G. Phase 4 gate 7 still open |
+| **Last session** | S18 ([handoff](docs/handoffs/2026-11-29_s18_phase7_build.md)) |
+| **Workflow** | **Subagents disabled** (CLAUDE.md, Dom: low usage). Plans: `docs/plan/07_scaffolding_build_plan.md`, `06_executor_build_plan.md` |
+| **Git** | pushed through `e71d87d`; S18 commits local, **not pushed** |
+| **DB** | migrations through 014 on live; stubs register on the first 18:30 `rules_daily` after step G |
+| **Env** | torch 2.11+cu128 + triton-windows 3.7.1 now in the conda `ai` env (D-069); torch.compile OK on both GPUs |
+| **Scheduler** | still the **old** job set; exec jobs (and the slot chain) start only on restart (step G) |
+
+### Next exact task
+1. **Mon 11-30, market hours: the paper order probe** + bracket buy + cancel-then-sell timing. Pre-open Tue: a fractional DAY stop at 09:00. Then the $1 live smoke test.
+2. With the Bloons bot/game closed: `python -m pytest tests/test_train_step4.py -k two_toy` (Phase 7 gate).
+3. Phase 4 gate 7 checks; then step G (restart the scheduler with exec jobs; paper reset to $10k). Check the first 18:30 run's `model_votes`, `meta_scores`, `runs.model_versions` (Phase 7 gate).
+
+### Open questions for Dom
+- [ ] Push S18?
+- [ ] Two-job gate: close the Bloons bot for a run, or wait for the 12-10 RAM upgrade?
+- [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; paper reset to $10k; LLM size; crypto volume source
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v25 / 2026-11-29 (Session 17, Phase 6 verify pass + step 5)
 
 | | |
 |---|---|
@@ -26,7 +52,7 @@
 
 ---
 
-## Prior checkpoints
+
 
 ## CHECKPOINT: v24 / 2026-11-29 (Session 16, Phase 6 executor jobs + report)
 
