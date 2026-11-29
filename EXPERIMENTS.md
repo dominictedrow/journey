@@ -9,8 +9,8 @@ Verdicts: `RETAIN` · `REJECT` · `INCONCLUSIVE` · `RUNNING` · `PLANNED`
 
 | ID | Date | Phase | Hypothesis (one line) | Key metric(s) | Result | Verdict | Folder |
 |---|---|---|---|---|---|---|---|
-| EXP-001 | 2026-11-28 | 5 | The baseline scorer (s = momentum rank, c = isotonic P(up | barrier hit), D-059) through the rules engine sets the bar | Sharpe after 1× costs, rank IC + NW t, MDD | Sharpe 0.67 (2×: 0.65, 3×: 0.63), MDD 26.6%, IC equity +0.001 (t 0.10), crypto −0.005 (t −0.31), ECE 0.004 | RETAIN (bar) | [EXP-001](experiments/EXP-001_momentum_baseline/) |
-| EXP-001b | 2026-11-29 | 5 | EXP-001 re-run after D-064 (core tiers exempt from redundancy and the ADV cap) | Sharpe after 1× costs, MDD | Sharpe 0.69 (2×: 0.67, 3×: 0.65, open: 0.69), MDD 26.6%; IC/ECE unchanged | PROPOSED as the new bar (Dom to score) | [EXP-001](experiments/EXP-001_momentum_baseline/) run `20261129T0508Z-exp001-b4eb` |
+| EXP-001 | 2026-11-28 | 5 | The baseline scorer (s = momentum rank, c = isotonic P(up | barrier hit), D-059) through the rules engine sets the bar | Sharpe after 1× costs, rank IC + NW t, MDD | Sharpe 0.67 (2×: 0.65, 3×: 0.63), MDD 26.6%, IC equity +0.001 (t 0.10), crypto −0.005 (t −0.31), ECE 0.004 | SUPERSEDED by EXP-001b | [EXP-001](experiments/EXP-001_momentum_baseline/) |
+| EXP-001b | 2026-11-29 | 5 | EXP-001 re-run after D-064 (core tiers exempt from redundancy and the ADV cap) | Sharpe after 1× costs, MDD | Sharpe 0.69 (2×: 0.67, 3×: 0.65, open: 0.69), MDD 26.6%; IC/ECE unchanged | RETAIN (bar, replaces EXP-001; D-065) | [EXP-001](experiments/EXP-001_momentum_baseline/) run `20261129T0508Z-exp001-b4eb` |
 | EXP-002 | — | 7 | Ablation: dropping each base model in turn. Keep a model only if it lowers the meta learner's out-of-sample loss | meta OOS log loss | — | PLANNED | — |
 | EXP-003 | — | 7 | Meta learner on base outputs + regime only, vs the full input set | OOS log loss, IC | — | PLANNED | — |
 | EXP-004 | — | 7/8 | Shared LLM-adjusted inputs vs raw inputs for MLP / CNN #1 (cost of correlated errors) | meta OOS loss, inter-model correlation | — | PLANNED | — |
