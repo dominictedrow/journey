@@ -1,0 +1,157 @@
+"""The shared training loop (component doc 07 §6; D-068 Q5–Q17).
+
+One fold, one seed: standardize on the fit rows only, AdamW (fused on CUDA), bf16 autocast and
+``torch.compile`` on CUDA (eager fallback), gradient clipping and accumulation, early stopping on
+the validation rows' log loss, then calibration on the ``cal`` rows. ``train_seeds`` averages the
+probabilities of several seeds. Labels are -1/0/1; class index = label + 1 (down, flat, up).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import json
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch import nn
+
+from qt.common.config import ModelSettings
+from qt.models.train.calibrate import apply_temperature, fit_isotonic, fit_temperature
+from qt.models.train.device import DevicePlan
+from qt.models.train.scaler import Scaler
+from qt.models.train.split import Inner
+
+log = logging.getLogger(__name__)
+UP = 2  # class index of label +1
+
+# build(n_inputs, n_classes, dropout) -> an nn.Module returning logits
+Builder = Callable[[int, int, float], nn.Module]
+
+
+@dataclass
+class Fitted:
+    model: nn.Module
+    scaler: Scaler
+    device: str
+    temperature: float | None = None
+    iso: tuple[np.ndarray, np.ndarray] | None = None  # isotonic thresholds (x, y)
+    history: list[float] = field(default_factory=list)  # val log loss per epoch
+    best_epoch: int = -1
+    compiled: bool = False
+
+    @torch.no_grad()
+    def logits(self, x: np.ndarray) -> np.ndarray:
+        self.model.eval()
+        z = torch.as_tensor(self.scaler.transform(x), device=self.device)
+        return self.model(z).float().cpu().numpy().astype(np.float64)
+
+    def predict(self, x: np.ndarray) -> np.ndarray:
+        """(n, 3) probabilities (down, flat, up), temperature-scaled if fitted."""
+        return apply_temperature(self.logits(x), self.temperature or 1.0)
+
+    def p_up(self, x: np.ndarray) -> np.ndarray:
+        """P(up), isotonic-calibrated if fitted (the meta learner's conviction c)."""
+        p = self.predict(x)[:, UP]
+        return p if self.iso is None else np.interp(p, *self.iso)
+
+    def save(self, d: Path) -> None:
+        d.mkdir(parents=True, exist_ok=True)
+        torch.save(self.model.state_dict(), d / "weights.pt")
+        self.scaler.save(d / "scaler.npz")
+        cal = {"temperature": self.temperature, "best_epoch": self.best_epoch,
+               "history": self.history}  # fmt: skip
+        if self.iso is not None:
+            cal["iso"] = [self.iso[0].tolist(), self.iso[1].tolist()]
+        (d / "calibration.json").write_text(json.dumps(cal), encoding="utf-8")
+
+
+def _set_seed(seed: int) -> None:
+    torch.manual_seed(seed)
+    np.random.seed(seed)  # noqa: NPY002  third-party code may still read the global RNG
+
+
+def _maybe_compile(model: nn.Module, plan: DevicePlan,
+                   probe: torch.Tensor) -> tuple[nn.Module, bool]:  # fmt: skip
+    if not plan.compile:
+        return model, False
+    try:
+        cm = torch.compile(model)
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            cm(probe).float().sum().backward()  # compile errors surface at the first call
+        model.zero_grad(set_to_none=True)
+        return cm, True
+    except Exception as e:  # noqa: BLE001
+        log.warning("torch.compile failed on %s, running eager: %s", plan.device, e)
+        model.zero_grad(set_to_none=True)
+        return model, False
+
+
+def train_one(build: Builder, x: np.ndarray, y: np.ndarray, inner: Inner, ms: ModelSettings,
+              plan: DevicePlan, seed: int) -> Fitted:  # fmt: skip
+    """Train one seed on ``inner.fit``, early-stop on ``inner.val``, calibrate on ``inner.cal``."""
+    _set_seed(seed)
+    rng = np.random.default_rng(seed)
+    scaler = Scaler.fit(x[inner.fit])  # training rows only (Q9)
+    dev = torch.device(plan.device)
+    xs = torch.as_tensor(scaler.transform(x), device=dev)
+    ys = torch.as_tensor(np.asarray(y, dtype=np.int64) + 1, device=dev)
+    model = build(x.shape[1], 3, ms.dropout).to(dev)
+    opt = torch.optim.AdamW(model.parameters(), lr=ms.lr, weight_decay=ms.weight_decay,
+                            fused=plan.fused_adamw or None)  # fmt: skip
+    fwd, compiled = _maybe_compile(model, plan, xs[inner.fit[: min(8, len(inner.fit))]])
+    cast = (lambda: torch.autocast(dev.type, dtype=torch.bfloat16)) if plan.autocast \
+        else contextlib.nullcontext  # fmt: skip
+    loss_fn = nn.functional.cross_entropy
+    vi = torch.as_tensor(inner.val, device=dev)
+
+    best, best_state, best_epoch, bad, hist = np.inf, None, -1, 0, []
+    for epoch in range(ms.max_epochs):
+        model.train()
+        order = rng.permutation(inner.fit)  # shuffle within the fold's fit rows only (Q15)
+        for i, start in enumerate(range(0, len(order), ms.batch_size)):
+            b = torch.as_tensor(order[start:start + ms.batch_size], device=dev)
+            with cast():
+                loss = loss_fn(fwd(xs[b]).float(), ys[b]) / ms.accum_steps
+            loss.backward()
+            last = start + ms.batch_size >= len(order)
+            if (i + 1) % ms.accum_steps == 0 or last:
+                nn.utils.clip_grad_norm_(model.parameters(), ms.grad_clip)
+                opt.step()
+                opt.zero_grad(set_to_none=True)
+        model.eval()
+        with torch.no_grad(), cast():
+            v = float(loss_fn(fwd(xs[vi]).float(), ys[vi]))
+        hist.append(v)
+        if v < best - 1e-6:
+            best, best_epoch, bad = v, epoch, 0
+            best_state = copy.deepcopy(model.state_dict())
+        else:
+            bad += 1
+            if bad >= ms.patience:
+                break
+    model.load_state_dict(best_state)
+    fitted = Fitted(model, scaler, plan.device, history=hist, best_epoch=best_epoch,
+                    compiled=compiled)  # fmt: skip
+    if len(inner.cal) and ms.calibration == "temperature":
+        y_cal = ys[inner.cal].cpu().numpy()
+        fitted.temperature = fit_temperature(fitted.logits(x[inner.cal]), y_cal)
+    elif len(inner.cal) and ms.calibration == "isotonic":
+        iso = fit_isotonic(fitted.predict(x[inner.cal])[:, UP], np.asarray(y)[inner.cal] == 1)
+        fitted.iso = (iso.X_thresholds_, iso.y_thresholds_)
+    return fitted
+
+
+def train_seeds(build: Builder, x, y, inner: Inner, ms: ModelSettings,
+                plan: DevicePlan, base_seed: int = 0) -> list[Fitted]:  # fmt: skip
+    """``ms.seeds`` independent runs (seeds base_seed, base_seed + 1, ...)."""
+    return [train_one(build, x, y, inner, ms, plan, base_seed + k) for k in range(ms.seeds)]
+
+
+def predict_ensemble(fits: list[Fitted], x: np.ndarray) -> np.ndarray:
+    """Mean of the seeds' (calibrated) probabilities."""
+    return np.mean([f.predict(x) for f in fits], axis=0)
