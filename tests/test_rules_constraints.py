@@ -164,10 +164,36 @@ def test_liquidity_clips_a_sale_and_crypto_fraction(cfg):
         {1: held(1, "standards", 50.0)},
         cash=5000.0,
     )  # fmt: skip
-    t, b = run({1: 0.0, 2: 0.05}, {1: "standards", 2: "crypto_core"}, inp, cfg)
+    t, b = run({1: 0.0, 2: 0.05}, {1: "standards", 2: "crypto_risk"}, inp, cfg)
     # sale clipped to 0.02 of NAV: 0.5 -> 0.48; crypto 0.5% of 10000 = $50 = 0.005
     assert t[1] == pytest.approx(0.48) and t[2] == pytest.approx(0.005)
     assert {(1, Reason.BLOCK_LIQUIDITY), (2, Reason.BLOCK_LIQUIDITY)} == set(codes(b))
+
+
+def test_core_exempt_from_liquidity_and_redundancy(cfg):
+    """D-064: protected (core) tiers reach their target despite thin ADV or high correlation."""
+    cc = cfg.constraints
+    assert cc.protected_exempt_liquidity and cc.protected_exempt_redundancy
+    inp = make_input(
+        cands({10: {"asset_class": "crypto", "ticker": "BTC/USD", "adv_usd": 10000.0},
+               11: {"asset_class": "crypto", "ticker": "ETH/USD", "adv_usd": 10000.0}}),
+        returns=returns_frame(),
+    )  # fmt: skip
+    t, b = run({10: 0.102, 11: 0.051}, {10: "crypto_core", 11: "crypto_core"}, inp, cfg)
+    assert t[10] == pytest.approx(0.102) and t[11] == pytest.approx(0.051) and b == []
+
+
+def test_core_exemption_switches_off(cfg):
+    c2 = cfg.model_copy(update={"constraints": cfg.constraints.model_copy(
+        update={"protected_exempt_liquidity": False, "protected_exempt_redundancy": False})})
+    inp = make_input(
+        cands({10: {"asset_class": "crypto", "ticker": "BTC/USD", "adv_usd": 10000.0},
+               11: {"asset_class": "crypto", "ticker": "ETH/USD", "c": 0.6}}),
+        returns=returns_frame(),
+    )  # fmt: skip
+    t, b = run({10: 0.102, 11: 0.051}, {10: "crypto_core", 11: "crypto_core"}, inp, c2)
+    assert t[10] == pytest.approx(0.005) and t[11] == 0.0
+    assert {(10, Reason.BLOCK_LIQUIDITY), (11, Reason.BLOCK_REDUNDANT)} == set(codes(b))
 
 
 # ---- 5. earnings blackout --------------------------------------------------------------------

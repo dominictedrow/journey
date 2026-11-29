@@ -27,9 +27,9 @@ def apply_constraints(
        exempt); trim the lowest-c active names first, never protected tiers (BLOCK_SECTOR).
     3. Redundancy: a NEW entry (not held) with 63-day return corr > redundancy_max_corr to a holding
        or another new entry in the same tier is rejected; the higher-c name is kept
-       (BLOCK_REDUNDANT).
+       (BLOCK_REDUNDANT). Protected (core) tiers are exempt if protected_exempt_redundancy.
     4. Liquidity: |target - current| * nav <= max_adv_fraction[class] * adv_usd (clip,
-       BLOCK_LIQUIDITY).
+       BLOCK_LIQUIDITY). Protected tiers are exempt if protected_exempt_liquidity (D-064).
     5. Earnings blackout: a NEW standards/satellites entry with earn_sessions_next <=
        earnings_blackout_sessions is rejected (BLOCK_EARNINGS).
     Current weights come from inp.book.weights(inp.prices). Every clip/reject logs a Blocked."""
@@ -48,6 +48,10 @@ def apply_constraints(
         if a in tiers.index:
             return tiers[a]
         return book.positions[a].tier if a in book.positions else None
+
+    def core(a: int) -> bool:
+        tier = tier_of(a)
+        return tier is not None and tier in cfg.tiers and cfg.tiers[tier].protected
 
     def c_of(a: int) -> float:
         v = col("c", a)
@@ -87,7 +91,8 @@ def apply_constraints(
             blocked.append(Blocked(a, Reason.BLOCK_SECTOR, f"{sec}: trimmed {cut:.4f}"))
 
     # 3. redundancy: new entries vs same-tier holdings and higher-c new entries
-    new = [a for a in t.index if t[a] > 0 and a not in book.positions]
+    new = [a for a in t.index if t[a] > 0 and a not in book.positions
+           and not (cc.protected_exempt_redundancy and core(a))]  # fmt: skip
     if new:
         corr = inp.returns.tail(cc.redundancy_window_days).corr()
 
@@ -110,7 +115,7 @@ def apply_constraints(
     # 4. liquidity (unknown ADV: buys are held at the current weight, sales go through)
     for a in t.index:
         frac = cc.max_adv_fraction.get(col("asset_class", a))
-        if frac is None:
+        if frac is None or (cc.protected_exempt_liquidity and core(a)):
             continue
         adv = col("adv_usd", a)
         delta = t[a] - cur[a]
