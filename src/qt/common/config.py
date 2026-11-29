@@ -1318,6 +1318,44 @@ class RulesCfg(_Strict):
         return self
 
 
+# ---------------------------------------------------------------- execution (Phase 6)
+class ExecScheduleCfg(_Strict):
+    preopen: str
+    place: str
+    sweep: str
+    rules: str
+    fills_every_min: PositiveInt
+
+    @field_validator("preopen", "place", "sweep", "rules")
+    @classmethod
+    def _hhmm(cls, v: str) -> str:
+        return _check_hhmm(v)
+
+
+class ExecReportCfg(_Strict):
+    slippage_alert_bps: PositiveFloat
+    min_fills: PositiveInt
+    worst_n: PositiveInt
+    dir: str
+
+
+class ExecutionCfg(_Strict):
+    schedule_et: ExecScheduleCfg
+    rerun_stress_delta: PositiveFloat
+    entry_limit_atr: PositiveFloat
+    marketable_pct: PositiveFloat
+    crypto_stop_limit_atr: PositiveFloat
+    crypto_entry_cancel_hours: PositiveInt
+    qty_decimals: PositiveInt
+    min_notional_usd: PositiveFloat
+    max_order_nav_frac: float = Field(gt=0, lt=1)
+    max_limit_dev_from_last: float = Field(gt=0, lt=1)
+    qty_tolerance: PositiveFloat
+    unknown_position_stop_atr: PositiveFloat
+    late_after_min: PositiveInt
+    report: ExecReportCfg
+
+
 class Config(_Strict):
     db: DbCfg
     app: AppCfg
@@ -1332,6 +1370,7 @@ class Config(_Strict):
     labels: LabelsCfg
     validation: ValidationCfg
     rules: RulesCfg
+    execution: ExecutionCfg
 
 
 # ---------------------------------------------------------------- secrets

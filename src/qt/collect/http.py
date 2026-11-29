@@ -31,9 +31,10 @@ RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 
 
 class HttpError(RuntimeError):
-    def __init__(self, msg: str, status: int | None = None) -> None:
+    def __init__(self, msg: str, status: int | None = None, body: str | None = None) -> None:
         super().__init__(msg)
         self.status = status
+        self.body = body
 
 
 def safe_url(url: httpx.URL | str) -> str:
@@ -143,7 +144,7 @@ class HttpClient:
                     return resp
                 if resp.status_code not in RETRY_STATUSES:
                     raise HttpError(f"{method} {where} -> HTTP {resp.status_code}",
-                                    resp.status_code)
+                                    resp.status_code, resp.text[:2000])
                 last = f"HTTP {resp.status_code}"
                 ra = _retry_after(resp)
                 if ra is not None:
@@ -159,3 +160,9 @@ class HttpClient:
 
     def post(self, url: str, **kwargs: Any) -> httpx.Response:
         return self.request("POST", url, **kwargs)
+
+    def patch(self, url: str, **kwargs: Any) -> httpx.Response:
+        return self.request("PATCH", url, **kwargs)
+
+    def delete(self, url: str, **kwargs: Any) -> httpx.Response:
+        return self.request("DELETE", url, **kwargs)

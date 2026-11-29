@@ -35,6 +35,7 @@ addopts = "-ra --strict-markers"
 markers = [
     "db: needs the Docker TimescaleDB (skipped if it is not reachable)",
     "slow: slow test",
+    "live: places real orders on the Alpaca PAPER account; run by hand",
 ]
 
 [tool.ruff]

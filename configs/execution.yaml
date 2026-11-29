@@ -1,0 +1,24 @@
+# Phase 6 executor (docs/components/06_executor.md). Every number lives here.
+schedule_et:                # America/New_York wall-clock times (Q-schedule)
+  preopen: "09:00"          # pre-open reconcile + stale-feed check
+  place: "09:45"            # place entry orders after the open settles
+  sweep: "15:30"            # end-of-day sweep of unfilled/stale orders
+  rules: "18:30"            # evening rules run produces next-day orders
+  fills_every_min: 5        # fill-poll cadence, minutes
+rerun_stress_delta: 1.0     # stress change that forces an intraday rules rerun
+entry_limit_atr: 0.25       # equity entry limit offset, in ATRs from last
+marketable_pct: 0.001       # marketable-limit pad (fraction of price)
+crypto_stop_limit_atr: 0.5  # crypto stop-limit gap, in ATRs
+crypto_entry_cancel_hours: 24  # cancel unfilled crypto entry after this long
+qty_decimals: 9             # crypto quantity precision
+min_notional_usd: 1.0       # smallest order worth sending
+max_order_nav_frac: 0.10    # fat-finger cap: order notional / NAV
+max_limit_dev_from_last: 0.05  # fat-finger cap: limit price vs last trade
+qty_tolerance: 1.0e-6       # position-vs-broker quantity match tolerance
+unknown_position_stop_atr: 2.5  # protective stop for positions we did not open
+late_after_min: 15          # a job later than this counts as late
+report:                     # slippage report
+  slippage_alert_bps: 10    # alert above this mean slippage
+  min_fills: 5              # minimum fills before alerting
+  worst_n: 10               # worst fills listed
+  dir: reports/slippage     # relative; resolved with pathlib elsewhere
