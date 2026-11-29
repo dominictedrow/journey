@@ -61,7 +61,12 @@ Alpaca's $1 minimum notional is dropped with `BLOCK_MIN_TRADE`.
 - Leaders: peak × (1 − `trail_from_peak_pct`).
 - Standards: entry − `stop_atr`·ATR, raised to peak − `trail_atr`·ATR once the trail is armed.
 - Satellites / asymmetric: entry − `stop_atr`·ATR; after the partial, peak − `trail_atr`·ATR. The +3 ATR
-  partial is a **resting DAY limit sell** for `partial_fraction` of the position, re-armed with the stop.
+  partial is **not** a resting order: Alpaca reserves the position's qty for open sell orders, so a full stop
+  plus a partial limit would oversell and be rejected. The partial is taken like the backtest does it, by the
+  engine's close-based `STOP_PARTIAL` proposal at the next 09:45 (S15 change to a default).
+- Any planned sell (exit, partial, trim) cancels that symbol's stop first, then re-arms the stop for the
+  remaining qty once the sell fills or is swept.
+- Tier `unknown` (a position Alpaca holds that the DB didn't know): entry − `unknown_position_stop_atr`·ATR.
 - Crypto risk: entry − `stop_atr`·ATR.
 - Protected tiers (anchors, supports, crypto core): `None`, no stop.
 - A stop is never lowered: `max(previous, new)` (**default**).
