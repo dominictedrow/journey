@@ -173,7 +173,7 @@ class PaperBroker:
         if stocks:
             j = self._get(
                 f"{self.cfg.data_url}/v2/stocks/quotes/latest",
-                symbols=",".join(stocks), feed=self.cfg.stock_feed or "iex",
+                symbols=",".join(stocks), feed=self.cfg.quote_feed,
             )  # fmt: skip
             raw |= j.get("quotes") or {}
         if crypto:

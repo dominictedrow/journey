@@ -164,6 +164,7 @@ identity_check:
 alpaca:
   data_url: https://data.alpaca.markets
   stock_feed: sip                     # free for data older than 15 min
+  quote_feed: iex                     # live quotes: real-time SIP is paid (403 on free); IEX is free
   recent_guard_min: 20                # never request bars newer than this (free SIP limit)
   page_limit: 10000
   # adjustment -> raw_prices.source. Raw only: adjusted bars are adjusted as of the fetch, so an
