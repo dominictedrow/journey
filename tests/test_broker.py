@@ -128,7 +128,7 @@ def test_latest_quotes_both_classes(settings):
     assert q["SPY"]["bid"] == Decimal("552.3") and q["SPY"]["ask"] == Decimal("552.35")
     assert q["SPY"]["t"] == datetime(2026, 11, 27, 15, 0, 0, 123456, tzinfo=UTC)
     assert q["BTC/USD"]["ask"] == Decimal("90010")
-    assert "feed" in rec.calls[0].url.params
+    assert rec.calls[0].url.params["feed"] == "iex"  # live SIP quotes are paid: 403 on free
     assert rec.calls[1].url.path == "/v1beta3/crypto/us/latest/quotes"
 
 

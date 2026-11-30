@@ -282,6 +282,7 @@ class UniverseCfg(_Strict):
 class AlpacaCfg(_Strict):
     data_url: str
     stock_feed: Literal["sip", "iex"]
+    quote_feed: Literal["sip", "iex"]
     recent_guard_min: int = Field(ge=15)
     page_limit: int = Field(ge=1, le=10000)
     adjustments: dict[str, str] = Field(min_length=1)
