@@ -4,6 +4,7 @@ hard-codes the paper URL, needs a PK key and refuses a non-PA account.
     python scripts/probe_alpaca_orders.py market    # Mon 11-30, market hours
     python scripts/probe_alpaca_orders.py preopen   # Tue 12-01, ~09:00 ET (before the open)
     python scripts/probe_alpaca_orders.py cleanup   # Tue after 09:30 ET: flatten the probe
+    python scripts/probe_alpaca_orders.py crypto    # the BTC steps alone (any time, 24/7)
 
 Each step records what Alpaca answered; a reject is a result, never a crash. Only orders with a
 ``probe-`` client id and the quantities the probe itself bought are ever touched.
@@ -17,7 +18,7 @@ import json
 import sys
 import time
 from datetime import UTC, datetime
-from decimal import ROUND_DOWN, Decimal
+from decimal import ROUND_DOWN, ROUND_UP, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,7 @@ EQ, BTC = "SPY", "BTC/USD"
 REPORT = Path("docs") / "research" / "alpaca_order_probe.md"
 STATE = Path("data") / "probe" / "state.json"
 CENT, Q4 = Decimal("0.01"), Decimal("0.0001")
+BTC_USD = Decimal(15)  # probe 11-30: a 0.0001 BTC buy hit the $10 minimum
 
 
 def raw_order(b, body: dict) -> dict:
@@ -162,8 +164,16 @@ def run_market(p: Probe, state: dict) -> None:
                             side="sell", qty=qty, type="market", tif="day")  # fmt: skip
         p.record("spy1 sold", "yes" if p.wait(sell) else "NO")
 
+    run_crypto(p)
+    state["spy_qty"] = str(buy_spy_5(p, "spy2"))  # held overnight for the pre-open stop
+    p.cancel_open_probe_orders()
+
+
+def run_crypto(p: Probe) -> None:
     # crypto: a GTC stop_limit on a tiny BTC position (Alpaca takes its fee out of the BTC)
-    btc = p.wait(p.submit("0.0001 BTC market buy", "btcbuy", symbol=BTC, side="buy", qty=Q4,
+    _, ca = p.quote(BTC)
+    qty = (BTC_USD / ca).quantize(Q4, rounding=ROUND_UP)  # Alpaca: crypto orders >= $10 notional
+    btc = p.wait(p.submit(f"{qty} BTC market buy", "btcbuy", symbol=BTC, side="buy", qty=qty,
                           type="market", tif="gtc"))  # fmt: skip
     have = p.held(BTC)
     p.record("BTC position after fee", str(have), "filled" if btc else "buy not filled")
@@ -178,9 +188,6 @@ def run_market(p: Probe, state: dict) -> None:
         out = p.wait(p.submit("BTC market sell (flatten)", "btcsell", symbol=BTC, side="sell",
                               qty=have, type="market", tif="gtc"))  # fmt: skip
         p.record("BTC flattened", "yes" if out else "NO", p.held(BTC))
-
-    state["spy_qty"] = str(buy_spy_5(p, "spy2"))  # held overnight for the pre-open stop
-    p.cancel_open_probe_orders()
 
 
 def run_preopen(p: Probe, state: dict, cal: TradingCalendar) -> None:
@@ -231,7 +238,7 @@ def write_report(p: Probe, mode: str, path: Path) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["market", "preopen", "cleanup"])
+    ap.add_argument("mode", choices=["market", "preopen", "cleanup", "crypto"])
     mode = ap.parse_args().mode
     settings = config.load(profile="paper")
     state_path = repo_path(STATE)
@@ -241,6 +248,9 @@ def main() -> int:
         try:
             if mode == "market":
                 run_market(p, state)
+            elif mode == "crypto":
+                p.b.verify_paper()
+                run_crypto(p)
             elif mode == "preopen":
                 run_preopen(p, state, TradingCalendar(settings.config.calendar))
             else:
