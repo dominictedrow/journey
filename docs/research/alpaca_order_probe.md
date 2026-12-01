@@ -40,3 +40,10 @@ Raw results, appended by `scripts/probe_alpaca_orders.py`.
 | crypto GTC stop_limit sell | accepted (new) | {'id': '746c1e55-8a36-41d0-8e14-f10c88937e67', 'qty': '0.00029925', 'type': 'stop_limit', 'time_in_force': 'gtc', 'order_class': ''} |
 | BTC market sell (flatten) | accepted (pending_new) | {'id': '84f2ce0f-321c-4b95-987b-edb763871ccf', 'qty': '0.00029925', 'type': 'market', 'time_in_force': 'gtc', 'order_class': ''} |
 | BTC flattened | yes | 0 |
+
+## Pre-open run dropped (D-075, 2026-12-01)
+
+The paper reset to $10k (new account `PA3F45...`, created 2026-12-01 02:43 UTC) removed the probe's SPY, so a
+pre-open stop would only have been rejected for lack of shares. The 09:00 `exec_preopen` job places fractional DAY
+stops on real positions, so its first run with holdings answers the question. A rejected stop raises the watchdog
+alert. `data/probe/state.json` is set back to 0 so no one runs `preopen` against an empty account by mistake.
