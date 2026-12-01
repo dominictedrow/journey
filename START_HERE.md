@@ -4,7 +4,33 @@
 
 ---
 
-## CURRENT CHECKPOINT: v27 / 2026-11-29 (Session 19, Phase 7 two-job gate + Phase 8 questioning)
+## CURRENT CHECKPOINT: v28 / 2026-12-01 (Session 21, step G confirmed + 8c futures variant)
+
+| | |
+|---|---|
+| **Phase** | Phase 6/7: step G done (the scheduler has the exec jobs since 12-01 02:48 UTC). **The first stub cycle is 12-01 18:30 ET** (the Phase 7 gate). Phase 8: plan approved (D-072), step 0 done (D-073), + 8c futures variant (D-074). Phase 4 gate 7: day 1 ok |
+| **Last session** | S21 ([handoff](docs/handoffs/2026-12-01_s21_stepG_futures_variant.md)). There's no S20 handoff; its work is in the commits |
+| **Paper** | Reset: account `PA3F45...`, $10k. **The Alpaca MCP server is still on the old account**; use `PaperBroker` |
+| **Git** | 6 local commits, not pushed |
+
+### Next exact task
+1. After 12-01 18:30 ET: check `model_votes`, `meta_scores`, `runs.model_versions` (Phase 7 gate).
+2. Phase 4 gate 7 checks for 12-01 and 12-02.
+3. The first `exec_preopen` with holdings: fractional DAY stops accepted? (D-075; this replaces the pre-open probe)
+4. Then Phase 8 build step 1.
+
+### Open questions for Dom
+- [ ] Push the local commits?
+- [ ] Point the Alpaca MCP server at the new paper keys?
+- [ ] Is the "$1 live smoke test" still wanted?
+- [ ] 8c questioning (`docs/interrogation/08c_futures_variant.md`): when?
+- [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; crypto volume source
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v27 / 2026-11-29 (Session 19, Phase 7 two-job gate + Phase 8 questioning)
 
 | | |
 |---|---|
@@ -27,7 +53,6 @@
 
 ---
 
-## Prior checkpoints
 
 ## CHECKPOINT: v26 / 2026-11-29 (Session 18, Phase 7 build)
 
