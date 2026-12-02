@@ -4,7 +4,30 @@
 
 ---
 
-## CURRENT CHECKPOINT: v28 / 2026-12-01 (Session 21, step G confirmed + 8c futures variant)
+## CURRENT CHECKPOINT: v29 / 2026-12-02 (Session 22, Phase 7 gate passed + Phase 8 step 2 SVM)
+
+| | |
+|---|---|
+| **Phase** | **Phase 7 gate passed** (12-01 18:30 stub cycle ok). Phase 8: step 2 (SVM) built (D-079), waiting for Dom's check + the commit. Migration 015 applied; the 8-K backfill is running. Phase 4 gate 7: day 1 ok |
+| **Last session** | S22 ([handoff](docs/handoffs/2026-12-02_s22_phase7_gate_svm.md)) |
+| **Paper** | `PA3F45...`, $10k. The $1 smoke test missed its 12-01 window, so rerun it in market hours |
+| **Git** | step 2 committed locally, not pushed |
+
+### Next exact task
+1. (done) Step 2 committed.
+2. Backfill `pending` 0, then `python -m qt.models.svm.job --fit` (the first real fit, an EXP row), then activate it on the `svm` slot (D-080) and check the next 18:30 `article_relevance` rows.
+3. Phase 4 gate 7 checks (12-01, 12-02); the first `exec_preopen` with holdings (D-075); the $1 smoke test in market hours.
+4. Phase 8 step 3 (the LLM trunk).
+
+### Open questions for Dom
+- [x] SVM activation under D-063: **(a)**: activate the 8-K-trained SVM on RSS (D-080)
+- [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; crypto volume source
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v28 / 2026-12-01 (Session 21, step G confirmed + 8c futures variant)
 
 | | |
 |---|---|
@@ -27,7 +50,6 @@
 
 ---
 
-## Prior checkpoints
 
 ## CHECKPOINT: v27 / 2026-11-29 (Session 19, Phase 7 two-job gate + Phase 8 questioning)
 
