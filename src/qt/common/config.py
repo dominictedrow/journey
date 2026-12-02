@@ -313,6 +313,15 @@ class PredecessorCikCfg(_Strict):
     note: str
 
 
+class Edgar8kCfg(_Strict):
+    start: date                      # backfill filings accepted on/after this date
+    archive_url: str                 # {cik} {acc} (no dashes) {doc}
+    index_url: str                   # {cik} {acc} {accd} (dashed): the filing index page
+    exhibit_pattern: str             # regex on the index document Type: EX-99.x
+    max_exhibits: NonNegativeInt
+    max_filings_per_run: PositiveInt
+
+
 class EdgarCfg(_Strict):
     tickers_url: str
     max_rps: float = Field(gt=0, le=10)
@@ -322,6 +331,7 @@ class EdgarCfg(_Strict):
     cache_dir: str
     concepts: list[str] = Field(min_length=1)
     predecessor_ciks: dict[str, list[PredecessorCikCfg]] = {}  # security_key -> old filers
+    eight_k: Edgar8kCfg
 
     @field_validator("concepts")
     @classmethod

@@ -24,7 +24,8 @@ from qt.common.calendar import ET
 ORDER = [
     "membership", "alpaca_assets", "crypto_assets", "aliases", "bars_equity", "succ_bars",
     "bars_crypto",
-    "corp_actions", "yfinance", "fred", "hy_archive", "edgar_facts", "funding", "crypto_oi",
+    "corp_actions", "yfinance", "fred", "hy_archive", "edgar_facts", "edgar_8k", "funding",
+    "crypto_oi",
     "coingecko", "defillama", "sosovalue", "earnings", "congress",
 ]  # fmt: skip
 
