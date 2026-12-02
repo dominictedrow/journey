@@ -49,7 +49,8 @@
    (Phase 7 gate). The DB user is `qt`, DB `quant_trader`.
 3. Phase 4 gate 7 checks for 12-01 and 12-02.
 4. The first `exec_preopen` with holdings (about Thu 12-03): check the fractional DAY stops were accepted (D-075).
-5. Once the Phase 7 gate passes: Phase 8 build step 1.
+5. **After the 18:30 ET cycle is checked:** `python -m qt.db.migrate` (applies 015), then the 8-K backfill: `python -m qt.collect.backfill --source edgar_8k`, repeated until the cursor shows `pending` 0 (~37k filings, 3000 a run, ~20 min each).
+6. Phase 8 step 2: the SVM (vocab, label, model, job). Steps 1 + 1b are built (D-077, D-078).
 
 ## Questions to ask Dom next session
 - (Answered: pushed, MCP switched to the new keys, keep the smoke test.)
