@@ -21,7 +21,7 @@
 5. Then Phase 8 build step 1.
 
 ### Open questions for Dom
-- [ ] 8c questioning (`docs/interrogation/08c_futures_variant.md`): when?
+- [x] 8c questioning done (D-076), spec `docs/components/08c_futures_variant.md`
 - [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; crypto volume source
 
 ---
