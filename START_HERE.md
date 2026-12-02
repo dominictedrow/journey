@@ -18,7 +18,8 @@
 2. After 12-01 18:30 ET: check `model_votes`, `meta_scores`, `runs.model_versions` (Phase 7 gate).
 3. Phase 4 gate 7 checks for 12-01 and 12-02.
 4. The first `exec_preopen` with holdings: fractional DAY stops accepted? (D-075; this replaces the pre-open probe)
-5. Then Phase 8 build step 1.
+5. After the 18:30 check: apply migration 015, then run the 8-K backfill (`--source edgar_8k`, repeat until `pending` 0).
+6. Phase 8 step 2: the SVM. Steps 1 + 1b are built (D-077, D-078).
 
 ### Open questions for Dom
 - [x] 8c questioning done (D-076), spec `docs/components/08c_futures_variant.md`
