@@ -17,7 +17,7 @@ APPEND_ONLY = {
 
 
 # Postgres refuses a lone TRUNCATE of a referenced table before the trigger runs.
-TRUNC = {"model_registry": "TRUNCATE model_registry, model_activation, model_votes"}
+TRUNC = {"model_registry": "TRUNCATE model_registry, model_activation, model_votes, article_digest"}
 
 
 def _reg(c, name="stub", version=1):

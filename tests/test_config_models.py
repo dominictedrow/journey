@@ -62,3 +62,25 @@ def test_slot_set_must_match(settings) -> None:
     del d["slots"]["svm"]
     with pytest.raises(ValidationError):
         ModelsCfg.model_validate(d)
+
+
+def test_news_model_blocks(settings) -> None:
+    m = settings.config.models
+    assert m.tokenizer.vocab == 32000 and m.tokenizer.special[0] == "<pad>"
+    s = m.svm
+    assert (s.label_sigma, s.keep_p, s.keep_top, s.min_labeled) == (1.5, 0.5, 20, 2000)
+    assert (m.llm.layers, m.llm.heads, m.llm.d, m.llm.context) == (16, 8, 512, "hybrid")
+    assert len(m.llm.events) == 11 and m.llm.event_8k_items["2.02"] == "earnings"
+
+
+@pytest.mark.parametrize("patch", [
+    {"event_8k_items": {"2.02": "not_an_event"}},
+    {"event_keywords": {"bogus": ["x"]}},
+    {"events": ["earnings", "guidance"]},  # no "other"
+    {"d": 500},  # not divisible by 8 heads
+])
+def test_llm_cfg_rejects(settings, patch) -> None:
+    from qt.common.config import LlmCfg
+
+    with pytest.raises(ValidationError):
+        LlmCfg.model_validate({**settings.config.models.llm.model_dump(), **patch})
