@@ -49,6 +49,23 @@ def test_backup_roundtrip(settings, db, backup_db_name, tmp_path):
         assert hts == {"raw_prices", "features", "predictions", "labels"}
 
 
+def test_rows_written_during_the_dump_are_not_a_mismatch(settings, db, backup_db_name, tmp_path,
+                                                         monkeypatch):  # fmt: skip
+    """A write that commits while pg_dump runs (S22: the 8-K backfill) is in neither side."""
+    real = backup.dump
+
+    def dump_while_writing(*a, **k):
+        with connect(settings, "primary", db) as w:  # another session, committed
+            w.execute("INSERT INTO assets (ticker, asset_class) VALUES ('LATE', 'equity')")
+        return real(*a, **k)
+
+    monkeypatch.setattr(backup, "dump", dump_while_writing)
+    res = backup.run_backup(settings, src_db=db, dst_db=backup_db_name, dump_dir=tmp_path,
+                            now=datetime(2026, 11, 26, 2, 0, tzinfo=UTC))  # fmt: skip
+    assert res.ok, res.mismatches
+    assert res.row_counts["assets"] == 0
+
+
 def test_refuses_same_cluster(settings, db, tmp_path, monkeypatch):
     # Point "backup" at the primary port: the system_identifier guard must stop the drop.
     same = settings.config.db.model_copy(update={"backup_port": settings.config.db.port})

@@ -4,6 +4,7 @@
 2. In ``qt_db_backup``: drop + recreate the DB, ``timescaledb_pre_restore()``, ``pg_restore``,
    ``timescaledb_post_restore()``. Every refresh doubles as a test restore.
 3. Exact ``count(*)`` per table on both sides; any mismatch is an ERROR (-> critical push).
+   The primary is counted in the same exported snapshot that pg_dump dumps.
 4. Keep the newest ``keep_dumps`` dump files.
 5. ``backup_log`` row on the primary + an info push on success.
 
@@ -76,12 +77,15 @@ def table_counts(conn: psycopg.Connection) -> dict[str, int]:
     }
 
 
-def dump(settings: Settings, src_db: str, dump_file: Path) -> int:
+def dump(settings: Settings, src_db: str, dump_file: Path, snapshot: str | None = None) -> int:
+    """pg_dump to ``dump_file``. ``snapshot``: an exported snapshot id to dump exactly (the
+    exporting transaction must still be open)."""
     dump_file.parent.mkdir(parents=True, exist_ok=True)
     tmp = dump_file.with_name(dump_file.name + ".partial")
     user = settings.secrets.postgres_user
+    snap = ["--snapshot", snapshot] if snapshot else []
     with tmp.open("wb") as f:
-        r = _compose("db", "pg_dump", "-U", user, "-d", src_db, "-Fc", stdout=f)
+        r = _compose("db", "pg_dump", "-U", user, "-d", src_db, "-Fc", *snap, stdout=f)
     if r.returncode != 0:
         tmp.unlink(missing_ok=True)
         raise BackupError(f"pg_dump failed: {r.stderr.decode(errors='replace').strip()}")
@@ -151,12 +155,16 @@ def run_backup(
     # Named by the ET trading day: the ~21:00 ET run is already the next day in UTC.
     dump_file = dump_dir / f"qt_{now.astimezone(ET):%Y%m%d}.dump"
 
-    size = dump(settings, src_db, dump_file)
+    # Count and dump the same snapshot, so rows written meanwhile (a backfill, the scheduler's
+    # own jobs) can't show up as a mismatch.
+    with dbconn.connect(settings, "primary", src_db) as p:
+        p.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+        snap = p.execute("SELECT pg_export_snapshot()").fetchone()[0]
+        src_counts = table_counts(p)
+        size = dump(settings, src_db, dump_file, snap)
     log.info("backup_dumped", extra={"file": dump_file.name, "bytes": size})
     restore(settings, dump_file, dst_db)
 
-    with dbconn.connect(settings, "primary", src_db) as p:
-        src_counts = table_counts(p)
     with dbconn.connect(settings, "backup", dst_db) as b:
         dst_counts = table_counts(b)
     mismatches = {
