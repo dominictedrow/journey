@@ -37,20 +37,19 @@
 
 ## State of the system
 - Scheduler running: yes, the full job set since 12-01 02:48 UTC
-- Git: `vibe/quant_trader`. Local, not pushed: `a785a78`, `8de7672`, `557fc13`, `52c414c`, `a890eff` + this commit
+- Git: `vibe/quant_trader`, pushed through `2b142f2`; the smoke-test commit is local
 
 ## Blockers / surprises
-- The MCP Alpaca server points at the old paper account.
+- The MCP Alpaca server was on the old paper account; it now has the new keys in `~/.claude.json` and needs a reconnect (`/mcp`).
 - The Fed RSS `press_all` feed failed once (non-critical).
 
 ## Next exact task
-1. **12-01 after 18:30 ET:** check the first stub cycle: `model_votes`, `meta_scores`, `runs.model_versions`
+1. **12-01, 10:00–15:15 ET:** run the $1 smoke test (`tests/test_live_smoke.py`, `QT_LIVE_SMOKE=1`). It is built but has not run yet.
+2. **12-01 after 18:30 ET:** check the first stub cycle: `model_votes`, `meta_scores`, `runs.model_versions`
    (Phase 7 gate). The DB user is `qt`, DB `quant_trader`.
-2. Phase 4 gate 7 checks for 12-01 and 12-02.
-3. The first `exec_preopen` with holdings (about Thu 12-03): check the fractional DAY stops were accepted (D-075).
-4. Once the Phase 7 gate passes: Phase 8 build step 1.
+3. Phase 4 gate 7 checks for 12-01 and 12-02.
+4. The first `exec_preopen` with holdings (about Thu 12-03): check the fractional DAY stops were accepted (D-075).
+5. Once the Phase 7 gate passes: Phase 8 build step 1.
 
 ## Questions to ask Dom next session
-- Push the 6 local commits?
-- Point the Alpaca MCP server at the new paper keys?
-- Is the "$1 live smoke test" in the old plan still wanted? Live trading stays unreachable until the go-live gate.
+- (Answered: pushed, MCP switched to the new keys, keep the smoke test.)
