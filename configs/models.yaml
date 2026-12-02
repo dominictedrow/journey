@@ -27,7 +27,7 @@ defaults:                   # shared trainer settings; a slot overrides any key
   fused_ce: false
 
 slots:                      # exactly these nine; kind = relevance|llm|vote|meta|price
-  svm:                { kind: relevance }
+  svm:                { kind: relevance, cal_frac: 0.0 }                    # binary MSE: no calibration slice
   llm:                { kind: llm, seeds: 1, gpu: 0 }                       # split pp/ep is a candidate here
   mlp:                { kind: vote, seeds: 3, calibration: temperature, gpu: 1 }
   cnn1:               { kind: vote, seeds: 3, calibration: temperature, gpu: 1 }
@@ -60,7 +60,8 @@ svm:
   keep_p: 0.5               # keep set = p >= keep_p plus the day's top keep_top
   keep_top: 20
   min_labeled: 2000         # labeled RSS articles before the trained SVM/LLM may be activated (D-072)
-  ngram: {n: [1, 3], top_k: 5000, rebuild: weekly}
+  max_chars: 8000           # text = title + the body's first max_chars (8-K bodies run to ~10k words)
+  ngram: {n: [1, 3], top_k: 5000, rebuild: weekly, hash_bits: 22}   # chi² runs on 2^hash_bits hashed n-grams, then the top_k are named
 
 llm:
   layers: 16

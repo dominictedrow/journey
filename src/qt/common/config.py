@@ -1454,6 +1454,7 @@ class NgramCfg(_Strict):
     n: list[PositiveInt] = Field(min_length=2, max_length=2)
     top_k: PositiveInt
     rebuild: Literal["weekly"]
+    hash_bits: int = Field(ge=10, le=26)
 
 
 class SvmCfg(_Strict):
@@ -1463,6 +1464,7 @@ class SvmCfg(_Strict):
     keep_p: float = Field(gt=0, lt=1)
     keep_top: NonNegativeInt
     min_labeled: PositiveInt
+    max_chars: PositiveInt
     ngram: NgramCfg
 
 

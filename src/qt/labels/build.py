@@ -94,25 +94,29 @@ def _adjusted(b: pd.DataFrame, acts: pd.DataFrame | None, now: datetime, setting
     return a[["date", "adj_close", "released_at"]].reset_index(drop=True)
 
 
-def build(conn: psycopg.Connection, settings: Settings, since: date, until: date,
-          run_id: str | None = None, now: datetime | None = None) -> int:  # fmt: skip
-    """Write label rows with decision dates (ET) in [since, until]. Returns rows written."""
-    now = now or datetime.now(UTC)
-    f = settings.config.features
-    sync_registry(conn, settings)
-    sync_registry(conn, settings, MARKET_NAME)
+def adjusted_series(conn: psycopg.Connection, settings: Settings, now: datetime,
+                    tickers: set[str] | None = None):  # fmt: skip
+    """``(assets, series, bench)``: the labelled assets (indexed by asset_id), each one's adjusted
+    close (date, adj_close, released_at; bars released by ``now``), and ``bench(cls, ticker)``
+    -> the benchmark's adjusted close by date, or None for cash. ``tickers`` limits the loaded
+    bars to those assets plus every benchmark (the SVM label needs only the mentioned ones)."""
+    f, lc = settings.config.features, settings.config.labels
     assets = inputs.load_assets(conn)
     assets = assets[assets["asset_class"].isin(CLASSES)].set_index("asset_id")
+    by_ticker = {t: int(a) for a, t in assets["ticker"].items()}
+    ids = None
+    if tickers is not None:
+        syms = set(tickers) | set(lc.benchmark.values()) | {lc.crypto_alt_benchmark}
+        ids = [by_ticker[s] for t in syms for s in (t, f"{t}/USD") if s in by_ticker]
     excl = inputs.bar_exclusions(conn, settings.config.collect.identity_overrides)
-    bars = inputs.load_bars(conn, now, f.bars, exclude=excl)
+    bars = inputs.load_bars(conn, now, f.bars, asset_ids=ids, exclude=excl)
     acts = inputs.mapped_corp_actions(conn, now, bars, f.adjust.manual)
     acts = {int(a): g for a, g in acts.groupby("asset_id")} if not acts.empty else {}
     series = {int(a): _adjusted(g, acts.get(int(a)), now, settings)
               for a, g in bars.groupby("asset_id") if int(a) in assets.index}  # fmt: skip
-    by_ticker = {t: int(a) for a, t in assets["ticker"].items()}
 
     def bench(cls: str, ticker: str) -> pd.Series | None:
-        sym = benchmark_for(cls, ticker, settings.config.labels)
+        sym = benchmark_for(cls, ticker, lc)
         if sym is None:
             return None
         aid = by_ticker.get(sym, by_ticker.get(f"{sym}/USD"))
@@ -120,6 +124,19 @@ def build(conn: psycopg.Connection, settings: Settings, since: date, until: date
         if s is None:
             raise RuntimeError(f"benchmark {sym} has no bars")
         return s.set_index("date")["adj_close"]
+
+    return assets, series, bench
+
+
+def build(conn: psycopg.Connection, settings: Settings, since: date, until: date,
+          run_id: str | None = None, now: datetime | None = None) -> int:  # fmt: skip
+    """Write label rows with decision dates (ET) in [since, until]. Returns rows written."""
+    now = now or datetime.now(UTC)
+    f = settings.config.features
+    sync_registry(conn, settings)
+    sync_registry(conn, settings, MARKET_NAME)
+    assets, series, bench = adjusted_series(conn, settings, now)
+    by_ticker = {t: int(a) for a, t in assets["ticker"].items()}
 
     lo, hi = decision_time(since, f.build.run_et), decision_time(until, f.build.run_et)
     v = settings.config.labels.version

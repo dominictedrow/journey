@@ -3,7 +3,8 @@
 Every slot has a fixed output contract. Until its phase replaces it, each slot runs an honest
 no-op stub, so the daily cycle decides exactly as the momentum baseline does today:
 
-- svm (8a): P(relevant) per article -> ``article_relevance``. Stub: 1.0 for every article.
+- svm (8a): P(relevant) per article -> ``article_relevance``. Stub: 1.0 for every article;
+  a trained SVM (``qt.models.svm.job``) once one is activated.
 - llm (8b): a delta per feature, clipped to +-1. Stub: 0 for every feature (adjusted = raw).
 - vote slots (9): per run, an ``equity`` and a ``crypto`` vote, each P(up/flat/down)
   -> ``model_votes``. Stub: the class frequencies of the market_cash label (a constant prior).
@@ -170,19 +171,27 @@ def load_meta_scores_asof(conn: psycopg.Connection, asof: datetime, model: str,
 def run_chain(conn: psycopg.Connection, settings: Settings, run_id: str, asof: datetime,
               baseline_scores: pd.DataFrame) -> pd.DataFrame:  # fmt: skip
     """The 18:30 slot chain (doc 07 §4): news quota -> svm -> llm -> votes -> meta. Every slot
-    runs its active model; only stubs exist yet, so a non-stub active model raises (and the
-    caller turns any failure into NO TRADE). Returns the meta slot's (s, c)."""
+    runs its active model. The svm slot has a trained runner (8a); any other slot with a
+    non-stub active model raises (and the caller turns any failure into NO TRADE). Returns the
+    meta slot's (s, c)."""
     ensure_stubs(conn)
     for slot in SLOT_NAMES:
         a = registry.active(conn, slot)
-        if a != (stub_name(slot), STUB_VERSION):
+        if slot != "svm" and a != (stub_name(slot), STUB_VERSION):
             raise NotImplementedError(f"slot {slot}: active model {a} has no runner yet")
     from qt.news import quota
 
     nc = settings.config.models.news
-    svm_stub(conn, quota.candidates(conn, asof, nc.window_hours))
+    svm = registry.active(conn, "svm")
+    ids = quota.candidates(conn, asof, nc.window_hours)
+    if svm == (stub_name("svm"), STUB_VERSION):
+        svm_stub(conn, ids)
+    else:
+        from qt.models.svm.job import score
+
+        score(conn, settings, svm[0], svm[1], ids)
     # the llm stub changes nothing, so nothing reads the selection yet
-    quota.select(conn, asof, nc.window_hours, nc.quota_per_day, stub_name("svm"), STUB_VERSION)
+    quota.select(conn, asof, nc.window_hours, nc.quota_per_day, *svm)
     vote_stubs(conn, settings, run_id, asof, settings.config.validation.holdout.start)
     conn.execute("UPDATE runs SET model_versions = %s WHERE run_id = %s",
                  (json.dumps(active_versions(conn)), run_id))  # fmt: skip

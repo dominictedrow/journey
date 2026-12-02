@@ -4,6 +4,8 @@ One fold, one seed: standardize on the fit rows only, AdamW (fused on CUDA), bf1
 ``torch.compile`` on CUDA (eager fallback), gradient clipping and accumulation, early stopping on
 the validation rows' log loss, then calibration on the ``cal`` rows. ``train_seeds`` averages the
 probabilities of several seeds. Labels are -1/0/1; class index = label + 1 (down, flat, up).
+``loss="mse"`` is the binary path (the SVM, doc 08 §4): one output, MSE on its sigmoid against a
+0/1 label, early stopping on that loss, no calibration.
 """
 
 from __future__ import annotations
@@ -32,6 +34,15 @@ UP = 2  # class index of label +1
 
 # build(n_inputs, n_classes, dropout) -> an nn.Module returning logits
 Builder = Callable[[int, int, float], nn.Module]
+
+
+def _mse_sigmoid(out: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+    return nn.functional.mse_loss(torch.sigmoid(out[:, 0]), y)
+
+
+# loss name -> (outputs, label dtype, label offset, loss fn)
+LOSSES = {"ce": (3, torch.int64, 1, nn.functional.cross_entropy),
+          "mse": (1, torch.float32, 0, _mse_sigmoid)}  # fmt: skip
 
 
 @dataclass
@@ -93,21 +104,22 @@ def _maybe_compile(model: nn.Module, plan: DevicePlan,
 
 
 def train_one(build: Builder, x: np.ndarray, y: np.ndarray, inner: Inner, ms: ModelSettings,
-              plan: DevicePlan, seed: int) -> Fitted:  # fmt: skip
+              plan: DevicePlan, seed: int, loss: str = "ce") -> Fitted:  # fmt: skip
     """Train one seed on ``inner.fit``, early-stop on ``inner.val``, calibrate on ``inner.cal``."""
     _set_seed(seed)
     rng = np.random.default_rng(seed)
     scaler = Scaler.fit(x[inner.fit])  # training rows only (Q9)
     dev = torch.device(plan.device)
     xs = torch.as_tensor(scaler.transform(x), device=dev)
-    ys = torch.as_tensor(np.asarray(y, dtype=np.int64) + 1, device=dev)
-    model = build(x.shape[1], 3, ms.dropout).to(dev)
+    binary = loss != "ce"  # `loss` is reused below for the batch loss
+    n_out, ydt, off, loss_fn = LOSSES[loss]
+    ys = torch.as_tensor(np.asarray(y) + off, dtype=ydt, device=dev)
+    model = build(x.shape[1], n_out, ms.dropout).to(dev)
     opt = torch.optim.AdamW(model.parameters(), lr=ms.lr, weight_decay=ms.weight_decay,
                             fused=plan.fused_adamw or None)  # fmt: skip
     fwd, compiled = _maybe_compile(model, plan, xs[inner.fit[: min(8, len(inner.fit))]])
     cast = (lambda: torch.autocast(dev.type, dtype=torch.bfloat16)) if plan.autocast \
         else contextlib.nullcontext  # fmt: skip
-    loss_fn = nn.functional.cross_entropy
     vi = torch.as_tensor(inner.val, device=dev)
     aug = ms.augmentation
 
@@ -149,6 +161,8 @@ def train_one(build: Builder, x: np.ndarray, y: np.ndarray, inner: Inner, ms: Mo
     model.load_state_dict(best_state)
     fitted = Fitted(model, scaler, plan.device, history=hist, best_epoch=best_epoch,
                     compiled=compiled)  # fmt: skip
+    if binary:
+        return fitted  # binary path: no calibration
     if len(inner.cal) and ms.calibration == "temperature":
         y_cal = ys[inner.cal].cpu().numpy()
         fitted.temperature = fit_temperature(fitted.logits(x[inner.cal]), y_cal)
