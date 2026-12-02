@@ -1434,11 +1434,69 @@ class ModelsNewsCfg(_Strict):
     window_hours: PositiveInt
 
 
+class TokenizerCfg(_Strict):
+    vocab: PositiveInt
+    min_frequency: PositiveInt
+    special: list[str] = Field(min_length=1)
+
+
+class NgramCfg(_Strict):
+    n: list[PositiveInt] = Field(min_length=2, max_length=2)
+    top_k: PositiveInt
+    rebuild: Literal["weekly"]
+
+
+class SvmCfg(_Strict):
+    hidden: PositiveInt
+    layers: PositiveInt
+    label_sigma: PositiveFloat
+    keep_p: float = Field(gt=0, lt=1)
+    keep_top: NonNegativeInt
+    min_labeled: PositiveInt
+    ngram: NgramCfg
+
+
+class LlmCfg(_Strict):
+    layers: PositiveInt
+    heads: PositiveInt
+    d: PositiveInt
+    activation: Literal["relu", "gelu", "swiglu"]
+    attn_residuals: bool
+    context: Literal["full", "hybrid"]
+    max_finetune_hours: PositiveFloat
+    pretrain_ctx: PositiveInt
+    pretrain_tokens: PositiveFloat
+    sentiment_bins: PositiveInt
+    huber_delta: PositiveFloat
+    delta_clip: PositiveFloat
+    delta_top_frac: float = Field(gt=0, le=1)
+    catalyst_top_frac: float = Field(gt=0, le=1)
+    catalyst_days: PositiveInt
+    risk_article_share: float = Field(gt=0, le=1)
+    events: list[str] = Field(min_length=2)
+    event_8k_items: dict[str, str]
+    event_keywords: dict[str, list[str]]
+
+    @model_validator(mode="after")
+    def _known_events(self) -> LlmCfg:
+        if self.d % self.heads:
+            raise ValueError("llm.d must be divisible by llm.heads")
+        if "other" not in self.events:
+            raise ValueError("llm.events must include 'other'")
+        bad = (set(self.event_8k_items.values()) | set(self.event_keywords)) - set(self.events)
+        if bad:
+            raise ValueError(f"llm event maps name unknown events: {sorted(bad)}")
+        return self
+
+
 class ModelsCfg(_Strict):
     defaults: ModelDefaults
     slots: dict[str, dict[str, Any]]  # raw overrides; validated eagerly below
     resources: ResourcesCfg
     news: ModelsNewsCfg
+    tokenizer: TokenizerCfg
+    svm: SvmCfg
+    llm: LlmCfg
 
     def for_slot(self, name: str) -> ModelSettings:
         if name not in self.slots:
