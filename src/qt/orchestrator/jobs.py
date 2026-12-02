@@ -26,6 +26,7 @@ from qt.collect.crypto_derivs import CryptoOiCollector, FundingCollector
 from qt.collect.crypto_structure import CoingeckoCollector, DefillamaCollector
 from qt.collect.earnings import EarningsCollector
 from qt.collect.edgar import EdgarFactsCollector
+from qt.collect.edgar_8k import Edgar8kCollector
 from qt.collect.fed import FedRssCollector
 from qt.collect.fred import FredCollector, HyArchiveCollector
 from qt.collect.http import HttpClient
@@ -53,9 +54,9 @@ JOB_COLLECTORS: dict[str, Callable[[], list[Collector]]] = {
     ],
     "congress_daily": lambda: [CongressCollector()],
     "earnings_daily": lambda: [EarningsCollector()],
-    # aliases fills assets.cik, which edgar_facts reads
+    # aliases fills assets.cik, which edgar_facts and edgar_8k read
     "weekly": lambda: [MembershipCollector(), AliasesCollector(), EdgarFactsCollector(),
-                       FomcCalendarCollector(), CpiCalendarCollector()],
+                       Edgar8kCollector(), FomcCalendarCollector(), CpiCalendarCollector()],
 }  # fmt: skip
 
 

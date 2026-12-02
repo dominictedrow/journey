@@ -79,6 +79,7 @@ freshness:
     yfinance: {critical: false, max_hours: 6, session_paced: true}
     corp_actions: {critical: false, max_hours: 6, session_paced: true}
     edgar_facts: {critical: false, max_hours: 192}
+    edgar_8k: {critical: false, max_hours: 192}      # weekly, training text only
     congress: {critical: false, max_hours: 26}
     earnings: {critical: false, max_hours: 72}
     sosovalue: {critical: false, max_hours: 26}
@@ -202,6 +203,13 @@ edgar:
   submissions_url: https://data.sec.gov/submissions/CIK{cik}.json
   submissions_file_url: https://data.sec.gov/submissions/{name}
   cache_dir: data/cache/edgar           # older submissions pages never change: cached for good
+  eight_k:                              # 8-K text -> articles, source edgar_8k (Phase 8, D-072/D-078)
+    start: 2018-01-01
+    archive_url: https://www.sec.gov/Archives/edgar/data/{cik}/{acc}/{doc}
+    index_url: https://www.sec.gov/Archives/edgar/data/{cik}/{acc}/{accd}-index.html
+    exhibit_pattern: "^EX-99"           # document Type in the filing index (file names vary)
+    max_exhibits: 3
+    max_filings_per_run: 3000           # ~3 requests each at 8 req/s: about 20 min a run
   concepts:                             # taxonomy:concept -> raw_fundamentals.metric (all units)
     - us-gaap:Revenues
     - us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax
