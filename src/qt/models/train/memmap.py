@@ -38,6 +38,24 @@ def open_ro(p: Path) -> np.memmap:
     return np.load(p, mmap_mode="r")
 
 
+def export_u16(tokens: np.ndarray, p: Path) -> Path:
+    """Atomically write a 1D ``uint16`` token shard to ``p`` via temp file + ``os.replace``."""
+    arr = np.asarray(tokens, dtype=np.uint16).reshape(-1)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + f".tmp{os.getpid()}")
+    m = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.uint16, shape=arr.shape)
+    m[:] = arr
+    m.flush()
+    del m
+    tmp.replace(p)
+    return p
+
+
+def open_u16_ro(p: Path) -> np.memmap:
+    """Open a ``uint16`` token shard read-only as a memory-mapped array."""
+    return np.load(p, mmap_mode="r")
+
+
 def rows(m: np.ndarray, idx: np.ndarray) -> np.ndarray:
     """Load just these rows (one fold's window) into RAM as float32."""
     return np.asarray(m[np.sort(idx)], dtype=np.float32)

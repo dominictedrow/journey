@@ -188,6 +188,8 @@ class DecoderTrunk(nn.Module):
         super().__init__()
         self.spec = spec
         self.tok_emb = nn.Embedding(spec.vocab_size, spec.d)
+        # Tied embeddings: std=0.02 (nanoGPT) keeps initial lm_logits near ln(vocab) (~10.4).
+        nn.init.normal_(self.tok_emb.weight, mean=0.0, std=0.02)
         self.emb_drop = nn.Dropout(spec.dropout)
         self.blocks = nn.ModuleList(DecoderBlock(spec) for _ in range(spec.layers))
         if spec.attn_residuals:
