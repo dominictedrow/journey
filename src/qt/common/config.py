@@ -1468,6 +1468,28 @@ class SvmCfg(_Strict):
     ngram: NgramCfg
 
 
+class LlmPretrainCfg(_Strict):
+    corpus_dir: str
+    ckpt_dir: str
+    fineweb_dataset: str
+    fineweb_config: str
+    fineweb_tokens: PositiveFloat
+    edgar_tokens: PositiveFloat
+    shard_tokens: PositiveInt
+    val_frac: float = Field(gt=0, lt=0.5)
+    micro_batch: PositiveInt
+    grad_accum: PositiveInt
+    lr: PositiveFloat
+    min_lr: NonNegativeFloat
+    warmup_steps: NonNegativeInt
+    weight_decay: NonNegativeFloat
+    grad_clip: PositiveFloat
+    eval_every: PositiveInt
+    eval_batches: PositiveInt
+    ckpt_every: PositiveInt
+    seed: NonNegativeInt
+
+
 class LlmCfg(_Strict):
     layers: PositiveInt
     heads: PositiveInt
@@ -1486,6 +1508,7 @@ class LlmCfg(_Strict):
     catalyst_days: PositiveInt
     risk_article_share: float = Field(gt=0, le=1)
     events: list[str] = Field(min_length=2)
+    pretrain: LlmPretrainCfg
     event_8k_items: dict[str, str]
     event_keywords: dict[str, list[str]]
 

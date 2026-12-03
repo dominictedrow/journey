@@ -30,6 +30,7 @@ Legend: ✅ free, no key · 🔑 free with a key · ⚠️ fragile, unofficial o
 | Historical S&P 500 membership | github.com/fja05680/sp500 (MIT) | ✅ | none | | 1996 onward. Map tickers to CIK because tickers get reused |
 | News metadata backfill (optional) | GDELT DOC API | ✅ ⚠️ | none | 1 request per 5 s | URLs only, no text. Many old URLs are dead or paywalled |
 | Push alerts (D-016) | ntfy.sh public server (`POST https://ntfy.sh/<topic>`) | ✅ ⚠️ | none (the topic name acts as the secret) | Daily per-IP message cap on the free server, believed to be ~250/day but **unverified**. Confirm during the Phase 1 build | Anyone who knows the topic can read it, so use a long random `NTFY_TOPIC` in `.env`. Self-hosting is an option later |
+| LLM pretraining text (Phase 8, D-072) | HuggingFace `HuggingFaceFW/fineweb-edu` (`sample-10BT`) | ✅ | none | Streaming download from HF Hub | ODC-By license, free, ~1B token sample used alongside pre-cutoff EDGAR/news text |
 
 ## Candidates (not in use yet)
 | Data | Source | Status | Auth | Limits | Notes |
