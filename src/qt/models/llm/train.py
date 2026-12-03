@@ -18,7 +18,7 @@ import math
 import os
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,14 +29,33 @@ import torch
 from torch import Tensor
 
 from qt.common import config
-from qt.common.config import LlmCfg, LlmPretrainCfg, ResourcesCfg
-from qt.models.llm.heads import lm_loss
+from qt.common.config import LlmCfg, LlmFinetuneCfg, LlmPretrainCfg, ResourcesCfg
+from qt.models.llm.data import FineTuneSample, collate_finetune
+from qt.models.llm.heads import delta_loss, language_loss, lm_loss
+from qt.models.llm.numeric import ContextMode
+from qt.models.llm.passes import NewsLLM, NewsLlmSpec
 from qt.models.llm.trunk import DecoderTrunk, TrunkSpec
 from qt.models.train import device as dev_mod
 from qt.models.train import memmap, resources
 
 CKPT_FILE = "latest.pt"
+BEST_CKPT_FILE = "best.pt"
 HISTORY_FILE = "history.jsonl"
+
+
+@dataclass(frozen=True)
+class FineTuneResult:
+    status: Literal["completed", "paused_blackout"]
+    epoch: int
+    total_epochs: int
+    active_context: ContextMode
+    fallback_to_hybrid: bool
+    fallback_reason: str | None
+    best_val_loss: float
+    val_metrics: dict[str, float]
+    ckpt_path: Path
+    best_ckpt_path: Path
+    history_path: Path
 
 
 @dataclass(frozen=True)
@@ -301,6 +320,344 @@ def total_steps_for(llm_cfg: LlmCfg) -> int:
     pre = llm_cfg.pretrain
     tokens_per_step = pre.micro_batch * pre.grad_accum * llm_cfg.pretrain_ctx
     return max(1, math.ceil(llm_cfg.pretrain_tokens / tokens_per_step))
+
+
+@torch.no_grad()
+def evaluate_finetune(
+    model: NewsLLM,
+    samples: Sequence[FineTuneSample],
+    *,
+    micro_batch: int,
+    huber_delta: float,
+    lang_weight: float,
+    delta_weight: float,
+    context: ContextMode,
+    pad_id: int,
+    dev: torch.device,
+    use_bf16: bool,
+) -> dict[str, float]:
+    """Compute per-head validation losses and classification accuracies on ``samples``."""
+    was_training = model.training
+    model.eval()
+    totals: dict[str, float] = {
+        "tickers_bce": 0.0,
+        "keywords_bce": 0.0,
+        "sentiment_ce": 0.0,
+        "event_ce": 0.0,
+        "delta_huber": 0.0,
+        "total_loss": 0.0,
+    }
+    sent_correct = 0
+    ev_correct = 0
+    n_items = 0
+    n_batches = 0
+
+    for start in range(0, len(samples), micro_batch):
+        batch = collate_finetune(samples[start : start + micro_batch], pad_id=pad_id).to(dev)
+        if use_bf16:
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                lang_out, delta_out = model(
+                    batch.text_ids,
+                    batch.asset_values,
+                    batch.market_values,
+                    mentioned_mask=batch.mentioned_mask,
+                    text_mask=batch.text_mask,
+                    context=context,
+                )
+        else:
+            lang_out, delta_out = model(
+                batch.text_ids,
+                batch.asset_values,
+                batch.market_values,
+                mentioned_mask=batch.mentioned_mask,
+                text_mask=batch.text_mask,
+                context=context,
+            )
+        l_lang, parts = language_loss(lang_out, batch.lang_targets)
+        l_delta = delta_loss(
+            delta_out,
+            batch.asset_delta_target,
+            batch.market_delta_target,
+            huber_delta=huber_delta,
+        )
+        total = lang_weight * l_lang + delta_weight * l_delta
+
+        totals["tickers_bce"] += float(parts["tickers"].item())
+        totals["keywords_bce"] += float(parts["keywords"].item())
+        totals["sentiment_ce"] += float(parts["sentiment"].item())
+        totals["event_ce"] += float(parts["event"].item())
+        totals["delta_huber"] += float(l_delta.item())
+        totals["total_loss"] += float(total.item())
+
+        s_pred = lang_out.sentiment.argmax(dim=-1)
+        sent_correct += int((s_pred == batch.lang_targets.sentiment).sum().item())
+        ev_correct += int((lang_out.event.argmax(dim=-1) == batch.lang_targets.event).sum().item())
+        n_items += batch.text_ids.shape[0]
+        n_batches += 1
+
+    if was_training:
+        model.train()
+    denom = max(1, n_batches)
+    out = {k: v / denom for k, v in totals.items()}
+    out["sentiment_acc"] = sent_correct / max(1, n_items)
+    out["event_acc"] = ev_correct / max(1, n_items)
+    return out
+
+
+def finetune_llm(
+    spec: NewsLlmSpec,
+    ft_cfg: LlmFinetuneCfg,
+    res_cfg: ResourcesCfg,
+    train_samples: Sequence[FineTuneSample],
+    val_samples: Sequence[FineTuneSample],
+    *,
+    ckpt_dir: Path,
+    pretrain_ckpt: Path | None = None,
+    max_finetune_hours: float = 48.0,
+    pad_id: int = 0,
+    gpu: int | None = 0,
+    compile_mode: str = "off",
+    resume: bool = True,
+    check_resources: bool = True,
+    now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
+    free_ram: int | None = None,
+) -> FineTuneResult:
+    """Fine-tune ``NewsLLM`` (language heads + Δ head) from a pretrained trunk checkpoint.
+
+    Keeps the live hybrid fallback trigger active (build plan step 5): if ``spec.numeric.context``
+    is ``"full"`` and either an OOM occurs or projected runtime exceeds ``max_finetune_hours``,
+    switches to ``"hybrid"`` and records ``fallback_to_hybrid=True`` in the result.
+    """
+    if not train_samples or not val_samples:
+        raise ValueError("finetune_llm requires non-empty train_samples and val_samples")
+    if check_resources:
+        resources.check_start(res_cfg, now_fn(), free_ram=free_ram)
+
+    plan = dev_mod.detect(gpu, compile_mode)
+    dev = torch.device(plan.device)
+    use_bf16 = plan.autocast == "bfloat16"
+
+    torch.manual_seed(ft_cfg.seed)
+    model = NewsLLM(spec).to(dev)
+    if pretrain_ckpt is not None and pretrain_ckpt.exists():
+        pt = torch.load(pretrain_ckpt, map_location=dev, weights_only=False)
+        model.trunk.load_state_dict(pt["model"], strict=True)
+
+    opt = torch.optim.AdamW(
+        model.parameters(),
+        lr=ft_cfg.lr,
+        weight_decay=ft_cfg.weight_decay,
+        fused=plan.fused_adamw,
+    )
+
+    ckpt_path = ckpt_dir / CKPT_FILE
+    best_path = ckpt_dir / BEST_CKPT_FILE
+    history_path = ckpt_dir / HISTORY_FILE
+
+    start_epoch = 0
+    best_val = float("inf")
+    last_val_metrics: dict[str, float] = {}
+    active_context: ContextMode = spec.numeric.context
+    fallback_to_hybrid = False
+    fallback_reason: str | None = None
+
+    if resume and ckpt_path.exists():
+        st = torch.load(ckpt_path, map_location=dev, weights_only=False)
+        model.load_state_dict(st["model"])
+        opt.load_state_dict(st["optimizer"])
+        start_epoch = int(st["epoch"])
+        best_val = float(st.get("best_val_loss", float("inf")))
+        last_val_metrics = dict(st.get("val_metrics", {}))
+        active_context = st.get("active_context", active_context)
+        fallback_to_hybrid = bool(st.get("fallback_to_hybrid", False))
+        fallback_reason = st.get("fallback_reason")
+
+    eff_bs = ft_cfg.micro_batch * ft_cfg.grad_accum
+    steps_per_epoch = max(1, math.ceil(len(train_samples) / eff_bs))
+    total_opt_steps = steps_per_epoch * ft_cfg.epochs
+    warmup_steps = int(round(total_opt_steps * ft_cfg.warmup_frac))
+    rng = np.random.default_rng(ft_cfg.seed)
+    global_step = start_epoch * steps_per_epoch
+
+    for epoch in range(start_epoch, ft_cfg.epochs):
+        if check_resources and resources.in_blackout(now_fn(), res_cfg.train_blackout_et):
+            _save_ckpt(
+                ckpt_path,
+                {
+                    "epoch": epoch,
+                    "best_val_loss": best_val,
+                    "val_metrics": last_val_metrics,
+                    "active_context": active_context,
+                    "fallback_to_hybrid": fallback_to_hybrid,
+                    "fallback_reason": fallback_reason,
+                    "model": model.state_dict(),
+                    "optimizer": opt.state_dict(),
+                },
+            )
+            return FineTuneResult(
+                status="paused_blackout",
+                epoch=epoch,
+                total_epochs=ft_cfg.epochs,
+                active_context=active_context,
+                fallback_to_hybrid=fallback_to_hybrid,
+                fallback_reason=fallback_reason,
+                best_val_loss=best_val,
+                val_metrics=last_val_metrics,
+                ckpt_path=ckpt_path,
+                best_ckpt_path=best_path,
+                history_path=history_path,
+            )
+
+        model.train()
+        order = rng.permutation(len(train_samples)).tolist()
+        opt.zero_grad(set_to_none=True)
+        accum_count = 0
+        epoch_loss = 0.0
+        n_micro = 0
+        t_ep = time.perf_counter()
+
+        for start in range(0, len(order), ft_cfg.micro_batch):
+            idxs = order[start : start + ft_cfg.micro_batch]
+            batch = collate_finetune([train_samples[i] for i in idxs], pad_id=pad_id).to(dev)
+            t_micro = time.perf_counter()
+            try:
+                if use_bf16:
+                    with torch.autocast("cuda", dtype=torch.bfloat16):
+                        lang_out, delta_out = model(
+                            batch.text_ids,
+                            batch.asset_values,
+                            batch.market_values,
+                            mentioned_mask=batch.mentioned_mask,
+                            text_mask=batch.text_mask,
+                            context=active_context,
+                        )
+                        l_lang, _ = language_loss(lang_out, batch.lang_targets)
+                        l_delta = delta_loss(
+                            delta_out,
+                            batch.asset_delta_target,
+                            batch.market_delta_target,
+                            huber_delta=spec.heads.huber_delta,
+                        )
+                        loss = (
+                            ft_cfg.lang_loss_weight * l_lang
+                            + ft_cfg.delta_loss_weight * l_delta
+                        ) / ft_cfg.grad_accum
+                else:
+                    lang_out, delta_out = model(
+                        batch.text_ids,
+                        batch.asset_values,
+                        batch.market_values,
+                        mentioned_mask=batch.mentioned_mask,
+                        text_mask=batch.text_mask,
+                        context=active_context,
+                    )
+                    l_lang, _ = language_loss(lang_out, batch.lang_targets)
+                    l_delta = delta_loss(
+                        delta_out,
+                        batch.asset_delta_target,
+                        batch.market_delta_target,
+                        huber_delta=spec.heads.huber_delta,
+                    )
+                    loss = (
+                        ft_cfg.lang_loss_weight * l_lang + ft_cfg.delta_loss_weight * l_delta
+                    ) / ft_cfg.grad_accum
+                loss.backward()
+            except torch.OutOfMemoryError:
+                if active_context != "full":
+                    raise
+                if dev.type == "cuda":
+                    torch.cuda.empty_cache()
+                active_context = "hybrid"
+                fallback_to_hybrid = True
+                fallback_reason = "oom_in_full_context"
+                opt.zero_grad(set_to_none=True)
+                accum_count = 0
+                continue
+
+            micro_s = time.perf_counter() - t_micro
+            if active_context == "full" and n_micro == 0:
+                proj_h = (
+                    micro_s
+                    * math.ceil(len(train_samples) / ft_cfg.micro_batch)
+                    * ft_cfg.epochs
+                    / 3600.0
+                )
+                if proj_h > max_finetune_hours:
+                    active_context = "hybrid"
+                    fallback_to_hybrid = True
+                    fallback_reason = f"projected_{proj_h:.1f}h_over_{max_finetune_hours:.1f}h"
+
+            epoch_loss += float(loss.item()) * ft_cfg.grad_accum
+            n_micro += 1
+            accum_count += 1
+            is_end = start + ft_cfg.micro_batch >= len(order)
+            if accum_count >= ft_cfg.grad_accum or is_end:
+                lr = cosine_lr(
+                    global_step, total_opt_steps, ft_cfg.lr, ft_cfg.min_lr, warmup_steps
+                )
+                for pg in opt.param_groups:
+                    pg["lr"] = lr
+                torch.nn.utils.clip_grad_norm_(model.parameters(), ft_cfg.grad_clip)
+                opt.step()
+                opt.zero_grad(set_to_none=True)
+                accum_count = 0
+                global_step += 1
+
+        val_metrics = evaluate_finetune(
+            model,
+            val_samples,
+            micro_batch=ft_cfg.micro_batch,
+            huber_delta=spec.heads.huber_delta,
+            lang_weight=ft_cfg.lang_loss_weight,
+            delta_weight=ft_cfg.delta_loss_weight,
+            context=active_context,
+            pad_id=pad_id,
+            dev=dev,
+            use_bf16=use_bf16,
+        )
+        last_val_metrics = val_metrics
+        train_avg = epoch_loss / max(1, n_micro)
+        ep_done = epoch + 1
+        _append_history(
+            history_path,
+            {
+                "epoch": ep_done,
+                "train_loss": round(train_avg, 6),
+                "context": active_context,
+                "epoch_s": round(time.perf_counter() - t_ep, 2),
+                **{f"val_{k}": round(v, 6) for k, v in val_metrics.items()},
+                "ts": now_fn().isoformat(),
+            },
+        )
+
+        payload = {
+            "epoch": ep_done,
+            "best_val_loss": min(best_val, val_metrics["total_loss"]),
+            "val_metrics": val_metrics,
+            "active_context": active_context,
+            "fallback_to_hybrid": fallback_to_hybrid,
+            "fallback_reason": fallback_reason,
+            "model": model.state_dict(),
+            "optimizer": opt.state_dict(),
+        }
+        if val_metrics["total_loss"] < best_val:
+            best_val = val_metrics["total_loss"]
+            _save_ckpt(best_path, payload)
+        _save_ckpt(ckpt_path, payload)
+
+    return FineTuneResult(
+        status="completed",
+        epoch=ft_cfg.epochs,
+        total_epochs=ft_cfg.epochs,
+        active_context=active_context,
+        fallback_to_hybrid=fallback_to_hybrid,
+        fallback_reason=fallback_reason,
+        best_val_loss=best_val,
+        val_metrics=last_val_metrics,
+        ckpt_path=ckpt_path,
+        best_ckpt_path=best_path,
+        history_path=history_path,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

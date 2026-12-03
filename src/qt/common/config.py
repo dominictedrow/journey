@@ -1490,6 +1490,24 @@ class LlmPretrainCfg(_Strict):
     seed: NonNegativeInt
 
 
+class LlmFinetuneCfg(_Strict):
+    ckpt_dir: str
+    max_text_tokens: PositiveInt
+    epochs: PositiveInt
+    micro_batch: PositiveInt
+    grad_accum: PositiveInt
+    lr: PositiveFloat
+    min_lr: NonNegativeFloat
+    warmup_frac: float = Field(ge=0, lt=0.5)
+    weight_decay: NonNegativeFloat
+    grad_clip: PositiveFloat
+    val_frac: float = Field(gt=0, lt=0.5)
+    embargo_days: NonNegativeInt
+    lang_loss_weight: PositiveFloat
+    delta_loss_weight: PositiveFloat
+    seed: NonNegativeInt
+
+
 class LlmCfg(_Strict):
     layers: PositiveInt
     heads: PositiveInt
@@ -1509,6 +1527,7 @@ class LlmCfg(_Strict):
     risk_article_share: float = Field(gt=0, le=1)
     events: list[str] = Field(min_length=2)
     pretrain: LlmPretrainCfg
+    finetune: LlmFinetuneCfg
     event_8k_items: dict[str, str]
     event_keywords: dict[str, list[str]]
 
