@@ -64,7 +64,7 @@ svm:
   ngram: {n: [1, 3], top_k: 5000, rebuild: weekly, hash_bits: 22}   # chi² runs on 2^hash_bits hashed n-grams, then the top_k are named
 
 llm:
-  layers: 16
+  layers: 24                # bumped from 16 -> 24 (~92M params; D-082)
   heads: 8
   d: 512
   activation: relu
