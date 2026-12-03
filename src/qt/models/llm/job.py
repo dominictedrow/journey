@@ -1,0 +1,487 @@
+"""LLM fine-tuning job (doc 08 §6.2–6.3, D-072): ``python -m qt.models.llm.job --fit``.
+
+- Loads pre-holdout labeled articles (strictly PIT: ``released_at < holdout.start`` and
+  ``known_at <= asof``) and their daily feature panels from Postgres.
+- Shares per-session feature panels across articles on the same date via a lazy ``Sequence``
+  so RAM stays well below ``resources.ram_cap_gb``.
+- Fine-tunes ``NewsLLM`` starting from ``llm.pretrain.ckpt_dir / latest.pt`` using
+  :func:`qt.models.llm.train.finetune_llm` (respecting RAM/blackout guards & hybrid fallback).
+- Registers the resulting bundle (``weights.pt``, ``meta.json``, ``tokenizer.json``,
+  ``vocab.json``, ``feature_std.npz``, ``schema.json``) in ``model_registry`` without
+  auto-activating (activation is a manual gate).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import shutil
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import overload
+
+import numpy as np
+import pandas as pd
+import psycopg
+import torch
+from tokenizers import Tokenizer
+
+from qt.common.calendar import ET
+from qt.common.config import LlmCfg, Settings
+from qt.features import registry as feat_reg
+from qt.labels.build import adjusted_series
+from qt.models import registry
+from qt.models.llm.data import (
+    FineTuneSample,
+    compute_delta_targets,
+    encode_article_text,
+    event_class,
+    fit_feature_std,
+    keyword_multihot,
+    sentiment_bin,
+    walk_forward_split_articles,
+)
+from qt.models.llm.infer import sanitize_article_text
+from qt.models.llm.passes import NewsLlmSpec
+from qt.models.llm.train import BEST_CKPT_FILE, CKPT_FILE, FineTuneResult, finetune_llm
+from qt.models.svm.job import load_articles
+from qt.models.svm.label import return_frame
+from qt.models.svm.vocab import Vocab
+
+log = logging.getLogger(__name__)
+NAME = "llm_news"
+SLOT = "llm"
+
+
+@dataclass(frozen=True)
+class _ArticleRecord:
+    article_id: int
+    released_at: datetime
+    known_at: datetime
+    text_ids: list[int]
+    mentioned_mask: np.ndarray
+    tickers_target: np.ndarray
+    keywords_target: np.ndarray
+    sentiment_target: int
+    event_target: int
+    day_t: date
+    day_next: date
+
+
+class IndexedFineTuneDataset(Sequence[FineTuneSample]):
+    """Memory-lean ``Sequence[FineTuneSample]`` sharing per-session feature panels."""
+
+    def __init__(
+        self,
+        records: list[_ArticleRecord],
+        asset_panels: dict[date, np.ndarray],
+        market_panels: dict[date, np.ndarray],
+        asset_std: np.ndarray,
+        market_std: np.ndarray,
+        delta_clip: float,
+    ) -> None:
+        self._records = records
+        self._asset_panels = asset_panels
+        self._market_panels = market_panels
+        self._asset_std = asset_std
+        self._market_std = market_std
+        self._delta_clip = delta_clip
+
+    def __len__(self) -> int:
+        return len(self._records)
+
+    @overload
+    def __getitem__(self, index: int) -> FineTuneSample: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> list[FineTuneSample]: ...
+
+    def __getitem__(self, index: int | slice) -> FineTuneSample | list[FineTuneSample]:
+        if isinstance(index, slice):
+            return [self[i] for i in range(*index.indices(len(self)))]
+        rec = self._records[index]
+        a_t = self._asset_panels[rec.day_t]
+        a_next = self._asset_panels[rec.day_next]
+        m_t = self._market_panels[rec.day_t]
+        m_next = self._market_panels[rec.day_next]
+
+        a_delta = compute_delta_targets(a_t, a_next, self._asset_std, clip=self._delta_clip)
+        m_delta = compute_delta_targets(m_t, m_next, self._market_std, clip=self._delta_clip)
+
+        return FineTuneSample(
+            article_id=rec.article_id,
+            released_at=rec.released_at,
+            known_at=rec.known_at,
+            text_ids=rec.text_ids,
+            mentioned_mask=rec.mentioned_mask,
+            asset_values=a_t,
+            market_values=m_t,
+            tickers_target=rec.tickers_target,
+            keywords_target=rec.keywords_target,
+            sentiment_target=rec.sentiment_target,
+            event_target=rec.event_target,
+            asset_delta_target=a_delta,
+            market_delta_target=m_delta,
+        )
+
+
+def _load_schema_and_panels(
+    conn: psycopg.Connection,
+    start_date: date,
+    end_date: date,
+) -> tuple[
+    list[int],
+    list[str],
+    list[tuple[str, int]],
+    list[tuple[str, int]],
+    dict[date, np.ndarray],
+    dict[date, np.ndarray],
+]:
+    """Load current registered feature specs and daily PIT panels in ``[start_date, end_date]``."""
+    specs = feat_reg.current_specs()
+    af_keys = [(s.name, s.version) for s in specs if s.kind == "asset"]
+    mf_keys = [(s.name, s.version) for s in specs if s.kind == "market"]
+
+    asset_rows = conn.execute(
+        "SELECT asset_id, ticker FROM assets "
+        "WHERE asset_class IN ('equity', 'etf', 'crypto') ORDER BY asset_id"
+    ).fetchall()
+    asset_ids = [int(r[0]) for r in asset_rows]
+    asset_tickers = [str(r[1]) for r in asset_rows]
+    aid_pos = {aid: i for i, aid in enumerate(asset_ids)}
+    af_pos = {k: i for i, k in enumerate(af_keys)}
+    mf_pos = {k: i for i, k in enumerate(mf_keys)}
+
+    all_keys = af_keys + mf_keys
+    fnames = [k[0] for k in all_keys]
+    fvers = [k[1] for k in all_keys]
+
+    rows = conn.execute(
+        "SELECT (asof AT TIME ZONE 'America/New_York')::date AS d, asset_id, "
+        "feature_name, feature_version, value FROM features "
+        "WHERE (asof AT TIME ZONE 'America/New_York')::date >= %s "
+        "AND (asof AT TIME ZONE 'America/New_York')::date <= %s "
+        "AND (feature_name, feature_version) IN (SELECT * FROM unnest(%s::text[], %s::int[]))",
+        (start_date, end_date, fnames, fvers),
+    ).fetchall()
+
+    n_a, n_af, n_mf = len(asset_ids), len(af_keys), len(mf_keys)
+    asset_panels: dict[date, np.ndarray] = {}
+    market_panels: dict[date, np.ndarray] = {}
+
+    for d, aid, fname, fver, val in rows:
+        if val is None:
+            continue
+        key = (str(fname), int(fver))
+        if aid is None:
+            j = mf_pos.get(key)
+            if j is not None:
+                arr = market_panels.setdefault(d, np.full((n_mf,), np.nan, dtype=np.float32))
+                arr[j] = float(val)
+        else:
+            i = aid_pos.get(int(aid))
+            j = af_pos.get(key)
+            if i is not None and j is not None:
+                arr = asset_panels.setdefault(d, np.full((n_a, n_af), np.nan, dtype=np.float32))
+                arr[i, j] = float(val)
+
+    # Keep only dates that have both asset and market panels.
+    common = sorted(set(asset_panels) & set(market_panels))
+    asset_panels = {d: asset_panels[d] for d in common}
+    market_panels = {d: market_panels[d] for d in common}
+    return asset_ids, asset_tickers, af_keys, mf_keys, asset_panels, market_panels
+
+
+def _article_sentiment_and_known(
+    arts: pd.DataFrame,
+    rets: dict[str, pd.DataFrame],
+    asof: datetime,
+    n_bins: int,
+) -> dict[int, tuple[int, datetime]]:
+    """Compute PIT closed ``(sentiment_bin, known_at)`` per article (D-072(c))."""
+    cut = np.datetime64(pd.Timestamp(asof).tz_convert("UTC").tz_localize(None), "ns")
+    out: dict[int, tuple[int, datetime]] = {}
+    for a in arts.itertuples(index=False):
+        t0 = np.datetime64(pd.Timestamp(a.released_at).tz_convert("UTC").tz_localize(None), "ns")
+        best_z: float | None = None
+        best_r, best_sig = 0.0, 1.0
+        known: list[np.datetime64] = []
+        open_ = False
+        for t in a.tickers:
+            s = rets.get(t)
+            if s is None:
+                continue
+            rel = s["released_at"].to_numpy(dtype="datetime64[ns]")
+            after = rel > t0
+            if not after.any():
+                open_ = True
+                break
+            i = int(after.argmax())
+            r, sig = float(s["r"].iat[i]), float(s["sigma"].iat[i])
+            if not (np.isfinite(r) and np.isfinite(sig) and sig > 0):
+                continue
+            if rel[i] > cut:
+                open_ = True
+                break
+            z = abs(r / sig)
+            if best_z is None or z > best_z:
+                best_z, best_r, best_sig = z, r, sig
+            known.append(rel[i])
+        if open_ or not known:
+            continue
+        sbin = sentiment_bin(best_r, best_sig, n_bins=n_bins)
+        out[int(a.article_id)] = (sbin, pd.Timestamp(max(known), tz="UTC").to_pydatetime())
+    return out
+
+
+def _active_svm_vocab(conn: psycopg.Connection, root: Path | None) -> Vocab:
+    svm = registry.active(conn, "svm")
+    if svm is None or svm[0] == "stub_svm":
+        raise RuntimeError("LLM fine-tune requires an active trained SVM (for its closed vocab)")
+    return Vocab.load(registry.model_dir(svm[0], svm[1], root))
+
+
+def fit(
+    conn: psycopg.Connection,
+    settings: Settings,
+    asof: datetime,
+    *,
+    root: Path | None = None,
+    max_articles: int | None = None,
+    resume: bool = True,
+) -> tuple[str, int, FineTuneResult]:
+    """Build PIT fine-tuning dataset from Postgres, run ``finetune_llm``, and register."""
+    cfg: LlmCfg = settings.config.models.llm
+    ms = settings.config.models.for_slot(SLOT)
+    holdout = settings.config.validation.holdout
+
+    tok_path = Path(cfg.pretrain.corpus_dir) / "tokenizer.json"
+    if not tok_path.exists():
+        raise FileNotFoundError(f"pretrain tokenizer not found at {tok_path}")
+    tok = Tokenizer.from_file(str(tok_path))
+    voc = _active_svm_vocab(conn, root)
+
+    arts = load_articles(conn, settings, asof)
+    decision = pd.to_datetime(arts["released_at"], utc=True).dt.tz_convert(ET).dt.date
+    arts = arts[(decision < holdout.start).to_numpy()].reset_index(drop=True)  # D-063
+    if max_articles is not None and len(arts) > max_articles:
+        arts = arts.iloc[-max_articles:].reset_index(drop=True)
+    if arts.empty:
+        raise RuntimeError(f"llm fit at {asof}: no pre-holdout articles found")
+
+    tickers = {t for ts in arts["tickers"] for t in ts}
+    assets_df, series, bench = adjusted_series(conn, settings, asof, tickers)
+    rets: dict[str, pd.DataFrame] = {}
+    for aid, s in series.items():
+        a = assets_df.loc[aid]
+        tk = a["ticker"]
+        key = tk if tk in tickers else tk.removesuffix("/USD")
+        if key in tickers:
+            rets[key] = return_frame(s, bench(a["asset_class"], tk), settings.config.labels)
+
+    sent_map = _article_sentiment_and_known(arts, rets, asof, n_bins=cfg.sentiment_bins)
+    arts = arts[arts["article_id"].isin(sent_map)].reset_index(drop=True)
+    if len(arts) < 2:
+        raise RuntimeError(f"llm fit at {asof}: only {len(arts)} closed-label articles")
+
+    min_day = pd.to_datetime(arts["released_at"], utc=True).dt.tz_convert(ET).dt.date.min()
+    max_day = min(holdout.start, asof.astimezone(ET).date())
+    asset_ids, asset_tickers, af_keys, mf_keys, asset_panels, market_panels = (
+        _load_schema_and_panels(conn, min_day, max_day)
+    )
+    panel_dates = sorted(asset_panels)
+    if len(panel_dates) < 2:
+        raise RuntimeError("llm fit: need at least 2 feature panel dates")
+    date_to_next = {panel_dates[i]: panel_dates[i + 1] for i in range(len(panel_dates) - 1)}
+    panel_arr = np.array(panel_dates)
+
+    # Precompute closed-vocab keyword multi-hot in one vectorized transform.
+    clean_texts = [sanitize_article_text(str(t or "")) for t in arts["text"]]
+    kw_mat = keyword_multihot(clean_texts, voc)
+
+    ticker_to_idx: dict[str, int] = {}
+    for i, tk in enumerate(asset_tickers):
+        ticker_to_idx[tk] = i
+        ticker_to_idx[tk.removesuffix("/USD")] = i
+
+    records: list[_ArticleRecord] = []
+    for row_i, row in enumerate(arts.itertuples(index=False)):
+        aid_i = int(row.article_id)
+        sbin, known_at = sent_map[aid_i]
+        rel_dt = pd.Timestamp(row.released_at, tz="UTC").to_pydatetime()
+        art_day = rel_dt.astimezone(ET).date()
+        # Latest panel date <= art_day that also has a next session strictly before holdout.
+        pos = int(np.searchsorted(panel_arr, art_day, side="right")) - 1
+        if pos < 0:
+            continue
+        day_t = panel_dates[pos]
+        day_next = date_to_next.get(day_t)
+        if day_next is None or day_next >= holdout.start:
+            continue
+
+        ment = np.zeros(len(asset_ids), dtype=bool)
+        for tk in row.tickers:
+            idx = ticker_to_idx.get(tk)
+            if idx is not None:
+                ment[idx] = True
+
+        clean = clean_texts[row_i]
+        text_ids = encode_article_text(tok, clean, max_tokens=cfg.finetune.max_text_tokens)
+        ev_cls = event_class(str(row.source), clean, None, cfg)
+        records.append(
+            _ArticleRecord(
+                article_id=aid_i,
+                released_at=rel_dt,
+                known_at=known_at,
+                text_ids=text_ids,
+                mentioned_mask=ment,
+                tickers_target=ment.astype(np.float32),
+                keywords_target=kw_mat[row_i],
+                sentiment_target=sbin,
+                event_target=ev_cls,
+                day_t=day_t,
+                day_next=day_next,
+            )
+        )
+
+    if len(records) < 2:
+        raise RuntimeError(f"llm fit: only {len(records)} articles aligned to feature panels")
+
+    train_idx, val_idx = walk_forward_split_articles(
+        [r.released_at for r in records],
+        val_frac=cfg.finetune.val_frac,
+        embargo_days=cfg.finetune.embargo_days,
+    )
+    train_recs = [records[i] for i in train_idx]
+    val_recs = [records[i] for i in val_idx]
+
+    # Fit per-feature std strictly on training dates (no val leakage).
+    train_days = sorted({r.day_t for r in train_recs})
+    asset_std = fit_feature_std(np.stack([asset_panels[d] for d in train_days], axis=0))
+    market_std = fit_feature_std(np.stack([market_panels[d] for d in train_days], axis=0))
+
+    train_ds = IndexedFineTuneDataset(
+        train_recs, asset_panels, market_panels, asset_std, market_std, cfg.delta_clip
+    )
+    val_ds = IndexedFineTuneDataset(
+        val_recs, asset_panels, market_panels, asset_std, market_std, cfg.delta_clip
+    )
+
+    spec = NewsLlmSpec.from_cfg(
+        cfg,
+        vocab_size=tok.get_vocab_size(),
+        n_assets=len(asset_ids),
+        n_asset_features=len(af_keys),
+        n_market_features=len(mf_keys),
+        n_keywords=len(voc.terms),
+        dropout=ms.dropout,
+        checkpointing=True,
+    )
+    pretrain_ckpt = Path(cfg.pretrain.ckpt_dir) / CKPT_FILE
+    ckpt_dir = Path(cfg.finetune.ckpt_dir)
+    pad_id = tok.token_to_id("<pad>") or 0
+
+    res = finetune_llm(
+        spec,
+        cfg.finetune,
+        settings.config.models.resources,
+        train_ds,
+        val_ds,
+        ckpt_dir=ckpt_dir,
+        pretrain_ckpt=pretrain_ckpt if pretrain_ckpt.exists() else None,
+        max_finetune_hours=cfg.max_finetune_hours,
+        pad_id=pad_id,
+        gpu=ms.gpu,
+        compile_mode=ms.compile,
+        resume=resume,
+    )
+
+    version = 1 + (
+        conn.execute(
+            "SELECT max(version) FROM model_registry WHERE name = %s", (NAME,)
+        ).fetchone()[0]
+        or 0
+    )
+    pins = {fname: fver for fname, fver in af_keys + mf_keys}
+    conf = {
+        "llm": cfg.model_dump(mode="json"),
+        "trainer": ms.model_dump(mode="json"),
+        "asof": asof.isoformat(),
+        "holdout_start": str(holdout.start),
+        "active_context": res.active_context,
+        "fallback_to_hybrid": res.fallback_to_hybrid,
+    }
+    metrics = {
+        "best_val_loss": res.best_val_loss,
+        "epochs_completed": res.epochs_completed,
+        "device": res.device,
+        "n_train": len(train_ds),
+        "n_val": len(val_ds),
+        **res.val_metrics,
+    }
+    d = registry.register(conn, NAME, version, SLOT, conf, pins, metrics, root=root)
+
+    best_ckpt = ckpt_dir / BEST_CKPT_FILE
+    src_ckpt = best_ckpt if best_ckpt.exists() else (ckpt_dir / CKPT_FILE)
+    st = torch.load(src_ckpt, map_location="cpu", weights_only=False)
+    torch.save(st["model"], d / "weights.pt")
+    shutil.copy2(tok_path, d / "tokenizer.json")
+    voc.save(d)
+    np.savez(d / "feature_std.npz", asset_std=asset_std, market_std=market_std)
+    (d / "schema.json").write_text(
+        json.dumps(
+            {
+                "asset_ids": asset_ids,
+                "asset_tickers": asset_tickers,
+                "asset_feature_keys": [list(k) for k in af_keys],
+                "market_feature_keys": [list(k) for k in mf_keys],
+            }
+        ),
+        encoding="utf-8",
+    )
+    conn.commit()
+    log.info("llm_fit", extra={"version": version, **metrics})
+    return NAME, version, res
+
+
+def main(argv: list[str] | None = None) -> int:
+    from qt.common import config
+    from qt.common import logging as qtlog
+    from qt.db import conn as dbconn
+    from qt.models.train.resources import check_start
+
+    ap = argparse.ArgumentParser(prog="python -m qt.models.llm.job")
+    ap.add_argument("--fit", action="store_true", help="fine-tune and register a new LLM version")
+    ap.add_argument("--asof", type=datetime.fromisoformat, help="label cutoff (default now)")
+    ap.add_argument("--max-articles", type=int, default=None, help="optional cap on articles")
+    ap.add_argument("--no-resume", action="store_true", help="ignore existing finetune checkpoint")
+    a = ap.parse_args(argv)
+    if not a.fit:
+        ap.error("nothing to do: pass --fit")
+
+    settings = config.load()
+    connect = lambda: dbconn.connect(settings)  # noqa: E731
+    qtlog.setup(settings, connect=connect)
+    now = datetime.now(UTC)
+    check_start(settings.config.models.resources, now)
+    asof = a.asof.replace(tzinfo=a.asof.tzinfo or UTC) if a.asof else now
+    with connect() as conn:
+        name, version, res = fit(
+            conn,
+            settings,
+            asof,
+            max_articles=a.max_articles,
+            resume=not a.no_resume,
+        )
+        print(
+            f"registered {name} v{version}: best_val_loss={res.best_val_loss:.4f}",
+            res.val_metrics,
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

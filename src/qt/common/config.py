@@ -1508,6 +1508,17 @@ class LlmFinetuneCfg(_Strict):
     seed: NonNegativeInt
 
 
+class LlmInferCfg(_Strict):
+    max_articles_per_source: PositiveInt
+    ticker_threshold: float = Field(gt=0, lt=1)
+    keyword_threshold: float = Field(gt=0, lt=1)
+    max_keywords: PositiveInt
+    news_feature_version_offset: PositiveInt
+    kv_block_size: PositiveInt
+    max_chars: PositiveInt
+    lookback_days: PositiveInt
+
+
 class LlmCfg(_Strict):
     layers: PositiveInt
     heads: PositiveInt
@@ -1528,6 +1539,7 @@ class LlmCfg(_Strict):
     events: list[str] = Field(min_length=2)
     pretrain: LlmPretrainCfg
     finetune: LlmFinetuneCfg
+    infer: LlmInferCfg
     event_8k_items: dict[str, str]
     event_keywords: dict[str, list[str]]
 
