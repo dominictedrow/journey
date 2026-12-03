@@ -37,7 +37,7 @@
 
 ## State of the system
 - DB: migrations through 015. `articles` edgar_8k is backfilling (run 1 of 14 started 12-01 16:43 local time)
-- Scheduler: running, unchanged (no SVM job was added)
+- Scheduler: restarted 12-02 02:41 UTC (PID 31348) to load the D-081 backup fix; no SVM job was added. A stale `collect_news` "running" row from 11-29 is an orphan from an earlier restart
 - Git: step 2 committed (local, not pushed)
 
 ## Blockers / surprises
