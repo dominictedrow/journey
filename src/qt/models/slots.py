@@ -171,13 +171,13 @@ def load_meta_scores_asof(conn: psycopg.Connection, asof: datetime, model: str,
 def run_chain(conn: psycopg.Connection, settings: Settings, run_id: str, asof: datetime,
               baseline_scores: pd.DataFrame) -> pd.DataFrame:  # fmt: skip
     """The 18:30 slot chain (doc 07 §4): news quota -> svm -> llm -> votes -> meta. Every slot
-    runs its active model. The svm slot has a trained runner (8a); any other slot with a
-    non-stub active model raises (and the caller turns any failure into NO TRADE). Returns the
-    meta slot's (s, c)."""
+    runs its active model. The svm (8a) and llm (8b) slots have trained runners; any other slot
+    with a non-stub active model raises (and the caller turns any failure into NO TRADE). Returns
+    the meta slot's (s, c)."""
     ensure_stubs(conn)
     for slot in SLOT_NAMES:
         a = registry.active(conn, slot)
-        if slot != "svm" and a != (stub_name(slot), STUB_VERSION):
+        if slot not in ("svm", "llm") and a != (stub_name(slot), STUB_VERSION):
             raise NotImplementedError(f"slot {slot}: active model {a} has no runner yet")
     from qt.news import quota
 
@@ -190,8 +190,12 @@ def run_chain(conn: psycopg.Connection, settings: Settings, run_id: str, asof: d
         from qt.models.svm.job import score
 
         score(conn, settings, svm[0], svm[1], ids)
-    # the llm stub changes nothing, so nothing reads the selection yet
-    quota.select(conn, asof, nc.window_hours, nc.quota_per_day, *svm)
+    selected = quota.select(conn, asof, nc.window_hours, nc.quota_per_day, *svm)
+    llm = registry.active(conn, "llm")
+    if llm != (stub_name("llm"), STUB_VERSION):
+        from qt.models.llm.infer import score_day
+
+        score_day(conn, settings, llm[0], llm[1], run_id, asof, selected)
     vote_stubs(conn, settings, run_id, asof, settings.config.validation.holdout.start)
     conn.execute("UPDATE runs SET model_versions = %s WHERE run_id = %s",
                  (json.dumps(active_versions(conn)), run_id))  # fmt: skip

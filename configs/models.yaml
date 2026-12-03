@@ -118,6 +118,15 @@ llm:
     lang_loss_weight: 1.0
     delta_loss_weight: 1.0
     seed: 42
+  infer:
+    max_articles_per_source: 50
+    ticker_threshold: 0.5
+    keyword_threshold: 0.5
+    max_keywords: 15
+    news_feature_version_offset: 1000
+    kv_block_size: 16
+    max_chars: 8000
+    lookback_days: 5
   event_8k_items:           # EDGAR 8-K item code -> event (D-072 (c)); unmapped items -> other
     "2.02": earnings
     "7.01": guidance
