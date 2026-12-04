@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import logging
 import shutil
@@ -94,10 +95,10 @@ class IndexedFineTuneDataset(Sequence["FineTuneSample"]):
         from qt.models.llm.data import FineTuneSample, compute_delta_targets
 
         rec = self._records[index]
-        a_t = self._asset_panels[rec.day_t].astype(np.float32)
-        a_next = self._asset_panels[rec.day_next].astype(np.float32)
-        m_t = self._market_panels[rec.day_t].astype(np.float32)
-        m_next = self._market_panels[rec.day_next].astype(np.float32)
+        a_t = np.asarray(self._asset_panels[rec.day_t], dtype=np.float32)
+        a_next = np.asarray(self._asset_panels[rec.day_next], dtype=np.float32)
+        m_t = np.asarray(self._market_panels[rec.day_t], dtype=np.float32)
+        m_next = np.asarray(self._market_panels[rec.day_next], dtype=np.float32)
 
         a_delta = compute_delta_targets(a_t, a_next, self._asset_std, clip=self._delta_clip)
         m_delta = compute_delta_targets(m_t, m_next, self._market_std, clip=self._delta_clip)
@@ -423,6 +424,8 @@ def fit(
             rets[key] = return_frame(s, bench(a["asset_class"], tk), settings.config.labels)
 
     sent_map = _article_sentiment_and_known(arts, rets, asof, n_bins=cfg.sentiment_bins)
+    del assets_df, series, bench, rets
+    gc.collect()
     arts = arts[arts["article_id"].isin(sent_map)].reset_index(drop=True)
     if len(arts) < 2:
         raise RuntimeError(f"llm fit at {asof}: only {len(arts)} closed-label articles")
@@ -542,6 +545,7 @@ def fit(
         gpu=ms.gpu,
         compile_mode=ms.compile,
         resume=resume,
+        check_start_ram=False,
     )
 
     version = 1 + (
@@ -561,8 +565,8 @@ def fit(
     }
     metrics = {
         "best_val_loss": res.best_val_loss,
-        "epochs_completed": res.epochs_completed,
-        "device": res.device,
+        "epochs_completed": res.epoch,
+        "status": res.status,
         "n_train": len(train_ds),
         "n_val": len(val_ds),
         **res.val_metrics,

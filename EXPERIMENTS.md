@@ -26,5 +26,6 @@ Verdicts: `RETAIN` · `REJECT` · `INCONCLUSIVE` · `RUNNING` · `PLANNED`
 | EXP-014 | — | 8 | Speculative decoding on the LLM (small draft model) | tokens/s, output agreement | — | — | PLANNED | — |
 | EXP-015 | 2026-12-02 | 8 | First real 8a SVM relevance fit on pre-cutoff EDGAR 8-Ks (D-079, D-080) | val AUC, val log loss | val AUC 0.7875, val log loss 0.5596 (`n_fit=53,919`, `n_val=8,851`) | RETAIN (activated on `svm` slot) | [EXP-015](experiments/EXP-015_svm_relevance_v1/) |
 | EXP-016 | 2026-12-03 | 8 | 8b LLM pretraining (24L × 8H × 512d, ~92M params, 1.3B tokens, D-082) | val loss, PPL | best val loss 3.3859 (step 9000), final 3.3861 (PPL ~29.5, 9,919 steps on 5070) | RETAIN (backbone for Step 5) | [EXP-016](experiments/EXP-016_llm_pretrain_24L/) |
+| EXP-017 | 2026-12-04 | 8 | 8b LLM multi-task fine-tuning (`llm_news v1`, hybrid context, 3 epochs on 53k pre-holdout articles) | val total loss, event/sent acc, Δ Huber | val total 3.2057, event acc 80.4%, sent acc 24.3%, tickers BCE 0.0090, kw BCE 0.1428, Δ Huber 0.0172 (`n_train=53,275`, `n_val=9,417`) | RETAIN (activated on `llm` slot) | [EXP-017](experiments/EXP-017_llm_news_v1/) |
 
-EXP-017+ (one per data transform Dom keeps in Phase 9 Q15) are added after that question is answered.
+EXP-018+ (one per data transform Dom keeps in Phase 9 Q15) are added after pre-registration.

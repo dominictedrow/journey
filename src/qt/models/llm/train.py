@@ -419,6 +419,7 @@ def finetune_llm(
     compile_mode: str = "off",
     resume: bool = True,
     check_resources: bool = True,
+    check_start_ram: bool = True,
     now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
     free_ram: int | None = None,
 ) -> FineTuneResult:
@@ -430,8 +431,10 @@ def finetune_llm(
     """
     if not train_samples or not val_samples:
         raise ValueError("finetune_llm requires non-empty train_samples and val_samples")
-    if check_resources:
+    if check_resources and check_start_ram:
         resources.check_start(res_cfg, now_fn(), free_ram=free_ram)
+    elif check_resources and resources.in_blackout(now_fn(), res_cfg.train_blackout_et):
+        raise resources.ResourceError("training blackout (evening builds)")
 
     plan = dev_mod.detect(gpu, compile_mode)
     dev = torch.device(plan.device)
@@ -602,6 +605,17 @@ def finetune_llm(
                 opt.zero_grad(set_to_none=True)
                 accum_count = 0
                 global_step += 1
+                if global_step % 100 == 0 or global_step == 1:
+                    ep_steps = global_step - epoch * steps_per_epoch
+                    elapsed = time.perf_counter() - t_ep
+                    s_per_step = elapsed / max(1, ep_steps)
+                    rem_h = s_per_step * max(0, total_opt_steps - global_step) / 3600.0
+                    avg_l = epoch_loss / max(1, n_micro)
+                    print(
+                        f"ft ep={epoch + 1}/{ft_cfg.epochs} step={global_step}/{total_opt_steps} "
+                        f"loss={avg_l:.4f} lr={lr:.2e} {s_per_step:.2f}s/step eta={rem_h:.2f}h",
+                        flush=True,
+                    )
 
         val_metrics = evaluate_finetune(
             model,

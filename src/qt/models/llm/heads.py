@@ -109,17 +109,31 @@ class DeltaHead(nn.Module):
             )
 
         assert batch.asset_slot_starts is not None and batch.market_starts is not None
+        dev = num_hidden.device
         asset_out = num_hidden.new_zeros((b, a, fa))
-        market_out = num_hidden.new_zeros((b, fm))
-        for i in range(b):
-            for j in range(a):
-                s = int(batch.asset_slot_starts[i, j].item())
-                if batch.mentioned_mask[i, j]:
-                    asset_out[i, j] = self.per_token(num_hidden[i, s : s + fa]).squeeze(-1)
-                else:
-                    asset_out[i, j] = self.summary_to_asset(num_hidden[i, s])
-            ms = int(batch.market_starts[i].item())
-            market_out[i] = self.per_token(num_hidden[i, ms : ms + fm]).squeeze(-1)
+
+        unment_b, unment_a = (~batch.mentioned_mask).nonzero(as_tuple=True)
+        if unment_b.numel() > 0:
+            unment_pos = batch.asset_slot_starts[unment_b, unment_a]
+            asset_out[unment_b, unment_a] = self.summary_to_asset(
+                num_hidden[unment_b, unment_pos]
+            ).to(asset_out.dtype)
+
+        ment_b, ment_a = batch.mentioned_mask.nonzero(as_tuple=True)
+        if ment_b.numel() > 0:
+            f_offsets = torch.arange(fa, device=dev).unsqueeze(0)
+            pos_m = batch.asset_slot_starts[ment_b, ment_a].unsqueeze(1) + f_offsets
+            asset_out[ment_b, ment_a] = (
+                self.per_token(num_hidden[ment_b.unsqueeze(1), pos_m])
+                .squeeze(-1)
+                .to(asset_out.dtype)
+            )
+
+        b_idx = torch.arange(b, device=dev).unsqueeze(1)
+        m_offsets = torch.arange(fm, device=dev).unsqueeze(0)
+        market_out = self.per_token(
+            num_hidden[b_idx, batch.market_starts.unsqueeze(1) + m_offsets]
+        ).squeeze(-1)
 
         return DeltaOutputs(
             asset_delta=asset_out.clamp(-clip, clip),
