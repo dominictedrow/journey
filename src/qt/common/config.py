@@ -1580,6 +1580,83 @@ class LlmCfg(_Strict):
         return self
 
 
+class VoteMlpCfg(_Strict):
+    window_days: int = Field(ge=1)
+    hidden: int = Field(ge=1)
+    layers: int = Field(ge=1)
+    activation: Literal["tanh", "relu", "gelu"] = "tanh"
+    init: Literal["xavier_normal", "kaiming_normal"] = "xavier_normal"
+    skip_connections: bool = False
+    micro_batch: int = Field(ge=1)
+
+
+class VoteCnn1Cfg(_Strict):
+    window_days: int = Field(ge=1)
+    channels: list[int] = Field(min_length=1)
+    kernel: int = Field(ge=1)
+    pool: int = Field(ge=1)
+    activation: Literal["gelu", "relu", "tanh"] = "gelu"
+    init: Literal["xavier_normal", "kaiming_normal"] = "xavier_normal"
+    spp_levels: list[int] = Field(min_length=1)
+    use_spp: bool = True
+    row_order: Literal["family", "correlation"] = "family"
+    conv_dim: Literal[1, 2] = 2
+    micro_batch: int = Field(ge=1)
+
+
+class VoteTransformerCfg(_Strict):
+    window_days: int = Field(ge=1)
+    layers: int = Field(ge=1)
+    heads: int = Field(ge=1)
+    d: int = Field(ge=1)
+    activation: Literal["gelu", "relu"] = "gelu"
+    conv_kernel: int = Field(ge=1)
+    attn_residuals: bool = False
+    min_news_months: int = Field(ge=0)
+    micro_batch: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _divisible(self) -> VoteTransformerCfg:
+        if self.d % self.heads != 0:
+            raise ValueError(f"votes.transformer.d ({self.d}) must divide by heads ({self.heads})")
+        return self
+
+
+class VoteCnn2Cfg(_Strict):
+    window_days: int = Field(ge=1)
+    channels: list[int] = Field(min_length=1)
+    kernel: int = Field(ge=1)
+    pool: int = Field(ge=1)
+    activation: Literal["gelu", "relu", "tanh"] = "gelu"
+    init: Literal["xavier_normal", "kaiming_normal"] = "xavier_normal"
+    spp_levels: list[int] = Field(min_length=1)
+    use_spp: bool = True
+    vocab_top_k: int = Field(ge=1)
+    include_crypto_rows: bool = True
+    min_news_months: int = Field(ge=0)
+    micro_batch: int = Field(ge=1)
+
+
+class VotePolymarketCfg(_Strict):
+    window_days: int = Field(ge=1)
+    hidden: int = Field(ge=1)
+    layers: int = Field(ge=1)
+    activation: Literal["tanh", "relu", "gelu"] = "tanh"
+    init: Literal["xavier_normal", "kaiming_normal"] = "xavier_normal"
+    skip_connections: bool = False
+    min_months: int = Field(ge=0)
+    micro_batch: int = Field(ge=1)
+
+
+class VotesCfg(_Strict):
+    panel_dir: str
+    mlp: VoteMlpCfg
+    cnn1: VoteCnn1Cfg
+    transformer: VoteTransformerCfg
+    cnn2: VoteCnn2Cfg
+    polymarket: VotePolymarketCfg
+
+
 class ModelsCfg(_Strict):
     defaults: ModelDefaults
     slots: dict[str, dict[str, Any]]  # raw overrides; validated eagerly below
@@ -1588,6 +1665,7 @@ class ModelsCfg(_Strict):
     tokenizer: TokenizerCfg
     svm: SvmCfg
     llm: LlmCfg
+    votes: VotesCfg
 
     def for_slot(self, name: str) -> ModelSettings:
         if name not in self.slots:
