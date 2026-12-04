@@ -54,6 +54,8 @@ http:
     www.okx.com: 4                    # public: 10 req / 2 s
     openapi.sosovalue.com: 0.3        # 20 req/min
     api.hyperliquid.xyz: 0.5          # 429s at 2 req/s (backfill 2026-11-26)
+    gamma-api.polymarket.com: 2       # public Gamma markets API (probe 2026-12-03)
+    clob.polymarket.com: 2            # public CLOB prices-history API (probe 2026-12-03)
 
 # Freshness: Phase 2 records and alerts; Phase 5 turns stale critical feeds into NO TRADE.
 freshness:
@@ -85,6 +87,7 @@ freshness:
     sosovalue: {critical: false, max_hours: 26}
     fomc_cal: {critical: false, max_hours: 192}    # weekly
     cpi_cal: {critical: false, max_hours: 192}
+    polymarket: {critical: false, max_hours: 30}   # daily with congress_daily
 
 # News (D-008, D-022). Every article is stored; filtering happens downstream (Phase 8).
 news:
@@ -444,6 +447,30 @@ calendars:
   cpi:
     release_id: 10                      # FRED release "Consumer Price Index" (BLS)
     start: "2015-01-01"
+
+# Polymarket prediction markets (Phase 9d, docs/components/09_vote_models.md §6, D-083/D-085).
+polymarket:
+  gamma_url: https://gamma-api.polymarket.com/markets
+  clob_url: https://clob.polymarket.com/prices-history
+  fidelity_min: 1440                    # daily probability ticks (minutes)
+  page_limit: 100
+  max_pages_open: 20                    # paginated by volumeNum desc (Gamma offset cap = 2000)
+  max_pages_closed: 20                  # resolved markets back to 2024+ (Gamma offset cap = 2000)
+  min_volume_usd: 50000                 # ignore illiquid dust markets
+  history_start: "2024-01-01"           # resolved backfill floor
+  buckets:                              # first matching bucket regex wins (case-insensitive)
+    elections:
+      - "presidential election"
+      - "win the (202[468]|us )?presidency"
+      - "senate control|control the senate|control the house|midterm"
+      - "electoral college|popular vote|white house"
+    fed_policy:
+      - "fed (interest )?rate|fed (cut|hike|raise|lower|hold|pause)|fomc|federal reserve|rate cut|rate hike|bps|basis points"
+      - "fed chair|powell|warsh"
+    tariffs_trade:
+      - "tariff|trade war|customs duty|import tax|section 301"
+    fiscal_shutdown:
+      - "government shutdown|debt ceiling|debt limit|continuing resolution|reconciliation bill|tax cuts|federal budget"
 
 schedule:
   news_every_min: 15
