@@ -19,14 +19,15 @@ Each phase runs in two steps.
 1. **Questioning session.** Work through `docs/interrogation/<component>.md` with Dom one question at a time. Record his answers inline. Then write `docs/components/<component>.md`, the build spec.
 2. **Build session(s).** Implement from the component doc, test, and meet the phase's exit gate in `MASTER_PLAN.md`.
 
-## Agent structure: DISABLED (Dom, 2026-11-29, to save usage)
-Don't spawn subagents (no research agents, workers, helpers, reviewers or debuggers). The main agent does the
-planning, building and verifying itself. Re-enable only when Dom says so; the full process is kept in
-`docs/plan/AGENTIC_WORKFLOW.md`. The human gates still hold:
-1. **Plan.** Main writes the plan, and **Dom approves it before any code.**
-2. **Build, per step.** Main codes each step. Dom checks each step (lightly).
-3. **Verify.** Main runs full `pytest` + `ruff` (or a live run) and its own review of money paths and hard rules.
-4. **Ship.** Dom tests or scores the result. Main alone commits, and a push needs Dom's OK.
+## Agent structure: ENABLED for parallelizable work (Dom, 2026-12-04, D-086)
+Re-enabled per Dom's request to speed up independent parallel workstreams (see global `master` / `slave` / `code-reviewer` / `qa` fleet and `docs/plan/AGENTIC_WORKFLOW.md`):
+- **Activate `master`** when steps have independent file/area ownership and minimal coupling (e.g., parallel Phase 9 vote models `mlp`, `cnn1`, `polymarket`, `transformer`, `cnn2` once the shared contract in Step 2 is locked, or parallel Phase 9c transform tiers).
+- **Keep tightly coupled work in Main** (shared interfaces, DB migrations, config contracts, live training runs).
+- **Human gates & repo mutations stay in Main:**
+  1. **Plan.** Main writes the plan, and **Dom approves it before any code.**
+  2. **Build, per step.** Main or the `master` fleet builds each step; Main verifies tests + `ruff` and integrates.
+  3. **Verify.** Full `pytest` + `ruff` + independent `code-reviewer` pass on money paths and hard rules.
+  4. **Ship.** Dom tests or scores the result. Main alone commits (staged by name) and pushes only on Dom's explicit OK.
 
 `docs/spec/system_spec_v2.md` is Dom's original spec. Never edit it. Where they disagree, the component docs and DECISIONS.md win.
 

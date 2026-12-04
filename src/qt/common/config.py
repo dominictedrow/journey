@@ -472,6 +472,30 @@ class CalendarsCfg(_Strict):
     cpi: CpiCalendarCfg
 
 
+class PolymarketCollectCfg(_Strict):
+    gamma_url: str
+    clob_url: str
+    fidelity_min: int = Field(ge=1)
+    page_limit: int = Field(ge=1, le=500)
+    max_pages_open: int = Field(ge=1)
+    max_pages_closed: int = Field(ge=1)
+    min_volume_usd: float = Field(ge=0)
+    history_start: str
+    buckets: dict[str, list[str]]
+
+    @field_validator("buckets")
+    @classmethod
+    def _compile_buckets(cls, v: dict[str, list[str]]) -> dict[str, list[str]]:
+        if not v:
+            raise ValueError("polymarket.buckets must be non-empty")
+        for b, pats in v.items():
+            if not pats:
+                raise ValueError(f"polymarket.buckets[{b!r}] must have at least one regex")
+            for p in pats:
+                re.compile(p)
+        return v
+
+
 class FredCfg(_Strict):
     base_url: str
     series: list[str] = Field(min_length=1)
@@ -542,6 +566,7 @@ class CollectCfg(_Strict):
     derivs: DerivsCfg
     fred: FredCfg
     calendars: CalendarsCfg
+    polymarket: PolymarketCollectCfg
     schedule: ScheduleCfg
     identity_overrides: list[IdentityOverrideCfg] = []
     identity_check: IdentityCheckCfg

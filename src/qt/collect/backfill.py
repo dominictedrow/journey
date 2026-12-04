@@ -26,7 +26,7 @@ ORDER = [
     "bars_crypto",
     "corp_actions", "yfinance", "fred", "hy_archive", "edgar_facts", "edgar_8k", "funding",
     "crypto_oi",
-    "coingecko", "defillama", "sosovalue", "earnings", "congress",
+    "coingecko", "defillama", "sosovalue", "earnings", "congress", "polymarket",
 ]  # fmt: skip
 
 

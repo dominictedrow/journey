@@ -1,0 +1,318 @@
+"""Polymarket prediction-market collector (Phase 9d, docs/components/09_vote_models.md §6, D-083).
+
+Fetches public Gamma markets (open + resolved) matching configured macro/policy buckets
+(``elections``, ``fed_policy``, ``tariffs_trade``, ``fiscal_shutdown``) and their daily CLOB
+probability histories into:
+
+- ``polymarket_markets`` (metadata, upserted when an open market resolves)
+- ``raw_polymarket_ticks`` (strictly append-only, ``released_at = ts`` in UTC)
+
+Public endpoints only, no API key required (verified 2026-12-03, ``docs/plan/API_REGISTRY.md``).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from datetime import UTC, datetime
+from typing import Any
+
+from psycopg.types.json import Jsonb
+
+from qt.collect.base import CollectResult, RunCtx, insert_rows
+from qt.collect.http import HttpError
+
+log = logging.getLogger("qt.collect.polymarket")
+
+
+def compile_buckets(buckets: dict[str, list[str]]) -> list[tuple[str, list[re.Pattern[str]]]]:
+    """Compile bucket regex rules in config order (first matching bucket wins)."""
+    return [(name, [re.compile(p, re.IGNORECASE) for p in pats]) for name, pats in buckets.items()]
+
+
+def classify_bucket(
+    question: str,
+    slug: str,
+    compiled: list[tuple[str, list[re.Pattern[str]]]],
+) -> str | None:
+    """Return the first matching macro bucket name for a market, or None if unmatched."""
+    haystack = f"{question} {slug}".strip()
+    for name, pats in compiled:
+        if any(p.search(haystack) for p in pats):
+            return name
+    return None
+
+
+def _parse_ts(val: Any) -> datetime | None:
+    if not val:
+        return None
+    if isinstance(val, (int, float)):
+        return datetime.fromtimestamp(float(val), tz=UTC)
+    s = str(val).strip()
+    if not s:
+        return None
+    # Gamma returns ISO-8601 strings with 'Z' or '+00:00' or space separator.
+    s = s.replace(" ", "T")
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
+def _parse_json_list(val: Any) -> list[str]:
+    if val is None:
+        return []
+    if isinstance(val, list):
+        return [str(x) for x in val]
+    if isinstance(val, str):
+        try:
+            parsed = json.loads(val)
+            if isinstance(parsed, list):
+                return [str(x) for x in parsed]
+        except json.JSONDecodeError:
+            return []
+    return []
+
+
+def extract_yes_token_id(market: dict[str, Any]) -> str | None:
+    """Extract the 'Yes' outcome CLOB token id from a Gamma market payload."""
+    tokens = _parse_json_list(market.get("clobTokenIds"))
+    if not tokens:
+        return None
+    outcomes = _parse_json_list(market.get("outcomes"))
+    for idx, label in enumerate(outcomes):
+        if label.strip().lower() == "yes" and idx < len(tokens):
+            return tokens[idx]
+    return tokens[0]
+
+
+def parse_market(
+    raw: dict[str, Any],
+    compiled_buckets: list[tuple[str, list[re.Pattern[str]]]],
+    min_volume_usd: float,
+    history_start: datetime,
+) -> dict[str, Any] | None:
+    """Normalize a Gamma market payload into a row dict, or None if filtered out."""
+    market_id = str(raw.get("id") or "").strip()
+    question = str(raw.get("question") or "").strip()
+    slug = str(raw.get("slug") or "").strip()
+    if not market_id or not question:
+        return None
+
+    vol_raw = raw.get("volumeNum")
+    if vol_raw is None:
+        vol_raw = raw.get("volume")
+    try:
+        volume_usd = float(vol_raw) if vol_raw is not None else 0.0
+    except (TypeError, ValueError):
+        volume_usd = 0.0
+    if volume_usd < min_volume_usd:
+        return None
+
+    bucket = classify_bucket(question, slug, compiled_buckets)
+    if bucket is None:
+        return None
+
+    yes_token_id = extract_yes_token_id(raw)
+    if not yes_token_id:
+        return None
+
+    created_at = _parse_ts(raw.get("createdAt")) or _parse_ts(raw.get("startDate"))
+    end_date = _parse_ts(raw.get("endDate"))
+    closed = bool(raw.get("closed"))
+    resolved_at = _parse_ts(raw.get("closedTime")) if closed else None
+    if closed and resolved_at is None:
+        resolved_at = end_date
+
+    # Skip ancient resolved markets that closed before our backfill floor.
+    if closed and resolved_at is not None and resolved_at < history_start:
+        return None
+
+    meta = {
+        "slug": slug,
+        "closed": closed,
+        "active": bool(raw.get("active")),
+        "volume24hr": raw.get("volume24hr"),
+        "outcomes": _parse_json_list(raw.get("outcomes")),
+    }
+    return {
+        "market_id": market_id,
+        "question": question,
+        "bucket": bucket,
+        "yes_token_id": yes_token_id,
+        "created_at": created_at,
+        "end_date": end_date,
+        "resolved_at": resolved_at,
+        "volume_usd": volume_usd,
+        "metadata": meta,
+    }
+
+
+def parse_price_history(
+    yes_token_id: str,
+    payload: dict[str, Any],
+    *,
+    until: datetime,
+    volume_usd: float | None = None,
+) -> list[tuple[str, datetime, float, float | None, datetime]]:
+    """Parse CLOB ``prices-history`` JSON into append-only tick tuples.
+
+    Each tick carries ``released_at = ts`` (UTC). Ticks after ``until`` or outside ``[0, 1]``
+    are dropped so no future or invalid observations ever enter the table.
+    """
+    hist = payload.get("history")
+    if not isinstance(hist, list):
+        return []
+    out: list[tuple[str, datetime, float, float | None, datetime]] = []
+    for pt in hist:
+        if not isinstance(pt, dict) or "t" not in pt or "p" not in pt:
+            continue
+        try:
+            ts = datetime.fromtimestamp(int(pt["t"]), tz=UTC)
+            prob = float(pt["p"])
+        except (TypeError, ValueError, OSError):
+            continue
+        if ts > until:
+            continue
+        if not (0.0 <= prob <= 1.0):
+            continue
+        out.append((yes_token_id, ts, prob, volume_usd, ts))
+    return out
+
+
+def upsert_markets(conn: Any, markets: list[dict[str, Any]]) -> int:
+    """Upsert matched Polymarket metadata rows without touching historical ticks."""
+    if not markets:
+        return 0
+    sql_stmt = """
+        INSERT INTO polymarket_markets
+            (market_id, question, bucket, yes_token_id, created_at, end_date, resolved_at,
+             volume_usd, metadata)
+        VALUES (%(market_id)s, %(question)s, %(bucket)s, %(yes_token_id)s, %(created_at)s,
+                %(end_date)s, %(resolved_at)s, %(volume_usd)s, %(metadata)s)
+        ON CONFLICT (market_id) DO UPDATE SET
+            question    = EXCLUDED.question,
+            bucket      = EXCLUDED.bucket,
+            created_at  = COALESCE(polymarket_markets.created_at, EXCLUDED.created_at),
+            end_date    = COALESCE(EXCLUDED.end_date, polymarket_markets.end_date),
+            resolved_at = COALESCE(EXCLUDED.resolved_at, polymarket_markets.resolved_at),
+            volume_usd  = COALESCE(EXCLUDED.volume_usd, polymarket_markets.volume_usd),
+            metadata    = EXCLUDED.metadata,
+            updated_at  = now()
+    """
+    with conn.cursor() as cur:
+        for m in markets:
+            params = dict(m)
+            params["metadata"] = Jsonb(m["metadata"])
+            cur.execute(sql_stmt, params)
+    return len(markets)
+
+
+class PolymarketCollector:
+    """Collect curated Polymarket macro markets + daily CLOB probability history."""
+
+    name = "polymarket"
+    required_secrets: tuple[str, ...] = ()
+
+    def collect(
+        self, ctx: RunCtx, *, since: datetime | None, until: datetime
+    ) -> CollectResult:
+        cfg = ctx.settings.config.collect.polymarket
+        compiled = compile_buckets(cfg.buckets)
+        history_start = _parse_ts(cfg.history_start) or datetime(2024, 1, 1, tzinfo=UTC)
+        res = CollectResult()
+
+        # Already-synced closed token ids (skip redundant full-history fetches on daily runs).
+        synced_closed = set(ctx.cursor.get("synced_closed_tokens", []))
+
+        matched: dict[str, dict[str, Any]] = {}
+        for closed_flag, max_pages in (
+            ("false", cfg.max_pages_open),
+            ("true", cfg.max_pages_closed),
+        ):
+            for page in range(max_pages):
+                params = {
+                    "closed": closed_flag,
+                    "limit": cfg.page_limit,
+                    "offset": page * cfg.page_limit,
+                    "order": "volumeNum",
+                    "ascending": "false",
+                }
+                try:
+                    batch = ctx.http.get(cfg.gamma_url, params=params).json()
+                except HttpError as exc:
+                    if exc.status == 422:
+                        break  # Gamma pagination offset ceiling reached
+                    raise
+                if not isinstance(batch, list) or not batch:
+                    break
+                for raw in batch:
+                    if not isinstance(raw, dict):
+                        continue
+                    parsed = parse_market(raw, compiled, cfg.min_volume_usd, history_start)
+                    if parsed is not None:
+                        matched[parsed["market_id"]] = parsed
+                # Since Gamma returns descending by volumeNum, stop early once below floor.
+                last_vol = batch[-1].get("volumeNum") if isinstance(batch[-1], dict) else None
+                try:
+                    if last_vol is not None and float(last_vol) < cfg.min_volume_usd:
+                        break
+                except (TypeError, ValueError):
+                    pass
+                if len(batch) < cfg.page_limit:
+                    break
+
+        markets_list = list(matched.values())
+        n_markets = upsert_markets(ctx.conn, markets_list)
+        res.rows["polymarket_markets"] = n_markets
+
+        # Fetch daily CLOB probability history for every open market and any unsynced closed market.
+        new_synced_closed = set(synced_closed)
+        tick_rows: list[tuple[str, datetime, float, float | None, datetime]] = []
+        for m in markets_list:
+            tok = m["yes_token_id"]
+            is_closed = m["resolved_at"] is not None
+            if is_closed and tok in synced_closed:
+                continue
+            try:
+                payload = ctx.http.get(
+                    cfg.clob_url,
+                    params={
+                        "market": tok,
+                        "interval": "max",
+                        "fidelity": cfg.fidelity_min,
+                    },
+                ).json()
+            except Exception as exc:  # noqa: BLE001
+                log.warning(
+                    "polymarket_clob_fetch_failed",
+                    extra={"market_id": m["market_id"], "token": tok, "error": str(exc)},
+                )
+                continue
+            if not isinstance(payload, dict):
+                continue
+            pts = parse_price_history(tok, payload, until=until, volume_usd=m["volume_usd"])
+            tick_rows.extend(pts)
+            if is_closed:
+                new_synced_closed.add(tok)
+
+        if tick_rows:
+            stats = insert_rows(
+                ctx.conn,
+                "raw_polymarket_ticks",
+                ("yes_token_id", "ts", "prob", "volume", "released_at"),
+                tick_rows,
+            )
+            res.add("raw_polymarket_ticks", stats)
+        else:
+            res.rows["raw_polymarket_ticks"] = 0
+
+        res.cursor = {
+            "synced_closed_tokens": sorted(new_synced_closed),
+            "last_until": until.isoformat(),
+        }
+        return res

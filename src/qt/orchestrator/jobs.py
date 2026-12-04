@@ -32,6 +32,7 @@ from qt.collect.fred import FredCollector, HyArchiveCollector
 from qt.collect.http import HttpClient
 from qt.collect.membership import MembershipCollector
 from qt.collect.news.collector import NewsCollector
+from qt.collect.polymarket import PolymarketCollector
 from qt.collect.sosovalue import SosovalueCollector
 from qt.collect.yfin import YfinanceCollector
 from qt.common.calendar import ET, TradingCalendar
@@ -52,7 +53,7 @@ JOB_COLLECTORS: dict[str, Callable[[], list[Collector]]] = {
         CryptoAssetsCollector(), BarsCryptoCollector(), FundingCollector(), CryptoOiCollector(),
         CoingeckoCollector(), DefillamaCollector(), SosovalueCollector(),
     ],
-    "congress_daily": lambda: [CongressCollector()],
+    "congress_daily": lambda: [CongressCollector(), PolymarketCollector()],
     "earnings_daily": lambda: [EarningsCollector()],
     # aliases fills assets.cik, which edgar_facts and edgar_8k read
     "weekly": lambda: [MembershipCollector(), AliasesCollector(), EdgarFactsCollector(),
