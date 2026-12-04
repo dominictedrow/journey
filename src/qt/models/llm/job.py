@@ -19,37 +19,25 @@ import logging
 import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
-from typing import overload
+from typing import TYPE_CHECKING, overload
 
 import numpy as np
 import pandas as pd
 import psycopg
-import torch
 from tokenizers import Tokenizer
 
 from qt.common.calendar import ET
 from qt.common.config import LlmCfg, Settings
+from qt.features import catalog as catalog_mod
 from qt.features import registry as feat_reg
-from qt.labels.build import adjusted_series
 from qt.models import registry
-from qt.models.llm.data import (
-    FineTuneSample,
-    compute_delta_targets,
-    encode_article_text,
-    event_class,
-    fit_feature_std,
-    keyword_multihot,
-    sentiment_bin,
-    walk_forward_split_articles,
-)
-from qt.models.llm.infer import sanitize_article_text
-from qt.models.llm.passes import NewsLlmSpec
-from qt.models.llm.train import BEST_CKPT_FILE, CKPT_FILE, FineTuneResult, finetune_llm
-from qt.models.svm.job import load_articles
-from qt.models.svm.label import return_frame
 from qt.models.svm.vocab import Vocab
+
+if TYPE_CHECKING:
+    from qt.models.llm.data import FineTuneSample
+    from qt.models.llm.train import FineTuneResult
 
 log = logging.getLogger(__name__)
 NAME = "llm_news"
@@ -63,15 +51,14 @@ class _ArticleRecord:
     known_at: datetime
     text_ids: list[int]
     mentioned_mask: np.ndarray
-    tickers_target: np.ndarray
-    keywords_target: np.ndarray
+    keyword_idx: np.ndarray        # sparse positive indices into closed vocab (saves ~1.2 GB RAM)
     sentiment_target: int
     event_target: int
     day_t: date
     day_next: date
 
 
-class IndexedFineTuneDataset(Sequence[FineTuneSample]):
+class IndexedFineTuneDataset(Sequence["FineTuneSample"]):
     """Memory-lean ``Sequence[FineTuneSample]`` sharing per-session feature panels."""
 
     def __init__(
@@ -81,6 +68,7 @@ class IndexedFineTuneDataset(Sequence[FineTuneSample]):
         market_panels: dict[date, np.ndarray],
         asset_std: np.ndarray,
         market_std: np.ndarray,
+        n_keywords: int,
         delta_clip: float,
     ) -> None:
         self._records = records
@@ -88,6 +76,7 @@ class IndexedFineTuneDataset(Sequence[FineTuneSample]):
         self._market_panels = market_panels
         self._asset_std = asset_std
         self._market_std = market_std
+        self._n_keywords = n_keywords
         self._delta_clip = delta_clip
 
     def __len__(self) -> int:
@@ -102,14 +91,20 @@ class IndexedFineTuneDataset(Sequence[FineTuneSample]):
     def __getitem__(self, index: int | slice) -> FineTuneSample | list[FineTuneSample]:
         if isinstance(index, slice):
             return [self[i] for i in range(*index.indices(len(self)))]
+        from qt.models.llm.data import FineTuneSample, compute_delta_targets
+
         rec = self._records[index]
-        a_t = self._asset_panels[rec.day_t]
-        a_next = self._asset_panels[rec.day_next]
-        m_t = self._market_panels[rec.day_t]
-        m_next = self._market_panels[rec.day_next]
+        a_t = self._asset_panels[rec.day_t].astype(np.float32)
+        a_next = self._asset_panels[rec.day_next].astype(np.float32)
+        m_t = self._market_panels[rec.day_t].astype(np.float32)
+        m_next = self._market_panels[rec.day_next].astype(np.float32)
 
         a_delta = compute_delta_targets(a_t, a_next, self._asset_std, clip=self._delta_clip)
         m_delta = compute_delta_targets(m_t, m_next, self._market_std, clip=self._delta_clip)
+
+        kw = np.zeros((self._n_keywords,), dtype=np.float32)
+        if rec.keyword_idx.size > 0:
+            kw[rec.keyword_idx] = 1.0
 
         return FineTuneSample(
             article_id=rec.article_id,
@@ -119,8 +114,8 @@ class IndexedFineTuneDataset(Sequence[FineTuneSample]):
             mentioned_mask=rec.mentioned_mask,
             asset_values=a_t,
             market_values=m_t,
-            tickers_target=rec.tickers_target,
-            keywords_target=rec.keywords_target,
+            tickers_target=rec.mentioned_mask.astype(np.float32),
+            keywords_target=kw,
             sentiment_target=rec.sentiment_target,
             event_target=rec.event_target,
             asset_delta_target=a_delta,
@@ -128,8 +123,120 @@ class IndexedFineTuneDataset(Sequence[FineTuneSample]):
         )
 
 
+def _streaming_feature_std(
+    panels: dict[date, np.ndarray],
+    days: list[date],
+    shape: tuple[int, ...],
+) -> np.ndarray:
+    """Compute per-feature std over ``days`` without stacking the whole array in RAM."""
+    n_feat = shape[-1]
+    cnt = np.zeros((n_feat,), dtype=np.int64)
+    s1 = np.zeros((n_feat,), dtype=np.float64)
+    s2 = np.zeros((n_feat,), dtype=np.float64)
+    for d in days:
+        flat = panels[d].reshape(-1, n_feat).astype(np.float64)
+        fin = np.isfinite(flat)
+        safe = np.where(fin, flat, 0.0)
+        cnt += fin.sum(axis=0)
+        s1 += safe.sum(axis=0)
+        s2 += (safe * safe).sum(axis=0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mean = np.where(cnt > 0, s1 / cnt, 0.0)
+        var = np.where(cnt > 1, np.maximum(0.0, s2 / cnt - mean * mean), np.nan)
+        std = np.sqrt(var)
+    std = np.where(np.isfinite(std) & (std > 1e-12), std, np.nan)
+    return std.astype(np.float32)
+
+
+def _load_or_build_panel_cache(
+    conn: psycopg.Connection,
+    settings: Settings,
+    start_date: date,
+    end_date: date,
+    cache_dir: Path,
+) -> tuple[
+    list[int],
+    list[str],
+    list[tuple[str, int]],
+    list[tuple[str, int]],
+    dict[date, np.ndarray],
+    dict[date, np.ndarray],
+]:
+    """Load panels from disk-backed memmap cache if present, else stream from DB and cache."""
+    meta_file = cache_dir / "panel_meta.json"
+    a_file = cache_dir / "asset_panels.npy"
+    m_file = cache_dir / "market_panels.npy"
+
+    catalog_mod.register_all(settings.config.features)
+    specs = feat_reg.current_specs()
+    expected_af = [[s.name, s.version] for s in specs if s.kind == "asset"]
+    expected_mf = [[s.name, s.version] for s in specs if s.kind == "market"]
+
+    if meta_file.exists() and a_file.exists() and m_file.exists():
+        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        if (
+            meta.get("start_date") == str(start_date)
+            and meta.get("end_date") == str(end_date)
+            and meta.get("asset_feature_keys") == expected_af
+            and meta.get("market_feature_keys") == expected_mf
+        ):
+            a_mm = np.load(a_file, mmap_mode="r")
+            m_mm = np.load(m_file, mmap_mode="r")
+            dates = [date.fromisoformat(s) for s in meta["dates"]]
+            asset_panels = {d: a_mm[i] for i, d in enumerate(dates)}
+            market_panels = {d: m_mm[i] for i, d in enumerate(dates)}
+            af_keys = [(str(k[0]), int(k[1])) for k in expected_af]
+            mf_keys = [(str(k[0]), int(k[1])) for k in expected_mf]
+            log.info("panel_cache_hit", extra={"dates": len(dates), "dir": str(cache_dir)})
+            return (
+                [int(x) for x in meta["asset_ids"]],
+                [str(x) for x in meta["asset_tickers"]],
+                af_keys,
+                mf_keys,
+                asset_panels,
+                market_panels,
+            )
+
+    asset_ids, asset_tickers, af_keys, mf_keys, asset_panels, market_panels = (
+        _load_schema_and_panels(conn, settings, start_date, end_date)
+    )
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    dates = sorted(asset_panels)
+    if dates:
+        a_shape = (len(dates), *asset_panels[dates[0]].shape)
+        m_shape = (len(dates), *market_panels[dates[0]].shape)
+        a_mm = np.lib.format.open_memmap(a_file, mode="w+", dtype=np.float32, shape=a_shape)
+        m_mm = np.lib.format.open_memmap(m_file, mode="w+", dtype=np.float32, shape=m_shape)
+        for i, d in enumerate(dates):
+            a_mm[i] = asset_panels[d]
+            m_mm[i] = market_panels[d]
+        del a_mm, m_mm
+        meta_file.write_text(
+            json.dumps(
+                {
+                    "start_date": str(start_date),
+                    "end_date": str(end_date),
+                    "dates": [str(d) for d in dates],
+                    "asset_ids": asset_ids,
+                    "asset_tickers": asset_tickers,
+                    "asset_feature_keys": expected_af,
+                    "market_feature_keys": expected_mf,
+                }
+            ),
+            encoding="utf-8",
+        )
+        # Re-open read-only memmap views and release the in-RAM dicts immediately.
+        a_mm_ro = np.load(a_file, mmap_mode="r")
+        m_mm_ro = np.load(m_file, mmap_mode="r")
+        asset_panels = {d: a_mm_ro[i] for i, d in enumerate(dates)}
+        market_panels = {d: m_mm_ro[i] for i, d in enumerate(dates)}
+
+    return asset_ids, asset_tickers, af_keys, mf_keys, asset_panels, market_panels
+
+
 def _load_schema_and_panels(
     conn: psycopg.Connection,
+    settings: Settings,
     start_date: date,
     end_date: date,
 ) -> tuple[
@@ -140,7 +247,11 @@ def _load_schema_and_panels(
     dict[date, np.ndarray],
     dict[date, np.ndarray],
 ]:
-    """Load current registered feature specs and daily PIT panels in ``[start_date, end_date]``."""
+    """Load current registered feature specs and daily PIT panels in ``[start_date, end_date]``.
+
+    Streams in 30-day UTC chunks with ``fetchmany`` and stores ``float32`` arrays.
+    """
+    catalog_mod.register_all(settings.config.features)
     specs = feat_reg.current_specs()
     af_keys = [(s.name, s.version) for s in specs if s.kind == "asset"]
     mf_keys = [(s.name, s.version) for s in specs if s.kind == "market"]
@@ -159,36 +270,49 @@ def _load_schema_and_panels(
     fnames = [k[0] for k in all_keys]
     fvers = [k[1] for k in all_keys]
 
-    rows = conn.execute(
-        "SELECT (asof AT TIME ZONE 'America/New_York')::date AS d, asset_id, "
-        "feature_name, feature_version, value FROM features "
-        "WHERE (asof AT TIME ZONE 'America/New_York')::date >= %s "
-        "AND (asof AT TIME ZONE 'America/New_York')::date <= %s "
-        "AND (feature_name, feature_version) IN (SELECT * FROM unnest(%s::text[], %s::int[]))",
-        (start_date, end_date, fnames, fvers),
-    ).fetchall()
-
     n_a, n_af, n_mf = len(asset_ids), len(af_keys), len(mf_keys)
     asset_panels: dict[date, np.ndarray] = {}
     market_panels: dict[date, np.ndarray] = {}
 
-    for d, aid, fname, fver, val in rows:
-        if val is None:
-            continue
-        key = (str(fname), int(fver))
-        if aid is None:
-            j = mf_pos.get(key)
-            if j is not None:
-                arr = market_panels.setdefault(d, np.full((n_mf,), np.nan, dtype=np.float32))
-                arr[j] = float(val)
-        else:
-            i = aid_pos.get(int(aid))
-            j = af_pos.get(key)
-            if i is not None and j is not None:
-                arr = asset_panels.setdefault(d, np.full((n_a, n_af), np.nan, dtype=np.float32))
-                arr[i, j] = float(val)
+    cur_start = start_date
+    while cur_start <= end_date:
+        cur_end = min(end_date, cur_start + timedelta(days=29))
+        t_lo = datetime.combine(cur_start, time.min, tzinfo=ET).astimezone(UTC)
+        t_hi = datetime.combine(cur_end, time.max, tzinfo=ET).astimezone(UTC)
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT asof, asset_id, feature_name, feature_version, value FROM features "
+                "WHERE asof >= %s AND asof <= %s "
+                "AND (feature_name, feature_version) IN "
+                "(SELECT * FROM unnest(%s::text[], %s::int[]))",
+                (t_lo, t_hi, fnames, fvers),
+            )
+            while True:
+                batch = cur.fetchmany(100_000)
+                if not batch:
+                    break
+                for asof_ts, aid, fname, fver, val in batch:
+                    if val is None:
+                        continue
+                    d = asof_ts.astimezone(ET).date()
+                    key = (str(fname), int(fver))
+                    if aid is None:
+                        j = mf_pos.get(key)
+                        if j is not None:
+                            arr = market_panels.setdefault(
+                                d, np.full((n_mf,), np.nan, dtype=np.float32)
+                            )
+                            arr[j] = float(val)
+                    else:
+                        i = aid_pos.get(int(aid))
+                        j = af_pos.get(key)
+                        if i is not None and j is not None:
+                            arr = asset_panels.setdefault(
+                                d, np.full((n_a, n_af), np.nan, dtype=np.float32)
+                            )
+                            arr[i, j] = float(val)
+        cur_start = cur_end + timedelta(days=1)
 
-    # Keep only dates that have both asset and market panels.
     common = sorted(set(asset_panels) & set(market_panels))
     asset_panels = {d: asset_panels[d] for d in common}
     market_panels = {d: market_panels[d] for d in common}
@@ -202,6 +326,8 @@ def _article_sentiment_and_known(
     n_bins: int,
 ) -> dict[int, tuple[int, datetime]]:
     """Compute PIT closed ``(sentiment_bin, known_at)`` per article (D-072(c))."""
+    from qt.models.llm.data import sentiment_bin
+
     cut = np.datetime64(pd.Timestamp(asof).tz_convert("UTC").tz_localize(None), "ns")
     out: dict[int, tuple[int, datetime]] = {}
     for a in arts.itertuples(index=False):
@@ -254,6 +380,20 @@ def fit(
     resume: bool = True,
 ) -> tuple[str, int, FineTuneResult]:
     """Build PIT fine-tuning dataset from Postgres, run ``finetune_llm``, and register."""
+    import torch
+
+    from qt.labels.build import adjusted_series
+    from qt.models.llm.data import (
+        encode_article_text,
+        event_class,
+        walk_forward_split_articles,
+    )
+    from qt.models.llm.infer import sanitize_article_text
+    from qt.models.llm.passes import NewsLlmSpec
+    from qt.models.llm.train import BEST_CKPT_FILE, CKPT_FILE, finetune_llm
+    from qt.models.svm.job import load_articles
+    from qt.models.svm.label import return_frame
+
     cfg: LlmCfg = settings.config.models.llm
     ms = settings.config.models.for_slot(SLOT)
     holdout = settings.config.validation.holdout
@@ -289,8 +429,9 @@ def fit(
 
     min_day = pd.to_datetime(arts["released_at"], utc=True).dt.tz_convert(ET).dt.date.min()
     max_day = min(holdout.start, asof.astimezone(ET).date())
+    ckpt_dir = Path(cfg.finetune.ckpt_dir)
     asset_ids, asset_tickers, af_keys, mf_keys, asset_panels, market_panels = (
-        _load_schema_and_panels(conn, min_day, max_day)
+        _load_or_build_panel_cache(conn, settings, min_day, max_day, ckpt_dir / "panel_cache")
     )
     panel_dates = sorted(asset_panels)
     if len(panel_dates) < 2:
@@ -298,9 +439,9 @@ def fit(
     date_to_next = {panel_dates[i]: panel_dates[i + 1] for i in range(len(panel_dates) - 1)}
     panel_arr = np.array(panel_dates)
 
-    # Precompute closed-vocab keyword multi-hot in one vectorized transform.
+    # Precompute closed-vocab keyword indices as sparse CSR rows (avoids 1.2 GB dense float32).
     clean_texts = [sanitize_article_text(str(t or "")) for t in arts["text"]]
-    kw_mat = keyword_multihot(clean_texts, voc)
+    kw_csr = voc.transform(clean_texts)
 
     ticker_to_idx: dict[str, int] = {}
     for i, tk in enumerate(asset_tickers):
@@ -311,7 +452,9 @@ def fit(
     for row_i, row in enumerate(arts.itertuples(index=False)):
         aid_i = int(row.article_id)
         sbin, known_at = sent_map[aid_i]
-        rel_dt = pd.Timestamp(row.released_at, tz="UTC").to_pydatetime()
+        ts = pd.Timestamp(row.released_at)
+        ts_utc = ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
+        rel_dt = ts_utc.to_pydatetime()
         art_day = rel_dt.astimezone(ET).date()
         # Latest panel date <= art_day that also has a next session strictly before holdout.
         pos = int(np.searchsorted(panel_arr, art_day, side="right")) - 1
@@ -331,6 +474,7 @@ def fit(
         clean = clean_texts[row_i]
         text_ids = encode_article_text(tok, clean, max_tokens=cfg.finetune.max_text_tokens)
         ev_cls = event_class(str(row.source), clean, None, cfg)
+        kw_idx = kw_csr[row_i].indices.astype(np.int32)
         records.append(
             _ArticleRecord(
                 article_id=aid_i,
@@ -338,14 +482,15 @@ def fit(
                 known_at=known_at,
                 text_ids=text_ids,
                 mentioned_mask=ment,
-                tickers_target=ment.astype(np.float32),
-                keywords_target=kw_mat[row_i],
+                keyword_idx=kw_idx,
                 sentiment_target=sbin,
                 event_target=ev_cls,
                 day_t=day_t,
                 day_next=day_next,
             )
         )
+
+    del clean_texts, kw_csr, arts
 
     if len(records) < 2:
         raise RuntimeError(f"llm fit: only {len(records)} articles aligned to feature panels")
@@ -358,16 +503,17 @@ def fit(
     train_recs = [records[i] for i in train_idx]
     val_recs = [records[i] for i in val_idx]
 
-    # Fit per-feature std strictly on training dates (no val leakage).
+    # Fit per-feature std strictly on training dates without stacking whole array in RAM.
     train_days = sorted({r.day_t for r in train_recs})
-    asset_std = fit_feature_std(np.stack([asset_panels[d] for d in train_days], axis=0))
-    market_std = fit_feature_std(np.stack([market_panels[d] for d in train_days], axis=0))
+    asset_std = _streaming_feature_std(asset_panels, train_days, (len(asset_ids), len(af_keys)))
+    market_std = _streaming_feature_std(market_panels, train_days, (len(mf_keys),))
 
+    n_kw = len(voc.terms)
     train_ds = IndexedFineTuneDataset(
-        train_recs, asset_panels, market_panels, asset_std, market_std, cfg.delta_clip
+        train_recs, asset_panels, market_panels, asset_std, market_std, n_kw, cfg.delta_clip
     )
     val_ds = IndexedFineTuneDataset(
-        val_recs, asset_panels, market_panels, asset_std, market_std, cfg.delta_clip
+        val_recs, asset_panels, market_panels, asset_std, market_std, n_kw, cfg.delta_clip
     )
 
     spec = NewsLlmSpec.from_cfg(
@@ -381,7 +527,6 @@ def fit(
         checkpointing=True,
     )
     pretrain_ckpt = Path(cfg.pretrain.ckpt_dir) / CKPT_FILE
-    ckpt_dir = Path(cfg.finetune.ckpt_dir)
     pad_id = tok.token_to_id("<pad>") or 0
 
     res = finetune_llm(

@@ -446,8 +446,7 @@ def test_indexed_finetune_dataset_collates_cleanly() -> None:
         known_at=datetime(2025, 1, 3, 21, 0, tzinfo=UTC),
         text_ids=[1, 6, 5],
         mentioned_mask=np.array([True, False], dtype=bool),
-        tickers_target=np.array([1.0, 0.0], dtype=np.float32),
-        keywords_target=np.array([1.0, 0.0, 0.0], dtype=np.float32),
+        keyword_idx=np.array([0], dtype=np.int32),
         sentiment_target=10,
         event_target=0,
         day_t=d0,
@@ -459,6 +458,7 @@ def test_indexed_finetune_dataset_collates_cleanly() -> None:
         m_panels,
         asset_std=np.array([1.0, 1.0], dtype=np.float32),
         market_std=np.array([2.0], dtype=np.float32),
+        n_keywords=3,
         delta_clip=1.0,
     )
     batch = collate_finetune(ds[:1], pad_id=0)
