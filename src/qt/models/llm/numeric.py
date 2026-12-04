@@ -93,6 +93,20 @@ class NumericEmbedder(nn.Module):
         f_emb = self.asset_feat_emb(f_idx).view(1, 1, fa, -1).expand(b, a, fa, -1)
         return self.token_proj(torch.cat((v_emb, f_emb, a_emb), dim=-1))
 
+    def _embed_asset_mentioned(
+        self, asset_values: Tensor, ment_b: Tensor, ment_a: Tensor
+    ) -> Tensor:
+        """Encode only mentioned ``(b, a)`` pairs into ``(N_ment, F_a, d)`` per-feature tokens."""
+        n_ment = ment_b.shape[0]
+        fa = asset_values.shape[2]
+        dev = asset_values.device
+        vals = asset_values[ment_b, ment_a]  # (N_ment, F_a)
+        v_emb = self._encode_scalar_values(vals)  # (N_ment, F_a, d)
+        a_emb = self.asset_emb(ment_a).unsqueeze(1).expand(n_ment, fa, -1)
+        f_idx = torch.arange(fa, device=dev)
+        f_emb = self.asset_feat_emb(f_idx).unsqueeze(0).expand(n_ment, fa, -1)
+        return self.token_proj(torch.cat((v_emb, f_emb, a_emb), dim=-1))
+
     def _embed_asset_summary(self, asset_values: Tensor) -> Tensor:
         """Encode ``(B, A, F_a)`` into ``(B, A, d)`` summary tokens (one per asset)."""
         b, a, _ = asset_values.shape
@@ -152,31 +166,32 @@ class NumericEmbedder(nn.Module):
 
         m_tok = self._embed_market(market_values)
         summary_tok = self._embed_asset_summary(asset_values)  # (B, A, d)
-        # Only compute per-feature embeddings when at least one asset is mentioned.
-        full_tok = self._embed_asset_full(asset_values) if ment.any() else None
 
-        lengths = ment.sum(dim=1) * fa + (~ment).sum(dim=1) + fm
+        per_asset_len = torch.where(ment, fa, 1)  # (B, A)
+        slot_starts = per_asset_len.cumsum(dim=1) - per_asset_len  # (B, A)
+        market_starts = per_asset_len.sum(dim=1)  # (B,)
+        lengths = market_starts + fm
         max_len = int(lengths.max().item())
-        tokens = asset_values.new_zeros((b, max_len, self.spec.d), dtype=m_tok.dtype)
-        valid = torch.zeros((b, max_len), dtype=torch.bool, device=dev)
-        slot_starts = torch.zeros((b, a), dtype=torch.long, device=dev)
-        market_starts = torch.zeros((b,), dtype=torch.long, device=dev)
 
-        for i in range(b):
-            pos = 0
-            for j in range(a):
-                slot_starts[i, j] = pos
-                if ment[i, j]:
-                    assert full_tok is not None
-                    tokens[i, pos : pos + fa] = full_tok[i, j]
-                    pos += fa
-                else:
-                    tokens[i, pos] = summary_tok[i, j]
-                    pos += 1
-            market_starts[i] = pos
-            tokens[i, pos : pos + fm] = m_tok[i]
-            pos += fm
-            valid[i, :pos] = True
+        tokens = asset_values.new_zeros((b, max_len, self.spec.d), dtype=m_tok.dtype)
+        valid = torch.arange(max_len, device=dev).unsqueeze(0) < lengths.unsqueeze(1)
+
+        unment_b, unment_a = (~ment).nonzero(as_tuple=True)
+        if unment_b.numel() > 0:
+            tokens[unment_b, slot_starts[unment_b, unment_a]] = summary_tok[
+                unment_b, unment_a
+            ].to(tokens.dtype)
+
+        ment_b, ment_a = ment.nonzero(as_tuple=True)
+        if ment_b.numel() > 0:
+            ment_tok = self._embed_asset_mentioned(asset_values, ment_b, ment_a).to(tokens.dtype)
+            f_offsets = torch.arange(fa, device=dev).unsqueeze(0)
+            pos_m = slot_starts[ment_b, ment_a].unsqueeze(1) + f_offsets
+            tokens[ment_b.unsqueeze(1), pos_m] = ment_tok
+
+        b_idx = torch.arange(b, device=dev).unsqueeze(1)
+        m_offsets = torch.arange(fm, device=dev).unsqueeze(0)
+        tokens[b_idx, market_starts.unsqueeze(1) + m_offsets] = m_tok
 
         return NumericBatch(
             tokens=tokens,
