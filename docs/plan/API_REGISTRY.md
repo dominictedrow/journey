@@ -35,7 +35,7 @@ Legend: ✅ free, no key · 🔑 free with a key · ⚠️ fragile, unofficial o
 ## Candidates (not in use yet)
 | Data | Source | Status | Auth | Limits | Notes |
 |---|---|---|---|---|---|
-| Political prediction-market probabilities (Phase 9d, D-057) | Polymarket Gamma API (`gamma-api.polymarket.com`, markets/events, tag filter) + CLOB `prices-history` (`clob.polymarket.com`) | ⚠️ unverified | none for read-only | unverified | Read-only data only; trading on Polymarket isn't part of the system. History depth for resolved markets, rate limits and terms must be checked when the collector is specced |
+| Political prediction-market probabilities (Phase 9d, D-057, D-083) | Polymarket Gamma API (`gamma-api.polymarket.com/markets`) + CLOB `prices-history` (`clob.polymarket.com/prices-history`) | ✅ | none for read-only | public REST | Probed 2026-12-03: HTTP 200 without auth for open and closed markets; CLOB `interval=max&fidelity=1440` serves full historical daily timestamped ticks for 2024+ resolved contracts (e.g. 307 ticks from `2024-01-05`). Read-only only; no trading on Polymarket |
 
 ## ❌ Not free: flagged and NOT used
 | Item | Cost | Replacement |

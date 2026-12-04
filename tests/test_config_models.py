@@ -69,7 +69,7 @@ def test_news_model_blocks(settings) -> None:
     assert m.tokenizer.vocab == 32000 and m.tokenizer.special[0] == "<pad>"
     s = m.svm
     assert (s.label_sigma, s.keep_p, s.keep_top, s.min_labeled) == (1.5, 0.5, 20, 2000)
-    assert (m.llm.layers, m.llm.heads, m.llm.d, m.llm.context) == (16, 8, 512, "hybrid")
+    assert (m.llm.layers, m.llm.heads, m.llm.d, m.llm.context) == (24, 8, 512, "hybrid")
     assert len(m.llm.events) == 11 and m.llm.event_8k_items["2.02"] == "earnings"
 
 
