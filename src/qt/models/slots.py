@@ -106,20 +106,28 @@ def market_labels(conn: psycopg.Connection, settings: Settings, asof: datetime,
     return out
 
 
+def vote_stub_slot(conn: psycopg.Connection, slot: str, labs: dict[str, np.ndarray],
+                   run_id: str, asof: datetime) -> list[tuple]:  # fmt: skip
+    """Write one vote slot's prior stub votes for both markets."""
+    recs = []
+    for market in MARKETS:
+        pu, pf, pd_ = prior(labs.get(market, []))
+        recs.append((run_id, asof, stub_name(slot), STUB_VERSION, market, pu, pf, pd_,
+                     vote_of(pu, pd_)))  # fmt: skip
+    with conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO model_votes (kind, run_id, asof, model, version, market, p_up, p_flat, "
+            "p_down, vote) VALUES ('live', %s, %s, %s, %s, %s, %s, %s, %s, %s)", recs)
+    return recs
+
+
 def vote_stubs(conn: psycopg.Connection, settings: Settings, run_id: str, asof: datetime,
                holdout_start: date) -> pd.DataFrame:  # fmt: skip
     """Write each vote slot's prior vote for both markets. Returns the rows written."""
     labs = market_labels(conn, settings, asof, holdout_start)
     recs = []
     for slot in VOTE_SLOTS:
-        for market in MARKETS:
-            pu, pf, pd_ = prior(labs.get(market, []))
-            recs.append((run_id, asof, stub_name(slot), STUB_VERSION, market, pu, pf, pd_,
-                         vote_of(pu, pd_)))  # fmt: skip
-    with conn.cursor() as cur:
-        cur.executemany(
-            "INSERT INTO model_votes (kind, run_id, asof, model, version, market, p_up, p_flat, "
-            "p_down, vote) VALUES ('live', %s, %s, %s, %s, %s, %s, %s, %s, %s)", recs)
+        recs.extend(vote_stub_slot(conn, slot, labs, run_id, asof))
     return pd.DataFrame(recs, columns=["run_id", "asof", "model", "version", "market", "p_up",
                                        "p_flat", "p_down", "vote"])  # fmt: skip
 
@@ -171,13 +179,13 @@ def load_meta_scores_asof(conn: psycopg.Connection, asof: datetime, model: str,
 def run_chain(conn: psycopg.Connection, settings: Settings, run_id: str, asof: datetime,
               baseline_scores: pd.DataFrame) -> pd.DataFrame:  # fmt: skip
     """The 18:30 slot chain (doc 07 §4): news quota -> svm -> llm -> votes -> meta. Every slot
-    runs its active model. The svm (8a) and llm (8b) slots have trained runners; any other slot
-    with a non-stub active model raises (and the caller turns any failure into NO TRADE). Returns
-    the meta slot's (s, c)."""
+    runs its active model. The svm (8a), llm (8b), and vote (9) slots dispatch to their active
+    runners when non-stub; meta / market_transformer raise until Phase 10 (caller -> NO TRADE).
+    Returns the meta slot's (s, c)."""
     ensure_stubs(conn)
     for slot in SLOT_NAMES:
         a = registry.active(conn, slot)
-        if slot not in ("svm", "llm") and a != (stub_name(slot), STUB_VERSION):
+        if slot not in ("svm", "llm", *VOTE_SLOTS) and a != (stub_name(slot), STUB_VERSION):
             raise NotImplementedError(f"slot {slot}: active model {a} has no runner yet")
     from qt.news import quota
 
@@ -196,7 +204,19 @@ def run_chain(conn: psycopg.Connection, settings: Settings, run_id: str, asof: d
         from qt.models.llm.infer import score_day
 
         score_day(conn, settings, llm[0], llm[1], run_id, asof, selected)
-    vote_stubs(conn, settings, run_id, asof, settings.config.validation.holdout.start)
+
+    # Phase 9 per-slot vote dispatch (D-085 (b)): active trained slots run their runner;
+    # remaining slots write their prior stub.
+    labs = market_labels(conn, settings, asof, settings.config.validation.holdout.start)
+    for slot in VOTE_SLOTS:
+        active_vote = registry.active(conn, slot)
+        if active_vote == (stub_name(slot), STUB_VERSION):
+            vote_stub_slot(conn, slot, labs, run_id, asof)
+        else:
+            from qt.models.votes import score_vote_slot
+
+            score_vote_slot(conn, settings, slot, active_vote[0], active_vote[1], run_id, asof)
+
     conn.execute("UPDATE runs SET model_versions = %s WHERE run_id = %s",
                  (json.dumps(active_versions(conn)), run_id))  # fmt: skip
     return meta_stub(conn, run_id, asof, baseline_scores)

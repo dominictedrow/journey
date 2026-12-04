@@ -147,3 +147,59 @@ llm:
     macro_fed: ["federal reserve", "fomc", "rate cut", "rate hike", "powell", "inflation"]
     analyst_rating: ["upgrade to", "downgrade", "price target", "initiates coverage"]
     bankruptcy_delisting: ["bankruptcy", "chapter 11", "delist"]
+
+# Phase 9 vote models (docs/components/09_vote_models.md §8; D-083, D-085)
+votes:
+  panel_dir: data/vote_panel
+  mlp:
+    window_days: 5
+    hidden: 256
+    layers: 6
+    activation: tanh
+    init: xavier_normal
+    skip_connections: false
+    micro_batch: 16
+  cnn1:
+    window_days: 64
+    channels: [32, 64, 128, 256]
+    kernel: 3
+    pool: 2
+    activation: gelu
+    init: xavier_normal
+    spp_levels: [1, 2, 4]
+    use_spp: true
+    row_order: family          # family | correlation (EXP-005)
+    conv_dim: 2                # 2 | 1 (EXP-005)
+    micro_batch: 8
+  transformer:
+    window_days: 64
+    layers: 8
+    heads: 4
+    d: 256
+    activation: gelu
+    conv_kernel: 5
+    attn_residuals: false      # true in EXP-012
+    min_news_months: 6
+    micro_batch: 8
+  cnn2:
+    window_days: 5
+    channels: [32, 64, 128, 256]
+    kernel: 3
+    pool: 2
+    activation: gelu
+    init: xavier_normal
+    spp_levels: [1, 2, 4]
+    use_spp: true
+    vocab_top_k: 500
+    include_crypto_rows: true
+    min_news_months: 6
+    micro_batch: 8
+  polymarket:
+    window_days: 5
+    hidden: 256
+    layers: 6
+    activation: tanh
+    init: xavier_normal
+    skip_connections: false
+    min_months: 6
+    micro_batch: 16
