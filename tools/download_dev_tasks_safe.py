@@ -33,6 +33,7 @@ FORBIDDEN_PATTERNS = [
     "**/*paper_score*",
     "**/solution/**",
     "**/reference/**",
+    "**/environment/tools/**",
 ]
 
 

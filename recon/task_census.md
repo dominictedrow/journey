@@ -1,8 +1,33 @@
-# Track A — 29 Dev Task Census (Metadata Complete; File-Level Inventory Ready on `HF_TOKEN`)
+# Track A — 29 Dev Task Census (Real Workspace Inventory Complete)
 
-**Source:** `ple/eval/dev_set.yaml` (`b3857a3fea`) + `ple/eval/README.md` + `ple/docs/artifacts.md`.  
-**Fair-Play Status:** Clean — zero grader, `tests/`, or reference files accessed.  
-**File-Level Status:** `google/physical-engineerings-last-exam` is `gated="auto"` on Hugging Face. Run `HF_TOKEN=hf_... python tools/download_dev_tasks_safe.py && python tools/scan_task_workspaces.py` to populate file counts, sizes, and revision flags into `recon/tasks/<id>.md`, then fan out 5 subagents to fill constraint locations & units.
+**Source:** `ple/eval/dev_set.yaml` (`b3857a3fea`) + `ple/eval/README.md` + fair-play-safe workspace scan of all 29 tasks (`1,764` downloaded workspace/prompt files, `434 MB`; `tests/`, `verifier/`, `*grader*`, and `environment/tools/` strictly excluded).  
+**Fair-Play Status:** Clean — zero grader, `tests/`, or reference files downloaded or accessed.
+
+---
+
+## 0. Real Input-File Inventory Across All 29 Dev Tasks
+
+| Extension | Count | Share | Notable Tasks / Usage |
+|---|---:|---:|---|
+| `.pdf` | **794** | 51.3% | Dominant format: 200+ page UFC/codebooks (`UFC_3-301-01`, `UFC_3-520-01`), geotech reports, drawing sets, specs |
+| `.xlsx` | **284** | 18.4% | RFI logs, cost estimates, cable/feeder schedules, compaction/settlement test tables |
+| `.docx` | **103** | 6.7% | RFI responses, memos, design bases, spec drafts |
+| `.csv` | **75** | 4.8% | Simulation/sensor tables, schedules, takeoff data |
+| `.eml` | **56** | 3.6% | Coordination threads, late-breaking design changes & RFI overrides |
+| `.dxf` | **48** | 3.1% | `cooling-water-flush-plan` (11), `lv-cable-sizing` (10), `wind-diaphragm-shear` (7), `seismic-diaphragm-shear` (6), `roof-deck-design` (5) |
+| `.sec` | **45** | 2.9% | UFGS SpecsIntact SGML/XML files in `division-26-specifications` (**new format discovered in Track A!**) |
+| `.md` / `.txt` | **71** | 4.6% | Notes, logs, READMEs, solver logs |
+| `.png` | **34** | 2.2% | **Vision-critical:** `data-hall-device-takeoff` (17 PNG sheets), `data-hall-mep-routing` (7 PNG sheets), `data-hall-mep-routing-offset` (7 PNG sheets) |
+| `.xml` / `.json` | **34** | 2.2% | Structured engineering/spec metadata |
+| `.ifc` | **7** | 0.5% | `data-center-site-model`, `frame-extension-method` (including 25.3 MB `L1_HW_IFC.ifc`) |
+| Rare domain | **19** | 1.2% | `.ies` (7 lighting), `.fcstd` (6 FreeCAD), `.cc` (4), `.py` (3), `.idf` (2 EnergyPlus), `.ply` (2 mesh) |
+
+### Five Major Real-Workspace Discoveries
+1. **Two Distinct Prompt Regimes:** The 12 MCP world-app `rubric` tasks have **short prompts (88–299 words)** because constraints live inside workspace emails, PDFs, spreadsheets, and MCP apps; the 15 `checks` & `checks-judge` tasks have **dense, long prompts (550–3,272 words)** packed with explicit formulas and deliverable schemas.
+2. **Shared Project Worlds:** Several tasks share identical project folders (e.g., 3 fire tasks share 50 files / 1.1 MiB; 3 geotech/civil tasks share 55 files / 1.4 MiB; 3 utility solar tasks share 95 files / 5.2 MiB; 2 solar tasks share 53 files / 5.0 MiB; 2 civil tasks share 56 files / 1.0 MiB).
+3. **Massive Reference Codebooks Inside Workspaces:** Tasks bundle multi-megabyte standards like `UFC_3-301-01` (2.6 MB, 122k tokens) and `foundation-strategy` (102.9 MiB total), `heat-rejection-life-cycle-cost` (75.1 MiB), `frame-extension-method` (60.5 MiB). Full-dump ingestion would blow up context & cost; **TOC + targeted search** is mandatory for large PDFs.
+4. **Vision-Required Drawing Tasks:** Three `checks` tasks (`data-hall-mep-routing`, `data-hall-mep-routing-offset`, `data-hall-device-takeoff`) supply **7–17 `.png` drawing sheets** rather than DXFs—our harness needs clean image inspection support for PNG drawing sheets.
+5. **SpecsIntact `.sec` Format:** `division-26-specifications` contains 45 `.sec` (UFGS SGML/XML) spec files; adding a lightweight `.sec` stripper in Phase 2 is cheap and high-leverage.
 
 ---
 

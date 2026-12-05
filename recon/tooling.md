@@ -46,3 +46,26 @@
 ## 3. Unified Workspace Router (`tools/parsers/workspace_index.py`)
 
 At the start of Phase 1 (`ingest`) inside our harness, `workspace_index.py` walks the task directory once, hashes every file, flags revision/addendum filename cues, routes each file to its family parser, and writes a cached `workspace_index.json` with `ledger_coverage: "pending"` per file — feeding directly into the Constraint Ledger coverage check (`IDEA-001` & `IDEA-002`).
+
+---
+
+## 4. Real PLE Dev-File Validation Benchmark (9/9 Passing)
+
+Run directly on real workspace input files from `.ple_tasks_safe/tasks/` (zero grader files):
+
+| Family | Real Dev File (Task) | Size | Parse Time | Raw Tokens | Compact Tokens | Ratio | Status |
+|---|---|---:|---:|---:|---:|---:|---|
+| **DXF** | `E-601_one_line_diagram.dxf` (`lv-cable-sizing`) | 47.5 KB | 0.17 s | 30,577 | **1,127** | **27.1×** | ok |
+| **DXF** | `diaphragm_plan_template.dxf` (`wind-diaphragm-shear`) | 35.8 KB | 0.01 s | 22,648 | **331** | **68.4×** | ok |
+| **IFC** | `example.ifc` (`data-center-site-model`) | 3.9 KB | 0.02 s | 1,843 | **348** | **5.3×** | ok |
+| **IFC** | `L1_HW_IFC.ifc` (`frame-extension-method`) | **25,362.0 KB** | **1.36 s** | **10,684,634** | **99,882** | **107.0×** | ok |
+| **PDF** | `UFC_3-301-01_Structural_Engineering_2023...pdf` (`wind-diaphragm-shear`) | 2,627.0 KB | 25.64 s | 122,556 | 136,550 | 0.9× | ok *(needs TOC-first mode!)* |
+| **PDF** | `UFC_3-520-01_Interior_Electrical_Systems...pdf` (`lv-cable-sizing`) | 485.5 KB | 5.53 s | 24,404 | 26,319 | 0.9× | ok *(needs TOC-first mode!)* |
+| **XLSX** | `RFI_Log_FA4610-26-R-0031.xlsx` (`mv-conveyance-study`) | 5.6 KB | 0.02 s | 439 | 517 | 0.8× | ok |
+| **DOCX** | `RFI-031_Response_Weather_Basis_and_Setpoints...docx` (`heat-rejection-lcc`) | 37.0 KB | 0.01 s | 1,476 | **771** | **1.9×** | ok |
+| **EML** | `DSR_Ph3_internal_design_coordination.eml` (`engineers-estimate-check`) | 8.6 KB | 0.00 s | 2,809 | 2,847 | 1.0× | ok |
+
+### Crucial Phase 2 Optimization Rules Revealed by Real Files
+1. **Large PDFs (> 15 pages, e.g., 200-page UFC standards):** Never full-dump into context (`136k` tokens & `25.6s`). Emit **TOC + section-heading index + page count** (~500 tokens, <0.5 s) during ingestion and give the agent an on-demand `pdf_search(path, query)` / `pdf_pages(path, start, end)` tool.
+2. **Large IFCs (> 200 elements, e.g., 25 MB `L1_HW_IFC.ifc`):** Even at 107× compression, listing every element takes ~100k tokens. Default ingestion to `max_elements=150` (spatial tree + class counts + bounding summary, ~3k tokens) plus an on-demand `ifc_query(class=..., storey=...)` tool.
+3. **Add `.sec` (SpecsIntact) & `.png` (Drawing Sheet) Support:** Track A revealed 45 `.sec` files (`division-26-specifications`) and 34 `.png` drawing sheets (`data-hall-device-takeoff`, `data-hall-mep-routing*`).
