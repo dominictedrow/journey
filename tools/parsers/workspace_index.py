@@ -36,7 +36,7 @@ def sha256_head(path: Path, limit_bytes: int = 1024 * 1024) -> str:
     return h.hexdigest()[:16]
 
 
-def dispatch_parse(path: Path) -> dict:
+def dispatch_parse(path: Path, *, pdf_toc_threshold: int = 15, ifc_max_elements: int = 150) -> dict:
     ext = path.suffix.lower()
     try:
         if ext == ".dxf":
@@ -44,9 +44,15 @@ def dispatch_parse(path: Path) -> dict:
             return {"parser": "dxf_dump", "summary": dxf_dump.dump_dxf(path)}
         if ext == ".ifc":
             import ifc_dump
-            return {"parser": "ifc_dump", "summary": ifc_dump.dump_ifc(path)}
+            return {"parser": "ifc_dump", "summary": ifc_dump.dump_ifc(path, max_elements=ifc_max_elements)}
         if ext == ".pdf":
+            import pymupdf
             import pdf_dump
+            doc = pymupdf.open(path)
+            n_pages = len(doc)
+            doc.close()
+            if n_pages > pdf_toc_threshold:
+                return {"parser": "pdf_index_toc", "summary": pdf_dump.index_pdf(path)}
             return {"parser": "pdf_dump", "summary": pdf_dump.dump_pdf(path)}
         if ext in (".xlsx", ".xlsm"):
             import xlsx_dump
@@ -54,6 +60,9 @@ def dispatch_parse(path: Path) -> dict:
         if ext in (".docx", ".eml", ".mbox"):
             import doc_email_dump
             return {"parser": "doc_email_dump", "summary": doc_email_dump.dump_document(path)}
+        if ext == ".sec":
+            import sec_dump
+            return {"parser": "sec_dump", "summary": sec_dump.dump_sec(path)}
         if ext in (".md", ".txt", ".csv", ".json", ".yaml", ".yml", ".py", ".xml", ".toml"):
             text = path.read_text(encoding="utf-8", errors="replace")
             lines = text.splitlines()

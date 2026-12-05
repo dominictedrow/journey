@@ -358,6 +358,7 @@ def dump_pdf(
     dpi: int = 150,
     max_render_dim_px: int = 3000,
     use_pdfplumber_fallback: bool = True,
+    pages: list[int] | None = None,
 ) -> dict[str, Any]:
     """Parse an engineering PDF into compact structured text, Markdown tables,
     revision/title-block cues, and selective 150 DPI renders of visual pages.
@@ -393,7 +394,12 @@ def dump_pdf(
         pages_with_rev_cues: list[int] = []
         superseded_pages: list[int] = []
 
-        for page_idx in range(len(doc)):
+        selected_pages = (
+            [p - 1 for p in pages if 1 <= p <= len(doc)]
+            if pages is not None
+            else list(range(len(doc)))
+        )
+        for page_idx in selected_pages:
             page_num = page_idx + 1
             page = doc[page_idx]
             p_rect = page.rect
@@ -684,15 +690,134 @@ def format_compact(data: dict[str, Any]) -> str:
     return "\n".join(lines).strip() + "\n"
 
 
+def parse_page_spec(spec: str, total_pages: int) -> list[int]:
+    """Parse 1-indexed page spec like '1-3,12,45-48' into sorted unique page numbers."""
+    out: set[int] = set()
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            a, b = part.split("-", 1)
+            lo, hi = max(1, int(a)), min(total_pages, int(b))
+            out.update(range(lo, hi + 1))
+        else:
+            p = int(part)
+            if 1 <= p <= total_pages:
+                out.add(p)
+    return sorted(out)
+
+
+def index_pdf(path: str | Path, *, sample_pages: int = 3) -> dict[str, Any]:
+    """Fast TOC-first index for large reference PDFs (>15 pages, e.g. UFC standards).
+
+    Avoids dumping 100k+ tokens into context; returns metadata, bookmarks/TOC
+    (or inferred heading lines if no embedded TOC), and cover/first-pages rev cues.
+    """
+    pdf_path = Path(path)
+    if not pdf_path.is_file():
+        raise FileNotFoundError(f"PDF not found: {pdf_path}")
+    doc = fitz.open(pdf_path)
+    try:
+        raw_meta = doc.metadata or {}
+        clean_meta = {
+            k: v.strip()
+            for k, v in raw_meta.items()
+            if isinstance(v, str) and v.strip()
+        }
+        toc = [
+            {"level": int(item[0]), "title": str(item[1]).strip(), "page": int(item[2])}
+            for item in (doc.get_toc(simple=True) or [])
+        ]
+        front_snippets: list[dict[str, Any]] = []
+        for idx in range(min(sample_pages, len(doc))):
+            txt = doc[idx].get_text("text") or ""
+            lines = [ln.strip() for ln in txt.splitlines() if ln.strip()][:12]
+            front_snippets.append({"page": idx + 1, "head_lines": lines})
+        return {
+            "file": pdf_path.name,
+            "mode": "toc_index",
+            "page_count": len(doc),
+            "size_bytes": pdf_path.stat().st_size,
+            "metadata": clean_meta,
+            "toc_count": len(toc),
+            "toc": toc[:120],
+            "front_pages": front_snippets,
+            "hint": "Large PDF indexed in TOC-only mode. Use pdf_dump.py --search <query> or --pages <range> to read specific clauses.",
+        }
+    finally:
+        doc.close()
+
+
+def search_pdf(
+    path: str | Path,
+    query: str,
+    *,
+    max_hits: int = 15,
+    context_chars: int = 240,
+) -> dict[str, Any]:
+    """Case-insensitive regex/keyword search across all pages of a PDF."""
+    pdf_path = Path(path)
+    if not pdf_path.is_file():
+        raise FileNotFoundError(f"PDF not found: {pdf_path}")
+    try:
+        rx = re.compile(query, re.I)
+    except re.error:
+        rx = re.compile(re.escape(query), re.I)
+
+    doc = fitz.open(pdf_path)
+    hits: list[dict[str, Any]] = []
+    matched_pages: list[int] = []
+    try:
+        for idx in range(len(doc)):
+            text = re.sub(r"\s+", " ", doc[idx].get_text("text") or "")
+            m = rx.search(text)
+            if not m:
+                continue
+            pno = idx + 1
+            matched_pages.append(pno)
+            if len(hits) < max_hits:
+                start = max(0, m.start() - context_chars // 2)
+                end = min(len(text), m.end() + context_chars // 2)
+                hits.append({"page": pno, "match": m.group(0), "snippet": text[start:end].strip()})
+        return {
+            "file": pdf_path.name,
+            "query": query,
+            "page_count": len(doc),
+            "total_matching_pages": len(matched_pages),
+            "matching_pages": matched_pages[:50],
+            "hits": hits,
+        }
+    finally:
+        doc.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Extract compact text, Markdown tables, revision cues, and selective 150 DPI visual renders from engineering PDFs."
+        description="Extract compact text, Markdown tables, revision cues, TOC index, search hits, and selective 150 DPI visual renders from engineering PDFs."
     )
     parser.add_argument("pdf", type=Path, help="Path to input PDF file")
     parser.add_argument(
         "--json",
         action="store_true",
         help="Emit structured JSON instead of compact Markdown",
+    )
+    parser.add_argument(
+        "--toc-only",
+        action="store_true",
+        help="Fast TOC + front-pages index (recommended for large standards/codebooks)",
+    )
+    parser.add_argument(
+        "--search",
+        type=str,
+        default=None,
+        help="Case-insensitive regex/keyword search returning matched page numbers and snippets",
+    )
+    parser.add_argument(
+        "--pages",
+        type=str,
+        default=None,
+        help="1-indexed page ranges to extract (e.g. '1-3,12,45-48')",
     )
     parser.add_argument(
         "--render-dir",
@@ -713,11 +838,30 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.search:
+        res = search_pdf(args.pdf, args.search)
+        sys.stdout.write(json.dumps(res, indent=2, ensure_ascii=False) + "\n")
+        return 0
+
+    if args.toc_only:
+        res = index_pdf(args.pdf)
+        sys.stdout.write(json.dumps(res, indent=2, ensure_ascii=False) + "\n")
+        return 0
+
+    page_list = None
+    if args.pages:
+        doc = fitz.open(args.pdf)
+        try:
+            page_list = parse_page_spec(args.pages, len(doc))
+        finally:
+            doc.close()
+
     data = dump_pdf(
         args.pdf,
         render_dir=args.render_dir,
         dpi=args.dpi,
         use_pdfplumber_fallback=not args.no_pdfplumber_fallback,
+        pages=page_list,
     )
     if args.json:
         sys.stdout.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")

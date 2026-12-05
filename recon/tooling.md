@@ -65,7 +65,7 @@ Run directly on real workspace input files from `.ple_tasks_safe/tasks/` (zero g
 | **DOCX** | `RFI-031_Response_Weather_Basis_and_Setpoints...docx` (`heat-rejection-lcc`) | 37.0 KB | 0.01 s | 1,476 | **771** | **1.9×** | ok |
 | **EML** | `DSR_Ph3_internal_design_coordination.eml` (`engineers-estimate-check`) | 8.6 KB | 0.00 s | 2,809 | 2,847 | 1.0× | ok |
 
-### Crucial Phase 2 Optimization Rules Revealed by Real Files
-1. **Large PDFs (> 15 pages, e.g., 200-page UFC standards):** Never full-dump into context (`136k` tokens & `25.6s`). Emit **TOC + section-heading index + page count** (~500 tokens, <0.5 s) during ingestion and give the agent an on-demand `pdf_search(path, query)` / `pdf_pages(path, start, end)` tool.
-2. **Large IFCs (> 200 elements, e.g., 25 MB `L1_HW_IFC.ifc`):** Even at 107× compression, listing every element takes ~100k tokens. Default ingestion to `max_elements=150` (spatial tree + class counts + bounding summary, ~3k tokens) plus an on-demand `ifc_query(class=..., storey=...)` tool.
-3. **Add `.sec` (SpecsIntact) & `.png` (Drawing Sheet) Support:** Track A revealed 45 `.sec` files (`division-26-specifications`) and 34 `.png` drawing sheets (`data-hall-device-takeoff`, `data-hall-mep-routing*`).
+### Parser Upgrades Implemented & Verified on Real Dev Files (2026-12-05, `10/10` pytest passing)
+1. **TOC-First PDF Indexing & Search (`pdf_dump.py` `--toc-only`, `--search`, `--pages`):** `UFC_3-301-01` (2.6 MB) dropped from **`25.64 s` / `136,550` tokens → `0.045 s` / `4,445` tokens** (**570× faster, 30.7× fewer tokens**), with `search_pdf("diaphragm")` returning 22 matched pages in `0.532 s` (`1,593` tokens). `workspace_index.py` auto-switches to TOC mode for any PDF > 15 pages.
+2. **Bounded IFC Summary & On-Demand Query (`ifc_dump.py` `--max-elements 150`, `--storey`, `--name`):** 25.3 MB `L1_HW_IFC.ifc` dropped from `10.68M` raw / `99,882` full-compact → **`33,975` tokens in `0.772 s`** (**314× compression**), with `query_ifc()` filtering by class, storey, and name substring.
+3. **UFGS SpecsIntact `.SEC` Parser (`tools/parsers/sec_dump.py`, 0 MB stdlib XML):** Real `26 05 19.00 10.SEC` parsed in **`0.004 s`**, compressing **`18,017 → 2,518` tokens (7.2×)** while extracting section metadata, superseding cues, 13 referenced standards (`<RID>`), and 14 submittals (`<SUB>`). Wired into `workspace_index.py`.

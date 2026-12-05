@@ -947,18 +947,48 @@ def format_compact(data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def query_ifc(
+    path: str | Path,
+    *,
+    ifc_classes: set[str] | None = None,
+    storey: str | None = None,
+    name_substr: str | None = None,
+    max_elements: int = 150,
+) -> dict[str, Any]:
+    """Targeted IFC query helper for large models (filters by class, storey, name)."""
+    data = dump_ifc(path, max_elements=None, class_filter=ifc_classes)
+    elems = data.get("elements", [])
+    if storey:
+        s_low = storey.lower()
+        elems = [e for e in elems if s_low in str(e.get("storey", "")).lower()]
+    if name_substr:
+        n_low = name_substr.lower()
+        elems = [
+            e for e in elems
+            if n_low in str(e.get("name", "")).lower() or n_low in str(e.get("type", "")).lower()
+        ]
+    data["query_matched_elements"] = len(elems)
+    if len(elems) > max_elements:
+        data["elements_truncated_to"] = max_elements
+        elems = elems[:max_elements]
+    data["elements"] = elems
+    return data
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compact IFC2X3/IFC4 model dumper for PLE agents.")
     parser.add_argument("ifc_file", type=Path, help="Path to input .ifc STEP model")
     parser.add_argument("--json", action="store_true", help="Emit JSON instead of compact text table")
     parser.add_argument("--pretty", action="store_true", help="Indent JSON output (with --json)")
-    parser.add_argument("--max-elements", type=int, default=None, help="Cap number of element rows")
+    parser.add_argument("--max-elements", type=int, default=150, help="Cap number of element rows (default: 150; use 0 for unlimited)")
     parser.add_argument(
         "--classes",
         type=str,
         default=None,
         help="Comma-separated IFC classes to include (e.g. IfcColumn,IfcPipeSegment)",
     )
+    parser.add_argument("--storey", type=str, default=None, help="Filter elements by storey name substring")
+    parser.add_argument("--name", type=str, default=None, help="Filter elements by name/type substring")
     parser.add_argument(
         "--occ-bbox",
         action="store_true",
@@ -969,12 +999,22 @@ def main(argv: list[str] | None = None) -> int:
     cls_filter = (
         {c.strip() for c in args.classes.split(",") if c.strip()} if args.classes else None
     )
-    data = dump_ifc(
-        args.ifc_file,
-        max_elements=args.max_elements,
-        class_filter=cls_filter,
-        use_occ_bbox=args.occ_bbox,
-    )
+    cap = None if args.max_elements == 0 else args.max_elements
+    if args.storey or args.name:
+        data = query_ifc(
+            args.ifc_file,
+            ifc_classes=cls_filter,
+            storey=args.storey,
+            name_substr=args.name,
+            max_elements=cap or 10000,
+        )
+    else:
+        data = dump_ifc(
+            args.ifc_file,
+            max_elements=cap,
+            class_filter=cls_filter,
+            use_occ_bbox=args.occ_bbox,
+        )
     if args.json:
         if args.pretty:
             print(json.dumps(data, indent=2))

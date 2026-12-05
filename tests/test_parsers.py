@@ -21,6 +21,7 @@ import doc_email_dump
 import dxf_dump
 import ifc_dump
 import pdf_dump
+import sec_dump
 import workspace_index
 import xlsx_dump
 
@@ -107,3 +108,50 @@ def test_workspace_index_routes_all_families(tmp_path: Path):
     assert "plan_rev2.dxf" in idx["files_with_revision_cues"]
     assert "spec_addendum2.pdf" in idx["files_with_revision_cues"]
     assert "memo_rev1.docx" in idx["files_with_revision_cues"]
+
+
+def test_pdf_toc_index_search_and_page_slice(tmp_path: Path):
+    p = tmp_path / "spec.pdf"
+    bench_parsers.make_pdf(p)
+    idx = pdf_dump.index_pdf(p)
+    assert idx["mode"] == "toc_index"
+    assert idx["page_count"] == 7
+
+    hits = pdf_dump.search_pdf(p, "THHN/THWN-2")
+    assert hits["total_matching_pages"] >= 1
+    assert len(hits["hits"]) >= 1
+
+    sliced = pdf_dump.dump_pdf(p, pages=[2])
+    assert len(sliced["pages"]) == 1
+    assert sliced["pages"][0]["page"] == 2
+
+
+def test_ifc_query_filters_by_class_and_storey(tmp_path: Path):
+    p = tmp_path / "campus.ifc"
+    bench_parsers.make_ifc(p)
+    res = ifc_dump.query_ifc(p, ifc_classes={"IfcColumn"}, storey="Level 1", max_elements=10)
+    assert res["query_matched_elements"] == 30
+    assert len(res["elements"]) == 10
+    assert all(e["cls"] == "IfcColumn" for e in res["elements"])
+
+
+def test_sec_dump_parses_ufgs_xml(tmp_path: Path):
+    p = tmp_path / "26 05 19.SEC"
+    p.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>'
+        "<SEC><HDR>Superseding UFGS-26 05 19 (2022) <PRA>USACE</PRA></HDR>"
+        "<SCN>SECTION 26 05 19</SCN><STL>INSULATED WIRE AND CABLE</STL><DTE>02/26</DTE>"
+        "<PRT><TTL>PART 1 GENERAL</TTL><SPT><TTL>1.1 REFERENCES</TTL>"
+        "<TXT>Comply with <RID>NFPA 70</RID> and submit <SUB>Conductor Test Reports</SUB>.</TXT>"
+        "</SPT></PRT></SEC>",
+        encoding="utf-8",
+    )
+    data = sec_dump.dump_sec(p)
+    assert data["section"] == "SECTION 26 05 19"
+    assert data["preparing_activity"] == "USACE"
+    assert "NFPA 70" in data["references"]
+    assert "Conductor Test Reports" in data["submittals"]
+    assert len(data["supersedes"]) == 1
+    compact = sec_dump.format_compact(data)
+    assert "INSULATED WIRE AND CABLE" in compact
+

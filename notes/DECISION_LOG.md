@@ -33,27 +33,22 @@ All non-trivial choices are recorded here with options, recommendation, final de
 ---
 
 ### DEC-004: Starter Scaffold Choice (`custom-openai` over `minimal` for `ple-harness/`)
-- **Date:** 2026-12-04
-- **Status:** Proposed (Implemented as initial baseline scaffold; reversible)
+- **Date:** 2026-12-04 (Approved 2026-12-05)
+- **Status:** Approved & Implemented (Dom)
 - **Context:** `ple/sample_submissions/` provides `minimal` (<250 LOC, no MCP tools, no streaming) and `custom-openai` (`serve.py` + `taskbridge.py`, adds `edit_file`, MCP `mcp_find`/`mcp_call` support for the 12 world-app rubric tasks, streaming to avoid 30-min egress idle drops, Claude `cache_control` breakpoints, and Gemini thought-signature preservation).
-- **Recommendation:** Use `custom-openai` (`model_api: google-cloud/gemini-3.8-flash` default) as the root starter inside `ple-harness/`, while still benchmarking untouched `ple/sample_submissions/minimal` and `ple/sample_submissions/plan-verify` in Track C as specified in `PLE_BASELINE_SPEC.md`.
-- **Decision & Rationale:** *Awaiting Dom's confirmation (zero cost; trivial to swap).*
+- **Decision & Rationale:** Approved by Dom — keep `custom-openai` as the root scaffold of `ple-harness/`, while still benchmarking untouched `ple/sample_submissions/minimal` and `ple/sample_submissions/plan-verify` in Track C.
 
 ---
 
 ### DEC-005: Track C Dev Subset (6 Tasks) & Model/Judge Budget Gate
-- **Date:** 2026-12-04
-- **Status:** Proposed (Awaiting Dom before ANY paid API call)
+- **Date:** 2026-12-04 (Approved 2026-12-05)
+- **Status:** Approved (Dom)
 - **Context:** From `ple/eval/dev_set.yaml`, the 29 dev tasks split into 4 Structural, 9 Civil, 9 Electrical, 7 Mechanical; and 12 `checks`, 14 `rubric` (12 with heavy ~17 GB MCP world apps, 2 file-only), and 3 `checks-judge`.
-- **Proposed 6-Task Track C Subset (spans all 4 disciplines, all 3 grading types, and major deliverable formats):**
+- **Approved 6-Task Track C Subset:**
   1. `wind-diaphragm-shear` — **Structural** · `checks` · `submission.zip` calculation package
   2. `data-center-site-model` — **Civil** · `checks` · `model.ifc` BIM layout
   3. `foundation-strategy` — **Civil** · `checks-judge` · `submission.zip` (geotech + schedule + constraint register)
   4. `lv-cable-sizing` — **Electrical** · `checks-judge` · `submission.zip` (wire schedule + ampacity + cost optimization + constraint register)
-  5. `fire-test-validation-memo` — **Mechanical** · `rubric` (lightweight `/app/files/`, no 17 GB world image needed for fast iteration!) · `.docx` memo + `final_message`
-  6. `pre-application-capacity-response` — **Electrical** · `rubric` (exercises MCP `/app/tools/.apps_data/` world apps!)
-- **Model Options for Track C:**
-  1. **Local `gemma-4-26b` (`Gemma 4 26B A4B` MoE!) on Windows RTX 5070 (12 GB) + RTX 5060 (8 GB):** 26B total / 4B active fits in ~15 GB at 4-bit quantization across 20 GB VRAM — **\$0 API cost** for harness + local judge!
-  2. **`google-cloud/gemini-3.8-flash` (or `gemini/gemini-3.8-flash` locally):** Cheapest cloud model with 1M context and native tool calling; fast baseline + 3× noise floor check for a few dollars total.
-- **Recommendation:** Test Option 1 (`Gemma 4 26B A4B` locally on Windows) first for \$0 iteration; if tool-calling or context limits bottleneck diagnosis, run Option 2 (`gemini-3.8-flash`) with a strict **\$15 hard cap** on the 6-task subset.
-- **Decision & Rationale:** *Pending Dom's approval.*
+  5. `fire-test-validation-memo` — **Mechanical** · `rubric` (lightweight `/app/files/`) · `.docx` memo + `final_message`
+  6. `pre-application-capacity-response` — **Electrical** · `rubric` (exercises MCP `/app/tools/.apps_data/` world apps)
+- **Decision & Rationale:** Approved by Dom — test **\$0 local `Gemma 4 26B A4B`** on the Windows RTX 5070 + RTX 5060 box first; if tool-calling or context limits bottleneck diagnosis, fall back to `gemini-3.8-flash` with a strict **\$15 hard cap** on the 6-task subset.
