@@ -9,7 +9,7 @@ gradient clipping & accumulation, early stopping on validation log loss, tempera
 from __future__ import annotations
 
 import contextlib
-import copy
+import gc
 import json
 import logging
 from collections.abc import Callable
@@ -172,15 +172,25 @@ class FittedStreaming:
         indices: np.ndarray,
         batch_size: int,
     ) -> np.ndarray:
-        self.model.eval()
         dev = torch.device(self.device)
+        moved = next(self.model.parameters(), None)
+        was_cpu = moved is not None and moved.device.type == "cpu" and dev.type != "cpu"
+        if was_cpu:
+            self.model.to(dev)
+        self.model.eval()
         chunks: list[np.ndarray] = []
-        for start in range(0, len(indices), batch_size):
-            idx = indices[start : start + batch_size]
-            batch = _to_device(dataset.get_batch(idx), dev)
-            batch = _apply_scaler(batch, self.scaler)
-            out = _forward_model(self.model, batch).float().cpu().numpy().astype(np.float64)
-            chunks.append(out)
+        try:
+            for start in range(0, len(indices), batch_size):
+                idx = indices[start : start + batch_size]
+                batch = _apply_scaler(dataset.get_batch(idx), self.scaler)
+                batch = _to_device(batch, dev)
+                out = _forward_model(self.model, batch).float().cpu().numpy().astype(np.float64)
+                chunks.append(out)
+        finally:
+            if was_cpu:
+                self.model.to("cpu")
+                if dev.type == "cuda":
+                    torch.cuda.empty_cache()
         if not chunks:
             return np.zeros((0, NUM_CLASSES), dtype=np.float64)
         return np.concatenate(chunks, axis=0)
@@ -223,6 +233,7 @@ def train_streaming_one(
     *,
     batch_size: int | None = None,
     use_scaler: bool = True,
+    scaler: StreamingScaler | None = None,
     resources_cfg: ResourcesCfg | None = None,
     clock: Callable[[], datetime] | None = None,
 ) -> FittedStreaming:
@@ -236,7 +247,10 @@ def train_streaming_one(
     dev = torch.device(plan.device)
     y_cls = np.asarray(y, dtype=np.int64) + 1
 
-    scaler = StreamingScaler.fit_batches(dataset, inner.fit, bs) if use_scaler else None
+    if use_scaler and scaler is None:
+        scaler = StreamingScaler.fit_batches(dataset, inner.fit, bs)
+    elif not use_scaler:
+        scaler = None
     model = build_model().to(dev)
     opt = torch.optim.AdamW(
         model.parameters(),
@@ -261,7 +275,7 @@ def train_streaming_one(
         opt.zero_grad(set_to_none=True)
         for step, start in enumerate(range(0, len(order), bs)):
             idx = order[start : start + bs]
-            batch = _apply_scaler(_to_device(dataset.get_batch(idx), dev), scaler)
+            batch = _to_device(_apply_scaler(dataset.get_batch(idx), scaler), dev)
             yb = torch.as_tensor(y_cls[idx], dtype=torch.int64, device=dev)
             with cast():
                 logits = _forward_model(model, batch).float()
@@ -279,7 +293,7 @@ def train_streaming_one(
         with torch.no_grad(), cast():
             for start in range(0, len(inner.val), bs):
                 idx = inner.val[start : start + bs]
-                batch = _apply_scaler(_to_device(dataset.get_batch(idx), dev), scaler)
+                batch = _to_device(_apply_scaler(dataset.get_batch(idx), scaler), dev)
                 yb = torch.as_tensor(y_cls[idx], dtype=torch.int64, device=dev)
                 logits = _forward_model(model, batch).float()
                 val_loss_sum += float(nn.functional.cross_entropy(logits, yb, reduction="sum"))
@@ -288,14 +302,17 @@ def train_streaming_one(
         hist.append(val_loss)
         if val_loss < best - ms.min_delta:
             best, best_epoch, bad = val_loss, epoch, 0
-            best_state = copy.deepcopy(model.state_dict())
+            # Keep best checkpoint on CPU so large input layers don't double GPU VRAM usage.
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         else:
             bad += 1
             if bad >= ms.patience:
                 break
 
     if best_state is not None:
-        model.load_state_dict(best_state)
+        model.load_state_dict({k: v.to(dev) for k, v in best_state.items()})
+        del best_state
+    del opt
     fitted = FittedStreaming(
         model=model,
         scaler=scaler,
@@ -306,6 +323,11 @@ def train_streaming_one(
     if len(inner.cal) and ms.calibration == "temperature":
         cal_logits = fitted.logits_for(dataset, inner.cal, bs)
         fitted.temperature = fit_temperature(cal_logits, y_cls[inner.cal])
+    # Offload finished seed to CPU so multi-seed ensembles don't stack weights in VRAM.
+    if dev.type == "cuda":
+        fitted.model.to("cpu")
+        gc.collect()
+        torch.cuda.empty_cache()
     return fitted
 
 
@@ -322,7 +344,9 @@ def train_streaming_seeds(
     use_scaler: bool = True,
     resources_cfg: ResourcesCfg | None = None,
 ) -> list[FittedStreaming]:
-    """Train ``ms.seeds`` independent seeds on the same fold."""
+    """Train ``ms.seeds`` independent seeds on the same fold (fitting scaler once per fold)."""
+    bs = batch_size or ms.batch_size
+    shared_scaler = StreamingScaler.fit_batches(dataset, inner.fit, bs) if use_scaler else None
     return [
         train_streaming_one(
             build_model,
@@ -334,6 +358,7 @@ def train_streaming_seeds(
             base_seed + k,
             batch_size=batch_size,
             use_scaler=use_scaler,
+            scaler=shared_scaler,
             resources_cfg=resources_cfg,
         )
         for k in range(ms.seeds)
