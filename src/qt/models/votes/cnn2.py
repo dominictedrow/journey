@@ -1,0 +1,427 @@
+"""Phase 9b CNN #2 vote model: Asset × PIT closed-vocab keyword table (D-083).
+
+Builds a 5-channel 2D tensor ``(5, H=N_assets, W=M_keywords)`` over a rolling ``window_days``
+window (default 5 days) from filtered news/article digests:
+  - ch 0: ``article_count``
+  - ch 1: ``sentiment_weighted_count``
+  - ch 2: ``tfidf_sum``
+  - ch 3: ``max_abs_sentiment``
+  - ch 4: ``recency_weighted_count``
+
+Rows are ordered with equity assets sorted by ``(gics_sector, ticker)`` followed by a crypto
+block appended below (when ``include_crypto_rows=True``). A ``market_flag`` input
+(``0.0`` = equity, ``1.0`` = crypto) conditions the classification head so a single model
+produces both ``equity`` and ``crypto`` 3-class market-level softmax votes.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from qt.common.config import VoteCnn2Cfg
+
+CNN2_NUM_CHANNELS = 5
+CNN2_CHANNEL_NAMES: tuple[str, ...] = (
+    "article_count",
+    "sentiment_weighted_count",
+    "tfidf_sum",
+    "max_abs_sentiment",
+    "recency_weighted_count",
+)
+NUM_CLASSES = 3
+
+
+@dataclass(frozen=True)
+class AssetMeta:
+    """Asset metadata used to establish deterministic CNN #2 row ordering."""
+
+    asset_id: int
+    ticker: str
+    asset_class: str  # "equity" | "crypto" | ...
+    gics_sector: str | None = None
+
+
+@dataclass(frozen=True)
+class ArticleDigestRecord:
+    """Single filtered article / LLM digest record aligned to a panel day index."""
+
+    day_idx: int
+    asset_ids: Sequence[int]
+    keywords: Sequence[str]
+    sentiment: float  # in [-1, 1]
+
+
+def order_cnn2_assets(
+    assets: Sequence[AssetMeta],
+    include_crypto_rows: bool = True,
+) -> list[AssetMeta]:
+    """Order equity rows by ``(gics_sector or 'ZZZ', ticker)`` then append crypto rows."""
+    equities: list[AssetMeta] = []
+    cryptos: list[AssetMeta] = []
+    for asset in assets:
+        if asset.asset_class.lower() == "crypto":
+            cryptos.append(asset)
+        else:
+            equities.append(asset)
+
+    equities.sort(key=lambda a: (a.gics_sector or "ZZZ", a.ticker))
+    if not include_crypto_rows:
+        return equities
+    cryptos.sort(key=lambda a: a.ticker)
+    return equities + cryptos
+
+
+def _clean_keywords(keywords: Sequence[str]) -> list[str]:
+    return [k.strip() for k in keywords if k and k.strip()]
+
+
+@dataclass(frozen=True)
+class ClosedKeywordVocab:
+    """Point-in-time closed keyword vocabulary fit strictly on train-fold digests."""
+
+    terms: list[str]
+    term_to_idx: dict[str, int]
+    idf: np.ndarray  # (W,) float32
+
+    def __len__(self) -> int:
+        return len(self.terms)
+
+    @classmethod
+    def fit(
+        cls,
+        records: Sequence[ArticleDigestRecord | Sequence[str]],
+        top_k: int,
+        y: Sequence[int] | np.ndarray | None = None,
+        *,
+        min_df: int = 1,
+    ) -> ClosedKeywordVocab:
+        """Fit a closed top-K vocabulary and IDF strictly on train-fold records.
+
+        Uses multi-class Pearson chi² relevance against ``y`` when provided (and non-constant),
+        falling back to document frequency otherwise.
+        """
+        if top_k < 1:
+            raise ValueError(f"top_k must be >= 1, got {top_k}")
+        if min_df < 1:
+            raise ValueError(f"min_df must be >= 1, got {min_df}")
+
+        n_docs = len(records)
+        if n_docs == 0:
+            return cls(terms=[], term_to_idx={}, idf=np.zeros(0, dtype=np.float32))
+
+        doc_term_sets: list[set[str]] = []
+        df_counts: Counter[str] = Counter()
+        for rec in records:
+            kws = rec.keywords if isinstance(rec, ArticleDigestRecord) else rec
+            uniq = set(_clean_keywords(kws))
+            doc_term_sets.append(uniq)
+            df_counts.update(uniq)
+
+        candidates = [t for t, df in df_counts.items() if df >= min_df]
+        if not candidates:
+            return cls(terms=[], term_to_idx={}, idf=np.zeros(0, dtype=np.float32))
+
+        use_chi2 = False
+        y_idx: np.ndarray | None = None
+        n_classes = 0
+        if y is not None:
+            y_arr = np.asarray(y)
+            if len(y_arr) != n_docs:
+                raise ValueError(f"y length ({len(y_arr)}) must match records ({n_docs})")
+            classes, y_idx = np.unique(y_arr, return_inverse=True)
+            n_classes = len(classes)
+            use_chi2 = n_classes >= 2
+
+        if use_chi2 and y_idx is not None:
+            cand_to_col = {t: i for i, t in enumerate(candidates)}
+            o1 = np.zeros((len(candidates), n_classes), dtype=np.float64)
+            for doc_i, uniq in enumerate(doc_term_sets):
+                c = int(y_idx[doc_i])
+                for t in uniq:
+                    col = cand_to_col.get(t)
+                    if col is not None:
+                        o1[col, c] += 1.0
+
+            n_c = np.bincount(y_idx, minlength=n_classes).astype(np.float64)
+            df_vec = o1.sum(axis=1)  # (V,)
+            o0 = n_c[None, :] - o1
+
+            p_c = n_c / float(n_docs)
+            e1 = df_vec[:, None] * p_c[None, :]
+            e0 = (float(n_docs) - df_vec)[:, None] * p_c[None, :]
+
+            chi2_1 = np.where(e1 > 0.0, (o1 - e1) ** 2 / np.where(e1 > 0.0, e1, 1.0), 0.0)
+            chi2_0 = np.where(e0 > 0.0, (o0 - e0) ** 2 / np.where(e0 > 0.0, e0, 1.0), 0.0)
+            scores = (chi2_1 + chi2_0).sum(axis=1)
+
+            order = sorted(
+                range(len(candidates)),
+                key=lambda i: (-float(scores[i]), -df_counts[candidates[i]], candidates[i]),
+            )
+            terms = [candidates[i] for i in order[:top_k]]
+        else:
+            candidates.sort(key=lambda t: (-df_counts[t], t))
+            terms = candidates[:top_k]
+
+        term_to_idx = {t: i for i, t in enumerate(terms)}
+        idf = np.array(
+            [math.log((n_docs + 1.0) / (df_counts[t] + 1.0)) + 1.0 for t in terms],
+            dtype=np.float32,
+        )
+        return cls(terms=terms, term_to_idx=term_to_idx, idf=idf)
+
+    def save(self, path: Path) -> None:
+        """Atomically serialize the frozen vocabulary to JSON."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "terms": list(self.terms),
+            "idf": [float(v) for v in self.idf],
+        }
+        tmp = path.with_name(f"{path.name}.tmp{os.getpid()}")
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        tmp.replace(path)
+
+    @classmethod
+    def load(cls, path: Path) -> ClosedKeywordVocab:
+        """Load a frozen vocabulary from JSON."""
+        data = json.loads(path.read_text(encoding="utf-8"))
+        terms = [str(t) for t in data["terms"]]
+        idf = np.asarray(data["idf"], dtype=np.float32)
+        if len(terms) != len(idf):
+            raise ValueError(f"vocab terms ({len(terms)}) != idf length ({len(idf)})")
+        term_to_idx = {t: i for i, t in enumerate(terms)}
+        return cls(terms=terms, term_to_idx=term_to_idx, idf=idf)
+
+
+class Cnn2VoteDataset:
+    """Streaming dataset producing 5-channel ``(5, H, W)`` rolling-window news grids."""
+
+    def __init__(
+        self,
+        vocab: ClosedKeywordVocab,
+        ordered_assets: Sequence[AssetMeta],
+        records_by_day: dict[int, list[ArticleDigestRecord]],
+        day_indices: Sequence[int] | np.ndarray,
+        markets: Sequence[str],
+        window_days: int = 5,
+        decay_half_life: float = 2.0,
+    ) -> None:
+        if len(day_indices) != len(markets):
+            raise ValueError(
+                f"day_indices ({len(day_indices)}) and markets ({len(markets)}) must match"
+            )
+        if window_days < 1:
+            raise ValueError(f"window_days must be >= 1, got {window_days}")
+        if decay_half_life <= 0.0:
+            raise ValueError(f"decay_half_life must be > 0, got {decay_half_life}")
+
+        self.vocab = vocab
+        self.ordered_assets = list(ordered_assets)
+        self.records_by_day = records_by_day
+        self.day_indices = np.asarray(day_indices, dtype=np.int64)
+        self.markets = list(markets)
+        self.window_days = int(window_days)
+        self.decay_half_life = float(decay_half_life)
+        self._asset_to_row = {a.asset_id: i for i, a in enumerate(self.ordered_assets)}
+
+    def __len__(self) -> int:
+        return int(len(self.day_indices))
+
+    def _build_grid(self, day_idx: int) -> np.ndarray:
+        n_rows = len(self.ordered_assets)
+        n_cols = len(self.vocab.terms)
+        grid = np.zeros((CNN2_NUM_CHANNELS, n_rows, n_cols), dtype=np.float32)
+        if n_rows == 0 or n_cols == 0:
+            return grid
+
+        start_day = day_idx - self.window_days + 1
+        term_to_idx = self.vocab.term_to_idx
+        idf = self.vocab.idf
+        asset_to_row = self._asset_to_row
+        half_life = self.decay_half_life
+
+        for d in range(start_day, day_idx + 1):
+            recs = self.records_by_day.get(d)
+            if not recs:
+                continue
+            for rec in recs:
+                # Strict PIT guard: ignore anything outside [start_day, day_idx]
+                if rec.day_idx > day_idx or rec.day_idx < start_day:
+                    continue
+                rows = [asset_to_row[aid] for aid in set(rec.asset_ids) if aid in asset_to_row]
+                if not rows:
+                    continue
+                cleaned = _clean_keywords(rec.keywords)
+                doc_len = len(cleaned)
+                if doc_len == 0:
+                    continue
+
+                kw_counts: dict[int, int] = {}
+                for kw in cleaned:
+                    col = term_to_idx.get(kw)
+                    if col is not None:
+                        kw_counts[col] = kw_counts.get(col, 0) + 1
+                if not kw_counts:
+                    continue
+
+                sent = float(rec.sentiment)
+                abs_sent = abs(sent)
+                age_days = float(day_idx - rec.day_idx)
+                recency = 0.5 ** (age_days / half_life)
+
+                for col, cnt in kw_counts.items():
+                    tfidf = (cnt / float(doc_len)) * float(idf[col])
+                    for row in rows:
+                        grid[0, row, col] += 1.0
+                        grid[1, row, col] += sent
+                        grid[2, row, col] += tfidf
+                        if abs_sent > grid[3, row, col]:
+                            grid[3, row, col] = abs_sent
+                        grid[4, row, col] += recency
+
+        return grid
+
+    def get_batch(self, indices: np.ndarray) -> dict[str, torch.Tensor]:
+        idx_arr = np.asarray(indices, dtype=np.int64)
+        bsz = len(idx_arr)
+        n_rows = len(self.ordered_assets)
+        n_cols = len(self.vocab.terms)
+        x = np.zeros((bsz, CNN2_NUM_CHANNELS, n_rows, n_cols), dtype=np.float32)
+        flags = np.zeros((bsz,), dtype=np.float32)
+
+        for b, i in enumerate(idx_arr):
+            ii = int(i)
+            x[b] = self._build_grid(int(self.day_indices[ii]))
+            flags[b] = 1.0 if self.markets[ii].lower() == "crypto" else 0.0
+
+        return {
+            "x": torch.from_numpy(x),
+            "market_flag": torch.from_numpy(flags),
+        }
+
+
+def _make_activation(name: str) -> nn.Module:
+    if name == "gelu":
+        return nn.GELU()
+    if name == "relu":
+        return nn.ReLU()
+    if name == "tanh":
+        return nn.Tanh()
+    raise ValueError(f"unsupported activation: {name!r}")
+
+
+class _SpatialLayerNorm(nn.Module):
+    """Channel-wise LayerNorm over ``(B, C, H, W)`` tensors (spatial-size agnostic)."""
+
+    def __init__(self, num_channels: int) -> None:
+        super().__init__()
+        self.norm = nn.LayerNorm(num_channels)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.norm(x.permute(0, 2, 3, 1)).permute(0, 3, 1, 2)
+
+
+class _ConvBlock(nn.Module):
+    def __init__(
+        self,
+        c_in: int,
+        c_out: int,
+        kernel: int,
+        pool: int,
+        activation: str,
+    ) -> None:
+        super().__init__()
+        self.conv = nn.Conv2d(c_in, c_out, kernel_size=kernel, padding=kernel // 2)
+        self.norm = _SpatialLayerNorm(c_out)
+        self.act = _make_activation(activation)
+        self.pool = int(pool)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = self.act(self.norm(self.conv(x)))
+        if self.pool > 1:
+            kh = self.pool if x.shape[-2] >= self.pool else 1
+            kw = self.pool if x.shape[-1] >= self.pool else 1
+            if kh > 1 or kw > 1:
+                x = F.max_pool2d(x, kernel_size=(kh, kw), ceil_mode=True)
+        return x
+
+
+class VoteCnn2(nn.Module):
+    """4-block 2D CNN with Spatial Pyramid Pooling and market-flag conditioning."""
+
+    def __init__(
+        self,
+        in_channels: int = CNN2_NUM_CHANNELS,
+        cfg: VoteCnn2Cfg | None = None,
+        dropout: float = 0.1,
+    ) -> None:
+        super().__init__()
+        if cfg is None:
+            raise ValueError("cfg (VoteCnn2Cfg) is required")
+        self.cfg = cfg
+        self.in_channels = int(in_channels)
+
+        blocks: list[nn.Module] = []
+        c_prev = self.in_channels
+        for c_out in cfg.channels:
+            blocks.append(_ConvBlock(c_prev, int(c_out), cfg.kernel, cfg.pool, cfg.activation))
+            c_prev = int(c_out)
+        self.blocks = nn.ModuleList(blocks)
+
+        self.use_spp = bool(cfg.use_spp)
+        self.spp_levels = tuple(int(lvl) for lvl in cfg.spp_levels)
+        if self.use_spp:
+            pooled_dim = c_prev * sum(lvl * lvl for lvl in self.spp_levels)
+        else:
+            pooled_dim = c_prev * 2
+
+        head_dim = int(cfg.channels[-1])
+        self.head = nn.Sequential(
+            nn.Linear(pooled_dim + 1, head_dim),
+            _make_activation(cfg.activation),
+            nn.Dropout(dropout),
+            nn.Linear(head_dim, NUM_CLASSES),
+        )
+        self._init_weights(cfg.init)
+
+    def _init_weights(self, init_mode: str) -> None:
+        for m in self.modules():
+            if isinstance(m, (nn.Conv2d, nn.Linear)):
+                if init_mode == "xavier_normal":
+                    nn.init.xavier_normal_(m.weight)
+                elif init_mode == "kaiming_normal":
+                    nn.init.kaiming_normal_(m.weight, nonlinearity="relu")
+                else:
+                    raise ValueError(f"unsupported init mode: {init_mode!r}")
+                if m.bias is not None:
+                    nn.init.zeros_(m.bias)
+
+    def forward(self, x: torch.Tensor, market_flag: torch.Tensor) -> torch.Tensor:
+        h = x
+        for block in self.blocks:
+            h = block(h)
+
+        if self.use_spp:
+            parts = [
+                F.adaptive_max_pool2d(h, output_size=(lvl, lvl)).flatten(1)
+                for lvl in self.spp_levels
+            ]
+            pooled = torch.cat(parts, dim=1)
+        else:
+            avg_p = F.adaptive_avg_pool2d(h, output_size=(1, 1)).flatten(1)
+            max_p = F.adaptive_max_pool2d(h, output_size=(1, 1)).flatten(1)
+            pooled = torch.cat([avg_p, max_p], dim=1)
+
+        flag = market_flag.reshape(pooled.shape[0], 1).to(dtype=pooled.dtype, device=pooled.device)
+        return self.head(torch.cat([pooled, flag], dim=1))

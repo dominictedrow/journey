@@ -1,0 +1,1119 @@
+"""Unified Phase 9 vote job CLI, walk-forward OOF trainer, and live runner wiring (D-083, D-085).
+
+Supports all 5 vote slots:
+  - ``mlp``         (``vote_mlp``)         — 5d numeric MLP
+  - ``cnn1``        (``vote_cnn1``)        — 64d 2D numeric CNN
+  - ``polymarket``  (``vote_polymarket``)  — 5d Polymarket macro-bucket + numeric MLP
+  - ``transformer`` (``vote_transformer``) — 64d numeric + variable-length digest word Transformer
+  - ``cnn2``        (``vote_cnn2``)        — 5d Asset x closed-vocab keyword 2D CNN
+
+Usage:
+    python -m qt.models.votes.job --slot mlp --build-panel --fit
+    python -m qt.models.votes.job --slot cnn2 --fit --allow-short-history
+    python -m qt.models.votes.job --slot mlp --score --version 1 --run-id live_1 \
+        --asof 2026-01-15T23:30:00Z
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import psycopg
+import torch
+from torch import nn
+
+from qt.common.config import (
+    Settings,
+    VoteCnn1Cfg,
+    VoteCnn2Cfg,
+    VoteMlpCfg,
+    VotePolymarketCfg,
+    VoteTransformerCfg,
+)
+from qt.common.paths import REPO_ROOT
+from qt.features.polymarket import compute_polymarket_features
+from qt.models import registry
+from qt.models.slots import MARKETS
+from qt.models.train.device import detect
+from qt.models.train.resources import check_start
+from qt.models.train.split import inner_split
+from qt.models.train.streaming import (
+    FittedStreaming,
+    StreamingDataset,
+    StreamingScaler,
+    predict_streaming_ensemble,
+    train_streaming_seeds,
+)
+from qt.models.votes import VoteRunner, register_vote_runner
+from qt.models.votes.cnn1 import Cnn1VoteDataset, VoteCnn1, compute_correlation_row_order
+from qt.models.votes.cnn2 import (
+    CNN2_NUM_CHANNELS,
+    ArticleDigestRecord,
+    AssetMeta,
+    ClosedKeywordVocab,
+    Cnn2VoteDataset,
+    VoteCnn2,
+    order_cnn2_assets,
+)
+from qt.models.votes.data import (
+    VotePanel,
+    VoteTargets,
+    build_vote_panel_from_db,
+    load_market_cash_targets,
+    open_vote_panel,
+)
+from qt.models.votes.eval import evaluate_oof_votes, write_live_votes, write_oof_votes
+from qt.models.votes.mlp import MlpVoteDataset, VoteMlp
+from qt.models.votes.polymarket import (
+    DAYS_PER_MONTH,
+    PolymarketVoteDataset,
+    VotePolymarket,
+    check_polymarket_history_months,
+)
+from qt.models.votes.transformer import (
+    DigestWordTokens,
+    TransformerVoteDataset,
+    VoteTransformer,
+)
+from qt.validation.holdout import in_holdout
+from qt.validation.splits import build_oof, walk_forward
+
+log = logging.getLogger(__name__)
+
+SUPPORTED_SLOTS: tuple[str, ...] = ("mlp", "cnn1", "polymarket", "transformer", "cnn2")
+SLOT_MODEL_NAMES: dict[str, str] = {
+    "mlp": "vote_mlp",
+    "cnn1": "vote_cnn1",
+    "polymarket": "vote_polymarket",
+    "transformer": "vote_transformer",
+    "cnn2": "vote_cnn2",
+}
+
+
+def model_name_for_slot(slot: str) -> str:
+    """Return canonical ``model_registry`` name for a vote slot."""
+    if slot not in SLOT_MODEL_NAMES:
+        raise ValueError(f"unsupported vote slot {slot!r}; expected one of {SUPPORTED_SLOTS}")
+    return SLOT_MODEL_NAMES[slot]
+
+
+def resolve_panel_dir(settings: Settings, panel_dir: Path | None = None) -> Path:
+    """Resolve the shared vote feature panel directory."""
+    if panel_dir is not None:
+        return Path(panel_dir)
+    p = Path(settings.config.models.votes.panel_dir)
+    return p if p.is_absolute() else (REPO_ROOT / p)
+
+
+# ---------------------------------------------------------------- history guards
+def check_news_history_months(
+    dates: Sequence[Any] | np.ndarray,
+    min_months: float = 6.0,
+) -> tuple[bool, float]:
+    """Check whether distinct ``article_digest`` dates span at least ``min_months``.
+
+    Returns ``(meets_gate, span_months)`` using ``(max_date - min_date).days / 30.4375``.
+    Returns ``(False, 0.0)`` when fewer than 2 distinct dates are present.
+    """
+    date_list = list(dates)
+    if len(date_list) < 2:
+        return False, 0.0
+    ts = pd.DatetimeIndex(pd.to_datetime(date_list, utc=True)).normalize().unique()
+    if len(ts) < 2:
+        return False, 0.0
+    span_days = int((ts.max() - ts.min()).days)
+    span_months = float(span_days) / DAYS_PER_MONTH
+    return span_months >= float(min_months), span_months
+
+
+# ---------------------------------------------------------------- DB auxiliary loaders
+@dataclass(frozen=True)
+class _RawDigestRow:
+    released_at: datetime
+    day_idx: int
+    tickers: tuple[str, ...]
+    keywords: tuple[str, ...]
+    sentiment: float
+    event_type: str
+
+
+def _panel_day_for_released(panel: VotePanel, released_at: datetime) -> int:
+    """Map an article's ``released_at`` to the first panel day ``>= released_at`` (strict PIT).
+
+    Returns ``-1`` if ``released_at`` is strictly after the panel's last date.
+    """
+    if panel.n_days == 0:
+        return -1
+    ts = pd.Timestamp(released_at)
+    ts = ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
+    target = np.datetime64(ts.tz_localize(None), "ns")
+    idx = int(np.searchsorted(panel.dates, target, side="left"))
+    if idx >= panel.n_days:
+        return -1
+    return idx
+
+
+def _resolve_llm_model_version(conn: psycopg.Connection) -> tuple[str, int] | None:
+    """Resolve the active LLM ``(model, version)`` for ``article_digest`` filtering.
+
+    Uses ``registry.active(conn, 'llm')`` when non-stub; otherwise falls back to the latest
+    ``(model, version)`` present in ``article_digest`` (or ``None`` if the table is empty).
+    """
+    active_llm = registry.active(conn, "llm")
+    if active_llm is not None and not active_llm[0].startswith("stub_"):
+        return active_llm
+    row = conn.execute(
+        "SELECT model, version FROM article_digest ORDER BY scored_at DESC, version DESC LIMIT 1"
+    ).fetchone()
+    if row is None or row[0] is None:
+        return None
+    return (str(row[0]), int(row[1]))
+
+
+def _load_raw_digests(
+    conn: psycopg.Connection,
+    panel: VotePanel,
+    *,
+    llm_model: str | None = None,
+    llm_version: int | None = None,
+    min_asof: datetime | None = None,
+    max_asof: datetime | None = None,
+    max_asof_exclusive: datetime | None = None,
+) -> list[_RawDigestRow]:
+    """Load PIT ``article_digest`` rows joined to ``articles.released_at``."""
+    clauses: list[str] = []
+    params: list[Any] = []
+    if llm_model is not None and llm_version is not None:
+        clauses.append("d.model = %s AND d.version = %s")
+        params.extend([llm_model, int(llm_version)])
+    if min_asof is not None:
+        clauses.append("a.released_at >= %s")
+        params.append(min_asof)
+    if max_asof is not None:
+        clauses.append("a.released_at <= %s")
+        params.append(max_asof)
+    if max_asof_exclusive is not None:
+        clauses.append("a.released_at < %s")
+        params.append(max_asof_exclusive)
+
+    where_sql = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+    sql = (
+        "SELECT a.released_at, d.tickers, d.keywords, d.sentiment, d.event_type "
+        "FROM article_digest d JOIN articles a USING (article_id) "
+        f"{where_sql}ORDER BY a.released_at, d.article_id"
+    )
+    rows = conn.execute(sql, tuple(params) if params else None).fetchall()
+
+    out: list[_RawDigestRow] = []
+    for released_at, tickers, keywords, sentiment, event_type in rows:
+        di = _panel_day_for_released(panel, released_at)
+        if di < 0:
+            continue
+        out.append(
+            _RawDigestRow(
+                released_at=released_at,
+                day_idx=di,
+                tickers=tuple(str(t) for t in (tickers or ())),
+                keywords=tuple(str(k).strip() for k in (keywords or ()) if k and str(k).strip()),
+                sentiment=float(sentiment),
+                event_type=str(event_type),
+            )
+        )
+    return out
+
+
+def _load_asset_metas(conn: psycopg.Connection, panel: VotePanel) -> list[AssetMeta]:
+    """Load ``AssetMeta`` rows for every ``asset_id`` in ``panel``."""
+    ids = [int(a) for a in panel.asset_ids]
+    if not ids:
+        return []
+    rows = conn.execute(
+        "SELECT asset_id, ticker, asset_class, gics_sector "
+        "FROM assets WHERE asset_id = ANY(%s) ORDER BY asset_id",
+        (ids,),
+    ).fetchall()
+    return [
+        AssetMeta(
+            asset_id=int(aid),
+            ticker=str(ticker),
+            asset_class=str(asset_class),
+            gics_sector=None if gics_sector is None else str(gics_sector),
+        )
+        for aid, ticker, asset_class, gics_sector in rows
+    ]
+
+
+def _ticker_to_asset_id(assets: Sequence[AssetMeta]) -> dict[str, int]:
+    """Map both exact ticker and crypto base ticker (e.g. ``BTC`` for ``BTC/USD``) to asset_id."""
+    mapping: dict[str, int] = {}
+    for a in assets:
+        mapping[a.ticker] = a.asset_id
+        if a.ticker.endswith("/USD"):
+            mapping.setdefault(a.ticker.removesuffix("/USD"), a.asset_id)
+    return mapping
+
+
+def _digests_to_cnn2_records(
+    raw_digests: Sequence[_RawDigestRow],
+    ticker_map: dict[str, int],
+) -> dict[int, list[ArticleDigestRecord]]:
+    """Group raw digests into ``day_idx -> list[ArticleDigestRecord]``."""
+    by_day: dict[int, list[ArticleDigestRecord]] = {}
+    for row in raw_digests:
+        aids = [ticker_map[t] for t in row.tickers if t in ticker_map]
+        rec = ArticleDigestRecord(
+            day_idx=row.day_idx,
+            asset_ids=aids,
+            keywords=row.keywords,
+            sentiment=row.sentiment,
+        )
+        by_day.setdefault(row.day_idx, []).append(rec)
+    return by_day
+
+
+def _fit_transformer_keyword_vocab(
+    raw_digests: Sequence[_RawDigestRow],
+    fit_days: set[int],
+) -> dict[str, int]:
+    """Fit 1-based closed keyword vocabulary strictly on ``fit_days`` (0 = padding)."""
+    terms = sorted({kw for r in raw_digests if r.day_idx in fit_days for kw in r.keywords})
+    return {t: i + 1 for i, t in enumerate(terms)}
+
+
+def _build_transformer_day_digests(
+    raw_digests: Sequence[_RawDigestRow],
+    keyword_to_id: dict[str, int],
+    events: Sequence[str],
+    n_sentiment_bins: int,
+) -> dict[int, DigestWordTokens]:
+    """Encode all keywords per day into ``DigestWordTokens`` (no top-K truncation)."""
+    event_to_id = {e: i for i, e in enumerate(events)}
+    default_event = event_to_id.get("other", 0)
+    buckets: dict[int, tuple[list[int], list[int], list[int], list[float]]] = {}
+
+    for row in raw_digests:
+        ev_id = event_to_id.get(row.event_type, default_event)
+        s_norm = (float(np.clip(row.sentiment, -1.0, 1.0)) + 1.0) * 0.5
+        sent_id = int(np.clip(np.floor(s_norm * n_sentiment_bins), 0, n_sentiment_bins - 1))
+        t_flag = 1.0 if row.tickers else 0.0
+        for kw in row.keywords:
+            kw_id = keyword_to_id.get(kw)
+            if kw_id is None:
+                continue
+            kw_l, ev_l, se_l, tf_l = buckets.setdefault(row.day_idx, ([], [], [], []))
+            kw_l.append(kw_id)
+            ev_l.append(ev_id)
+            se_l.append(sent_id)
+            tf_l.append(t_flag)
+
+    return {
+        di: DigestWordTokens(
+            keyword_ids=np.asarray(kw_l, dtype=np.int64),
+            event_ids=np.asarray(ev_l, dtype=np.int64),
+            sentiment_ids=np.asarray(se_l, dtype=np.int64),
+            ticker_flags=np.asarray(tf_l, dtype=np.float32),
+        )
+        for di, (kw_l, ev_l, se_l, tf_l) in buckets.items()
+    }
+
+
+def _load_polymarket_matrix(
+    conn: psycopg.Connection,
+    panel: VotePanel,
+    buckets: Sequence[str],
+    *,
+    start_idx: int = 0,
+    end_idx: int | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute ``(T, 6 * B)`` Polymarket features and ``(T, B)`` availability mask for ``panel``.
+
+    When ``start_idx`` / ``end_idx`` are specified, only queries and computes features for
+    ``panel.dates[start_idx : end_idx + 1]`` and leaves rows outside that slice as ``NaN`` / ``0``.
+    """
+    hi = panel.n_days - 1 if end_idx is None else min(int(end_idx), panel.n_days - 1)
+    lo = max(0, int(start_idx))
+    slice_dates = panel.dates[lo : hi + 1]
+    asofs = [pd.Timestamp(d).tz_localize("UTC").to_pydatetime() for d in slice_dates]
+    df = compute_polymarket_features(conn, asofs, buckets)
+    n_cols = df.shape[1]
+    avail_cols = [f"poly_{b}_available" for b in buckets]
+
+    if lo == 0 and hi == panel.n_days - 1:
+        return df.to_numpy(dtype=np.float32), df[avail_cols].to_numpy(dtype=np.float32)
+
+    poly_full = np.full((panel.n_days, n_cols), np.nan, dtype=np.float32)
+    avail_full = np.zeros((panel.n_days, len(buckets)), dtype=np.float32)
+    poly_full[lo : hi + 1] = df.to_numpy(dtype=np.float32)
+    avail_full[lo : hi + 1] = df[avail_cols].to_numpy(dtype=np.float32)
+    return poly_full, avail_full
+
+
+# ---------------------------------------------------------------- atomic file helpers
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp{os.getpid()}")
+    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _atomic_save_npy(path: Path, arr: np.ndarray) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp{os.getpid()}.npy")
+    np.save(tmp, arr)
+    tmp.replace(path)
+
+
+# ---------------------------------------------------------------- slot-specific builders
+@dataclass
+class _FoldArtifacts:
+    dataset: StreamingDataset
+    build_model: Callable[[], nn.Module]
+    meta_extra: dict[str, Any]
+    row_perm: np.ndarray | None = None
+    cnn2_vocab: ClosedKeywordVocab | None = None
+    transformer_vocab: dict[str, int] | None = None
+
+
+def _slot_cfg(settings: Settings, slot: str) -> Any:
+    return getattr(settings.config.models.votes, slot)
+
+
+def _prepare_fold(
+    slot: str,
+    settings: Settings,
+    panel: VotePanel,
+    day_indices: np.ndarray,
+    markets: Sequence[str],
+    fit_row_indices: np.ndarray,
+    dropout: float,
+    aux: dict[str, Any],
+) -> _FoldArtifacts:
+    """Build fold-local dataset & model factory using only ``fit_row_indices`` for fitting."""
+    cfg = _slot_cfg(settings, slot)
+
+    if slot == "mlp":
+        assert isinstance(cfg, VoteMlpCfg)
+        ds = MlpVoteDataset(panel, day_indices, markets, window_days=cfg.window_days)
+        in_dim = ds.in_dim
+        return _FoldArtifacts(
+            dataset=ds,
+            build_model=lambda: VoteMlp(in_dim, cfg, dropout=dropout),
+            meta_extra={"in_dim": in_dim, "window_days": cfg.window_days},
+        )
+
+    if slot == "cnn1":
+        assert isinstance(cfg, VoteCnn1Cfg)
+        row_perm: np.ndarray | None = None
+        if cfg.row_order == "correlation":
+            row_perm = compute_correlation_row_order(panel, day_indices[fit_row_indices])
+        ds = Cnn1VoteDataset(
+            panel,
+            day_indices,
+            markets,
+            window_days=cfg.window_days,
+            row_order=cfg.row_order,
+            custom_row_perm=row_perm,
+            return_dict=True,
+        )
+        return _FoldArtifacts(
+            dataset=ds,
+            build_model=lambda: VoteCnn1(3, cfg, dropout=dropout),
+            meta_extra={
+                "in_channels": 3,
+                "window_days": cfg.window_days,
+                "row_order": cfg.row_order,
+                "has_row_perm": row_perm is not None,
+            },
+            row_perm=row_perm,
+        )
+
+    if slot == "polymarket":
+        assert isinstance(cfg, VotePolymarketCfg)
+        poly_features: np.ndarray = aux["poly_features"]
+        buckets: list[str] = aux["buckets"]
+        ds = PolymarketVoteDataset(
+            panel, poly_features, day_indices, markets, window_days=cfg.window_days
+        )
+        in_dim = ds.in_dim
+        return _FoldArtifacts(
+            dataset=ds,
+            build_model=lambda: VotePolymarket(in_dim, cfg, dropout=dropout),
+            meta_extra={
+                "in_dim": in_dim,
+                "window_days": cfg.window_days,
+                "buckets": buckets,
+            },
+        )
+
+    if slot == "transformer":
+        assert isinstance(cfg, VoteTransformerCfg)
+        raw_digests: list[_RawDigestRow] = aux["raw_digests"]
+        events = list(settings.config.models.llm.events)
+        n_sentiment_bins = int(settings.config.models.llm.sentiment_bins)
+        fit_days = {int(d) for d in day_indices[fit_row_indices]}
+        kw_to_id = _fit_transformer_keyword_vocab(raw_digests, fit_days)
+        vocab_size = max(2, len(kw_to_id) + 1)
+        day_digests = _build_transformer_day_digests(
+            raw_digests, kw_to_id, events, n_sentiment_bins
+        )
+        ds = TransformerVoteDataset(
+            panel, day_digests, day_indices, markets, window_days=cfg.window_days
+        )
+        n_num = ds.n_num_features
+        n_events = len(events)
+        return _FoldArtifacts(
+            dataset=ds,
+            build_model=lambda: VoteTransformer(
+                n_num_features=n_num,
+                vocab_size=vocab_size,
+                n_events=n_events,
+                n_sentiment_bins=n_sentiment_bins,
+                cfg=cfg,
+                dropout=dropout,
+            ),
+            meta_extra={
+                "n_num_features": n_num,
+                "vocab_size": vocab_size,
+                "n_events": n_events,
+                "n_sentiment_bins": n_sentiment_bins,
+                "events": events,
+                "window_days": cfg.window_days,
+            },
+            transformer_vocab=kw_to_id,
+        )
+
+    if slot == "cnn2":
+        assert isinstance(cfg, VoteCnn2Cfg)
+        ordered_assets: list[AssetMeta] = aux["ordered_assets"]
+        records_by_day: dict[int, list[ArticleDigestRecord]] = aux["records_by_day"]
+        fit_days = {int(d) for d in day_indices[fit_row_indices]}
+        fit_records = [rec for d in sorted(fit_days) for rec in records_by_day.get(d, ())]
+        vocab = ClosedKeywordVocab.fit(fit_records, top_k=cfg.vocab_top_k)
+        if len(vocab) == 0:
+            raise RuntimeError("cnn2 fit fold has no closed-vocab keywords in article_digest")
+        ds = Cnn2VoteDataset(
+            vocab=vocab,
+            ordered_assets=ordered_assets,
+            records_by_day=records_by_day,
+            day_indices=day_indices,
+            markets=markets,
+            window_days=cfg.window_days,
+        )
+        return _FoldArtifacts(
+            dataset=ds,
+            build_model=lambda: VoteCnn2(
+                in_channels=CNN2_NUM_CHANNELS, cfg=cfg, dropout=dropout
+            ),
+            meta_extra={
+                "in_channels": CNN2_NUM_CHANNELS,
+                "window_days": cfg.window_days,
+                "ordered_assets": [
+                    {
+                        "asset_id": a.asset_id,
+                        "ticker": a.ticker,
+                        "asset_class": a.asset_class,
+                        "gics_sector": a.gics_sector,
+                    }
+                    for a in ordered_assets
+                ],
+            },
+            cnn2_vocab=vocab,
+        )
+
+    raise ValueError(f"unsupported vote slot {slot!r}")
+
+
+# ---------------------------------------------------------------- walk-forward fit
+def fit_slot(
+    conn: psycopg.Connection,
+    settings: Settings,
+    slot: str,
+    *,
+    panel_dir: Path | None = None,
+    root: Path | None = None,
+    allow_short_history: bool = False,
+    now: datetime | None = None,
+    skip_resource_check: bool = False,
+    panel: VotePanel | None = None,
+    targets: VoteTargets | None = None,
+) -> dict[str, Any]:
+    """Run walk-forward OOF training, evaluate, and register artifacts (never activates)."""
+    model_name = model_name_for_slot(slot)
+    if not skip_resource_check:
+        check_start(settings.config.models.resources, now or datetime.now(UTC))
+
+    resolved_panel_dir = resolve_panel_dir(settings, panel_dir)
+    if panel is None:
+        panel = open_vote_panel(resolved_panel_dir)
+    if targets is None:
+        targets = load_market_cash_targets(conn, settings, panel)
+    if len(targets) == 0:
+        raise RuntimeError(f"no market_cash targets available for vote slot {slot!r}")
+
+    cfg = _slot_cfg(settings, slot)
+    ms = settings.config.models.for_slot(slot)
+    plan = detect(ms.gpu, ms.compile)
+    use_scaler = True
+    micro_batch = int(cfg.micro_batch)
+    res_cfg = None if skip_resource_check else settings.config.models.resources
+    val_cfg = settings.config.validation
+    holdout_start_d = np.datetime64(val_cfg.holdout.start, "D")
+    holdout_cutoff_utc = datetime.combine(val_cfg.holdout.start, datetime.min.time(), tzinfo=UTC)
+
+    # Load slot-specific auxiliary inputs & enforce history guards strictly on pre-holdout dates.
+    aux: dict[str, Any] = {}
+    llm_pin: tuple[str, int] | None = None
+    if slot == "polymarket":
+        buckets = sorted(settings.config.collect.polymarket.buckets)
+        pre_days = panel.dates.astype("datetime64[D]") < holdout_start_d
+        last_pre_day = int(np.flatnonzero(pre_days)[-1]) if np.any(pre_days) else -1
+        if last_pre_day >= 0:
+            poly_features, avail_mask = _load_polymarket_matrix(
+                conn, panel, buckets, start_idx=0, end_idx=last_pre_day
+            )
+            meets, span_months = check_polymarket_history_months(
+                panel.dates[pre_days], avail_mask[pre_days], cfg.min_months
+            )
+        else:
+            poly_features = np.full((panel.n_days, 6 * len(buckets)), np.nan, dtype=np.float32)
+            meets, span_months = False, 0.0
+        if not meets and not allow_short_history:
+            raise RuntimeError(
+                f"polymarket history {span_months:.2f} months < required {cfg.min_months} months "
+                "(pass allow_short_history=True / --allow-short-history for smoke tests)"
+            )
+        aux["poly_features"] = poly_features
+        aux["buckets"] = buckets
+    elif slot in ("transformer", "cnn2"):
+        llm_pin = _resolve_llm_model_version(conn)
+        raw_digests = _load_raw_digests(
+            conn,
+            panel,
+            llm_model=llm_pin[0] if llm_pin is not None else None,
+            llm_version=llm_pin[1] if llm_pin is not None else None,
+            max_asof_exclusive=holdout_cutoff_utc,
+        )
+        digest_dates = [r.released_at for r in raw_digests]
+        meets, span_months = check_news_history_months(digest_dates, cfg.min_news_months)
+        if not meets and not allow_short_history:
+            raise RuntimeError(
+                f"{slot} news history {span_months:.2f} months < required "
+                f"{cfg.min_news_months} months "
+                "(pass allow_short_history=True / --allow-short-history for smoke tests)"
+            )
+        aux["raw_digests"] = raw_digests
+        if slot == "cnn2":
+            metas = _load_asset_metas(conn, panel)
+            ordered_assets = order_cnn2_assets(
+                metas, include_crypto_rows=cfg.include_crypto_rows
+            )
+            ticker_map = _ticker_to_asset_id(ordered_assets)
+            aux["ordered_assets"] = ordered_assets
+            aux["records_by_day"] = _digests_to_cnn2_records(raw_digests, ticker_map)
+
+    folds = list(walk_forward(targets.decision, targets.known, val_cfg))
+    if not folds:
+        raise RuntimeError(f"walk_forward produced 0 folds for vote slot {slot!r}")
+
+    fold_preds: list[np.ndarray] = []
+    oof_rows: list[tuple[int, datetime, str, float, float, float]] = []
+
+    for fold in folds:
+        inner = inner_split(
+            targets.decision,
+            targets.known,
+            fold.train_idx,
+            ms.val_frac,
+            ms.cal_frac,
+            val_cfg.holdout,
+        )
+        fold_art = _prepare_fold(
+            slot,
+            settings,
+            panel,
+            targets.day_indices,
+            targets.markets,
+            inner.fit,
+            ms.dropout,
+            aux,
+        )
+        fits = train_streaming_seeds(
+            fold_art.build_model,
+            fold_art.dataset,
+            targets.y,
+            inner,
+            ms,
+            plan,
+            base_seed=fold.id * ms.seeds,
+            batch_size=micro_batch,
+            use_scaler=use_scaler,
+            resources_cfg=res_cfg,
+        )
+        preds = predict_streaming_ensemble(fits, fold_art.dataset, fold.test_idx, micro_batch)
+        fold_preds.append(preds)
+        for row_idx, prob_row in zip(fold.test_idx, preds, strict=True):
+            ri = int(row_idx)
+            oof_rows.append(
+                (
+                    fold.id,
+                    targets.asofs[ri],
+                    targets.markets[ri],
+                    float(prob_row[0]),
+                    float(prob_row[1]),
+                    float(prob_row[2]),
+                )
+            )
+
+    oof_probs = build_oof(folds, fold_preds, len(targets), targets.decision, val_cfg)
+    metrics = evaluate_oof_votes(oof_probs, targets.y, targets.markets)
+    metrics["n_folds"] = len(folds)
+    metrics["device"] = plan.device
+    log.info("vote_slot_oof", extra={"slot": slot, "model": model_name, **metrics})
+
+    ver_row = conn.execute(
+        "SELECT max(version) FROM model_registry WHERE name = %s", (model_name,)
+    ).fetchone()
+    version = 1 + (int(ver_row[0]) if ver_row is not None and ver_row[0] is not None else 0)
+
+    # Final live ensemble fit strictly on pre-holdout rows whose labels are ALSO known pre-holdout.
+    pre_holdout_idx = np.flatnonzero(
+        ~in_holdout(targets.decision, val_cfg.holdout)
+        & ~in_holdout(targets.known, val_cfg.holdout)
+    )
+    final_inner = inner_split(
+        targets.decision,
+        targets.known,
+        pre_holdout_idx,
+        ms.val_frac,
+        ms.cal_frac,
+        val_cfg.holdout,
+    )
+    final_art = _prepare_fold(
+        slot,
+        settings,
+        panel,
+        targets.day_indices,
+        targets.markets,
+        final_inner.fit,
+        ms.dropout,
+        aux,
+    )
+    final_fits = train_streaming_seeds(
+        final_art.build_model,
+        final_art.dataset,
+        targets.y,
+        final_inner,
+        ms,
+        plan,
+        base_seed=0,
+        batch_size=micro_batch,
+        use_scaler=use_scaler,
+        resources_cfg=res_cfg,
+    )
+
+    conf = {
+        "slot": slot,
+        "slot_cfg": cfg.model_dump(mode="json"),
+        "trainer": ms.model_dump(mode="json"),
+        "holdout_start": str(val_cfg.holdout.start),
+    }
+    # Register in model_registry FIRST (FK parent of model_votes) — NEVER call registry.activate!
+    out_dir = registry.register(conn, model_name, version, slot, conf, {}, metrics, root=root)
+    n_oof = write_oof_votes(conn, model_name, version, oof_rows)
+
+    for k, fit in enumerate(final_fits):
+        fit.save(out_dir / f"seed_{k}")
+
+    if final_art.row_perm is not None:
+        _atomic_save_npy(out_dir / "row_perm.npy", final_art.row_perm)
+    if final_art.cnn2_vocab is not None:
+        final_art.cnn2_vocab.save(out_dir / "vocab.json")
+    if final_art.transformer_vocab is not None:
+        _atomic_write_json(out_dir / "keyword_vocab.json", final_art.transformer_vocab)
+
+    artifact_meta: dict[str, Any] = {
+        "slot": slot,
+        "model": model_name,
+        "version": version,
+        "n_seeds": len(final_fits),
+        "use_scaler": use_scaler,
+        "micro_batch": micro_batch,
+        "dropout": float(ms.dropout),
+        "cfg": cfg.model_dump(mode="json"),
+        **final_art.meta_extra,
+    }
+    if llm_pin is not None:
+        artifact_meta["llm_model"] = llm_pin[0]
+        artifact_meta["llm_version"] = llm_pin[1]
+    _atomic_write_json(out_dir / "artifact_meta.json", artifact_meta)
+
+    if hasattr(conn, "commit"):
+        conn.commit()
+
+    return {
+        "slot": slot,
+        "model": model_name,
+        "version": version,
+        "n_oof": n_oof,
+        "n_folds": len(folds),
+        "metrics": metrics,
+        "model_dir": str(out_dir),
+    }
+
+
+# ---------------------------------------------------------------- live scoring
+def _build_model_from_meta(slot: str, meta: dict[str, Any]) -> nn.Module:
+    """Reconstruct a vote model architecture from ``artifact_meta.json``."""
+    raw_cfg = meta["cfg"]
+    if slot == "mlp":
+        return VoteMlp(int(meta["in_dim"]), VoteMlpCfg.model_validate(raw_cfg), dropout=0.0)
+    if slot == "cnn1":
+        return VoteCnn1(int(meta["in_channels"]), VoteCnn1Cfg.model_validate(raw_cfg), dropout=0.0)
+    if slot == "polymarket":
+        return VotePolymarket(
+            int(meta["in_dim"]), VotePolymarketCfg.model_validate(raw_cfg), dropout=0.0
+        )
+    if slot == "transformer":
+        return VoteTransformer(
+            n_num_features=int(meta["n_num_features"]),
+            vocab_size=int(meta["vocab_size"]),
+            n_events=int(meta["n_events"]),
+            n_sentiment_bins=int(meta["n_sentiment_bins"]),
+            cfg=VoteTransformerCfg.model_validate(raw_cfg),
+            dropout=0.0,
+        )
+    if slot == "cnn2":
+        return VoteCnn2(
+            in_channels=int(meta["in_channels"]),
+            cfg=VoteCnn2Cfg.model_validate(raw_cfg),
+            dropout=0.0,
+        )
+    raise ValueError(f"unsupported vote slot {slot!r}")
+
+
+def _load_ensemble(model_path: Path, slot: str, meta: dict[str, Any]) -> list[FittedStreaming]:
+    """Load saved seed weights, scalers, and calibration temperatures onto CPU."""
+    n_seeds = int(meta["n_seeds"])
+    use_scaler = bool(meta.get("use_scaler", slot != "cnn1"))
+    fits: list[FittedStreaming] = []
+    for k in range(n_seeds):
+        seed_dir = model_path / f"seed_{k}"
+        net = _build_model_from_meta(slot, meta)
+        state = torch.load(seed_dir / "weights.pt", map_location="cpu", weights_only=True)
+        net.load_state_dict(state)
+        net.eval()
+        scaler_path = seed_dir / "scaler.npz"
+        scaler = (
+            StreamingScaler.load(scaler_path) if (use_scaler and scaler_path.exists()) else None
+        )
+        cal = json.loads((seed_dir / "calibration.json").read_text(encoding="utf-8"))
+        fits.append(
+            FittedStreaming(
+                model=net,
+                scaler=scaler,
+                device="cpu",
+                temperature=float(cal.get("temperature", 1.0)),
+                best_epoch=int(cal.get("best_epoch", -1)),
+            )
+        )
+    return fits
+
+
+def score_slot(
+    conn: psycopg.Connection,
+    settings: Settings,
+    slot: str,
+    model_name: str,
+    version: int,
+    run_id: str,
+    asof: datetime,
+    *,
+    root: Path | None = None,
+    panel_dir: Path | None = None,
+    panel: VotePanel | None = None,
+) -> int:
+    """Score both ``equity`` and ``crypto`` markets at ``asof`` and write ``kind='live'`` votes."""
+    model_name_for_slot(slot)  # validate slot
+    model_path = registry.model_dir(model_name, version, root)
+    meta = json.loads((model_path / "artifact_meta.json").read_text(encoding="utf-8"))
+
+    resolved_panel_dir = resolve_panel_dir(settings, panel_dir)
+    if panel is None:
+        panel = open_vote_panel(resolved_panel_dir)
+
+    day_idx = panel.day_index(asof)
+    if day_idx < 0:
+        raise RuntimeError(f"vote panel has no data <= {asof.isoformat()} for slot {slot!r}")
+
+    day_indices = np.array([day_idx, day_idx], dtype=np.int64)
+    markets = list(MARKETS)
+    window_days = int(meta["window_days"])
+
+    dataset: StreamingDataset
+    if slot == "mlp":
+        dataset = MlpVoteDataset(panel, day_indices, markets, window_days=window_days)
+    elif slot == "cnn1":
+        row_perm = (
+            np.load(model_path / "row_perm.npy") if meta.get("has_row_perm") else None
+        )
+        dataset = Cnn1VoteDataset(
+            panel,
+            day_indices,
+            markets,
+            window_days=window_days,
+            row_order=str(meta.get("row_order", "family")),
+            custom_row_perm=row_perm,
+            return_dict=bool(meta.get("use_scaler", True)),
+        )
+    elif slot == "polymarket":
+        buckets = list(meta["buckets"])
+        # Bound live Polymarket query to warmup needed for dp_20d + window_days, strictly <= asof.
+        start_idx = max(0, day_idx - max(window_days, 25))
+        poly_features, _ = _load_polymarket_matrix(
+            conn, panel, buckets, start_idx=start_idx, end_idx=day_idx
+        )
+        dataset = PolymarketVoteDataset(
+            panel, poly_features, day_indices, markets, window_days=window_days
+        )
+    elif slot == "transformer":
+        kw_to_id = json.loads((model_path / "keyword_vocab.json").read_text(encoding="utf-8"))
+        llm_model = meta.get("llm_model")
+        llm_version = meta.get("llm_version")
+        if llm_model is None or llm_version is None:
+            resolved = _resolve_llm_model_version(conn)
+            if resolved is not None:
+                llm_model, llm_version = resolved
+        min_idx = max(0, day_idx - 1)
+        min_asof = pd.Timestamp(panel.dates[min_idx]).tz_localize("UTC").to_pydatetime()
+        raw_digests = _load_raw_digests(
+            conn,
+            panel,
+            llm_model=llm_model,
+            llm_version=llm_version,
+            min_asof=min_asof,
+            max_asof=asof,
+        )
+        day_digests = _build_transformer_day_digests(
+            raw_digests, kw_to_id, meta["events"], int(meta["n_sentiment_bins"])
+        )
+        dataset = TransformerVoteDataset(
+            panel, day_digests, day_indices, markets, window_days=window_days
+        )
+    elif slot == "cnn2":
+        vocab = ClosedKeywordVocab.load(model_path / "vocab.json")
+        ordered_assets = [
+            AssetMeta(
+                asset_id=int(a["asset_id"]),
+                ticker=str(a["ticker"]),
+                asset_class=str(a["asset_class"]),
+                gics_sector=a.get("gics_sector"),
+            )
+            for a in meta["ordered_assets"]
+        ]
+        llm_model = meta.get("llm_model")
+        llm_version = meta.get("llm_version")
+        if llm_model is None or llm_version is None:
+            resolved = _resolve_llm_model_version(conn)
+            if resolved is not None:
+                llm_model, llm_version = resolved
+        min_idx = max(0, day_idx - window_days)
+        min_asof = pd.Timestamp(panel.dates[min_idx]).tz_localize("UTC").to_pydatetime()
+        raw_digests = _load_raw_digests(
+            conn,
+            panel,
+            llm_model=llm_model,
+            llm_version=llm_version,
+            min_asof=min_asof,
+            max_asof=asof,
+        )
+        records_by_day = _digests_to_cnn2_records(raw_digests, _ticker_to_asset_id(ordered_assets))
+        dataset = Cnn2VoteDataset(
+            vocab=vocab,
+            ordered_assets=ordered_assets,
+            records_by_day=records_by_day,
+            day_indices=day_indices,
+            markets=markets,
+            window_days=window_days,
+        )
+    else:
+        raise ValueError(f"unsupported vote slot {slot!r}")
+
+    fits = _load_ensemble(model_path, slot, meta)
+    probs = predict_streaming_ensemble(
+        fits,
+        dataset,
+        np.array([0, 1], dtype=np.int64),
+        batch_size=max(2, int(meta.get("micro_batch", 2))),
+    )
+    probs_by_market = {
+        mkt: (float(probs[i, 0]), float(probs[i, 1]), float(probs[i, 2]))
+        for i, mkt in enumerate(markets)
+    }
+    return write_live_votes(conn, run_id, asof, model_name, version, probs_by_market)
+
+
+# ---------------------------------------------------------------- live runner registration
+def _make_runner(slot: str) -> VoteRunner:
+    def _runner(
+        conn: psycopg.Connection,
+        settings: Settings,
+        model_name: str,
+        version: int,
+        run_id: str,
+        asof: datetime,
+    ) -> int:
+        return score_slot(conn, settings, slot, model_name, version, run_id, asof)
+
+    _runner.__name__ = f"score_{slot}_runner"
+    return _runner
+
+
+def register_all_vote_runners() -> None:
+    """Register live runners for all 5 Phase 9 vote slots with ``qt.models.votes``."""
+    for slot in SUPPORTED_SLOTS:
+        register_vote_runner(slot, _make_runner(slot))
+
+
+register_all_vote_runners()
+
+
+# ---------------------------------------------------------------- CLI
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="python -m qt.models.votes.job")
+    ap.add_argument(
+        "--slot",
+        choices=SUPPORTED_SLOTS,
+        help="vote model slot to fit or score",
+    )
+    ap.add_argument(
+        "--build-panel",
+        action="store_true",
+        help="export the shared memmap vote feature panel from Postgres",
+    )
+    ap.add_argument(
+        "--fit",
+        action="store_true",
+        help="run walk-forward OOF training and register artifacts (never activates)",
+    )
+    ap.add_argument(
+        "--score",
+        action="store_true",
+        help="score live equity + crypto votes for --asof",
+    )
+    ap.add_argument(
+        "--allow-short-history",
+        action="store_true",
+        help="bypass min_months / min_news_months history gates (for smoke tests only)",
+    )
+    ap.add_argument(
+        "--panel-dir",
+        type=Path,
+        default=None,
+        help="override vote feature panel directory",
+    )
+    ap.add_argument(
+        "--asof",
+        type=datetime.fromisoformat,
+        default=None,
+        help="ISO timestamp for --score (default: now UTC)",
+    )
+    ap.add_argument(
+        "--run-id",
+        type=str,
+        default=None,
+        help="run_id for --score (default: generated UTC id)",
+    )
+    ap.add_argument(
+        "--version",
+        type=int,
+        default=None,
+        help="registered model version for --score (default: latest registered)",
+    )
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    from qt.common import config
+    from qt.common import logging as qtlog
+    from qt.db import conn as dbconn
+
+    ap = build_parser()
+    args = ap.parse_args(argv)
+    if not (args.build_panel or args.fit or args.score):
+        ap.error("nothing to do: pass --build-panel, --fit, and/or --score")
+    if (args.fit or args.score) and not args.slot:
+        ap.error("--slot is required when using --fit or --score")
+
+    settings = config.load()
+    connect = lambda: dbconn.connect(settings)  # noqa: E731
+    qtlog.setup(settings, connect=connect)
+
+    resolved_panel = resolve_panel_dir(settings, args.panel_dir)
+    with connect() as conn:
+        if args.build_panel:
+            build_vote_panel_from_db(conn, settings, resolved_panel)
+            log.info("vote_panel_built", extra={"panel_dir": str(resolved_panel)})
+
+        if args.fit:
+            summary = fit_slot(
+                conn,
+                settings,
+                args.slot,
+                panel_dir=resolved_panel,
+                allow_short_history=args.allow_short_history,
+            )
+            print(json.dumps(summary, indent=2, sort_keys=True, default=str))
+
+        if args.score:
+            mname = model_name_for_slot(args.slot)
+            version = args.version
+            if version is None:
+                row = conn.execute(
+                    "SELECT max(version) FROM model_registry WHERE name = %s", (mname,)
+                ).fetchone()
+                if row is None or row[0] is None:
+                    raise RuntimeError(f"no registered version found for {mname}")
+                version = int(row[0])
+            now = datetime.now(UTC)
+            asof = args.asof.replace(tzinfo=args.asof.tzinfo or UTC) if args.asof else now
+            run_id = args.run_id or f"vote_{args.slot}_{now.strftime('%Y%m%dT%H%M%SZ')}"
+            n_written = score_slot(
+                conn,
+                settings,
+                args.slot,
+                mname,
+                version,
+                run_id,
+                asof,
+                panel_dir=resolved_panel,
+            )
+            conn.commit()
+            print(
+                json.dumps(
+                    {
+                        "slot": args.slot,
+                        "model": mname,
+                        "version": version,
+                        "run_id": run_id,
+                        "asof": asof.isoformat(),
+                        "rows_written": n_written,
+                    },
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
