@@ -161,11 +161,11 @@ def build_vote_panel_from_db(
 
     catalog.register_all(settings.config.features)
     specs = feat_reg.current_specs()
-    asset_specs = [s for s in specs if s.scope == "asset"]
-    market_specs = [s for s in specs if s.scope == "market"]
+    asset_specs = [s for s in specs if s.kind == "asset"]
+    market_specs = [s for s in specs if s.kind == "market"]
     asset_features = sorted(s.name for s in asset_specs)
     market_features = sorted(s.name for s in market_specs)
-    families = {s.name: s.family for s in specs}
+    families = {s.name: s.group for s in specs}
     af_idx = {n: i for i, n in enumerate(asset_features)}
     mf_idx = {n: i for i, n in enumerate(market_features)}
     nm_idx = {n: i for i, n in enumerate(NEWS_META_COLS)}
@@ -176,7 +176,9 @@ def build_vote_panel_from_db(
     if not asof_rows:
         raise ValueError("features table is empty; cannot build vote panel")
     dates = [r[0] for r in asof_rows]
-    date_to_i = {pd.Timestamp(d).tz_convert("UTC").value: i for i, d in enumerate(dates)}
+    # Psycopg returns tz-aware UTC datetimes; dict lookup by datetime directly avoids
+    # constructing 100M+ pd.Timestamp objects inside the streaming loop.
+    date_to_i: dict[datetime, int] = {d: i for i, d in enumerate(dates)}
 
     asset_rows = conn.execute(
         "SELECT asset_id FROM assets WHERE asset_id > 0 ORDER BY asset_id"
@@ -186,8 +188,17 @@ def build_vote_panel_from_db(
 
     n_t, n_a, n_fa, n_fm = len(dates), len(asset_ids), len(asset_features), len(market_features)
     panel_dir.mkdir(parents=True, exist_ok=True)
-    raw_asset = np.full((n_t, n_a, n_fa), np.nan, dtype=np.float32)
-    adj_asset = np.full((n_t, n_a, n_fa), np.nan, dtype=np.float32)
+    # Write directly to memmaps so RAM stays well below resources.ram_cap_gb (4 GB).
+    raw_asset_p = panel_dir / "raw_asset.npy"
+    adj_asset_p = panel_dir / "adj_asset.npy"
+    raw_asset = np.lib.format.open_memmap(
+        raw_asset_p, mode="w+", dtype=np.float32, shape=(n_t, n_a, n_fa)
+    )
+    adj_asset = np.lib.format.open_memmap(
+        adj_asset_p, mode="w+", dtype=np.float32, shape=(n_t, n_a, n_fa)
+    )
+    raw_asset[:] = np.nan
+    adj_asset[:] = np.nan
     raw_market = np.full((n_t, n_fm), np.nan, dtype=np.float32)
     adj_market = np.full((n_t, n_fm), np.nan, dtype=np.float32)
     news_meta = np.zeros((n_t, n_a, 3), dtype=np.float32)
@@ -196,7 +207,8 @@ def build_vote_panel_from_db(
     adj_versions = {s.name: s.version + offset for s in specs}
 
     # Stream in UTC date chunks to stay strictly within RAM cap.
-    for start_i in range(0, n_t, chunk_days):
+    n_chunks = (n_t + chunk_days - 1) // chunk_days
+    for chunk_idx, start_i in enumerate(range(0, n_t, chunk_days), 1):
         lo = dates[start_i]
         hi = dates[min(start_i + chunk_days - 1, n_t - 1)]
         with conn.cursor() as cur:
@@ -210,8 +222,10 @@ def build_vote_panel_from_db(
                 if not batch:
                     break
                 for asof, aid, fname, fver, val in batch:
-                    ti = date_to_i.get(pd.Timestamp(asof).tz_convert("UTC").value)
-                    if ti is None or val is None:
+                    if val is None:
+                        continue
+                    ti = date_to_i.get(asof)
+                    if ti is None:
                         continue
                     v = float(val)
                     if fname in nm_idx and aid in asset_to_j:
@@ -234,24 +248,35 @@ def build_vote_panel_from_db(
                             raw_asset[ti, j, k] = v
                         elif fver == adj_versions.get(fname):
                             adj_asset[ti, j, k] = v
+        if chunk_idx % 10 == 0 or chunk_idx == n_chunks:
+            print(f"vote_panel: chunk {chunk_idx}/{n_chunks} ({hi.date()})", flush=True)
 
     # Fallback: where adjusted value is absent (pre-news history), adjusted == raw (Δ = 0).
-    adj_asset = np.where(np.isfinite(adj_asset), adj_asset, raw_asset)
-    adj_market = np.where(np.isfinite(adj_market), adj_market, raw_market)
+    for start_i in range(0, n_t, chunk_days):
+        end_i = min(start_i + chunk_days, n_t)
+        ra = raw_asset[start_i:end_i]
+        aa = adj_asset[start_i:end_i]
+        adj_asset[start_i:end_i] = np.where(np.isfinite(aa), aa, ra)
+    raw_asset.flush()
+    adj_asset.flush()
+    del raw_asset, adj_asset
 
-    export_vote_panel(
-        panel_dir,
-        dates=dates,
-        asset_ids=asset_ids,
-        asset_features=asset_features,
-        market_features=market_features,
-        feature_families=families,
-        raw_asset=raw_asset,
-        adj_asset=adj_asset,
-        raw_market=raw_market,
-        adj_market=adj_market,
-        news_meta=news_meta,
-    )
+    adj_market = np.where(np.isfinite(adj_market), adj_market, raw_market)
+    _atomic_save_npy(raw_market, panel_dir / "raw_market.npy")
+    _atomic_save_npy(adj_market, panel_dir / "adj_market.npy")
+    _atomic_save_npy(news_meta, panel_dir / "news_meta.npy")
+    d_idx = pd.DatetimeIndex(pd.to_datetime(dates, utc=True)).as_unit("ns")
+    meta = {
+        "dates": [ts.isoformat() for ts in d_idx],
+        "asset_ids": [int(a) for a in asset_ids],
+        "asset_features": list(asset_features),
+        "market_features": list(market_features),
+        "feature_families": dict(families),
+    }
+    meta_path = panel_dir / "meta.json"
+    tmp = meta_path.with_name(f"meta.json.tmp{os.getpid()}")
+    tmp.write_text(json.dumps(meta), encoding="utf-8")
+    tmp.replace(meta_path)
     return open_vote_panel(panel_dir)
 
 

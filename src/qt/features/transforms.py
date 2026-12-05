@@ -2,7 +2,8 @@
 
 A data transform turns feature rows into a NEW feature version: raw tables and existing
 versions are never touched. It is fit on a fold's training rows only, then applied to any rows.
-Phase 7 ships the hook and the identity transform; Phase 9c runs the transform EXPs.
+Phase 7 ships the hook and the identity transform; Phase 9c adds Tier 1–3 data transforms and
+registers them in :data:`TRANSFORMS`.
 
 Rows are long-form: ``asof, asset_id, feature_name, feature_version, value``.
 """
@@ -12,6 +13,24 @@ from __future__ import annotations
 from typing import Any, Protocol
 
 import pandas as pd
+
+from qt.features.transform_tier1 import (
+    MacroAnchorScaleTransform,
+    OhlcChartImageTransform,
+    PeriodicEncodingTransform,
+    QuantileRankGaussTransform,
+    SoftRegimeNormTransform,
+)
+from qt.features.transform_tier2 import (
+    GafTransform,
+    MtfTransform,
+    RecurrencePlotTransform,
+    SpectrogramTransform,
+)
+from qt.features.transform_tier3 import (
+    FibonacciLevelTransform,
+    PlaceboLevelTransform,
+)
 
 
 class Transform(Protocol):
@@ -42,3 +61,37 @@ def run(t: Transform, rows: pd.DataFrame, train_mask: pd.Series, version: int) -
     out["value"] = t.apply(rows, params).to_numpy()
     out["feature_version"] = version
     return out
+
+
+TRANSFORMS: dict[str, type[Transform]] = {
+    Identity.name: Identity,
+    QuantileRankGaussTransform.name: QuantileRankGaussTransform,
+    PeriodicEncodingTransform.name: PeriodicEncodingTransform,
+    MacroAnchorScaleTransform.name: MacroAnchorScaleTransform,
+    SoftRegimeNormTransform.name: SoftRegimeNormTransform,
+    OhlcChartImageTransform.name: OhlcChartImageTransform,
+    GafTransform.name: GafTransform,
+    MtfTransform.name: MtfTransform,
+    RecurrencePlotTransform.name: RecurrencePlotTransform,
+    SpectrogramTransform.name: SpectrogramTransform,
+    FibonacciLevelTransform.name: FibonacciLevelTransform,
+    PlaceboLevelTransform.name: PlaceboLevelTransform,
+}
+
+__all__ = [
+    "Transform",
+    "Identity",
+    "run",
+    "TRANSFORMS",
+    "QuantileRankGaussTransform",
+    "PeriodicEncodingTransform",
+    "MacroAnchorScaleTransform",
+    "SoftRegimeNormTransform",
+    "OhlcChartImageTransform",
+    "GafTransform",
+    "MtfTransform",
+    "RecurrencePlotTransform",
+    "SpectrogramTransform",
+    "FibonacciLevelTransform",
+    "PlaceboLevelTransform",
+]
