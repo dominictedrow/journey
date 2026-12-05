@@ -88,6 +88,7 @@ freshness:
     fomc_cal: {critical: false, max_hours: 192}    # weekly
     cpi_cal: {critical: false, max_hours: 192}
     polymarket: {critical: false, max_hours: 30}   # daily with congress_daily
+    crypto_l2: {critical: false, max_hours: 2}     # polled with news_loop every 15 min
 
 # News (D-008, D-022). Every article is stored; filtering happens downstream (Phase 8).
 news:
@@ -471,6 +472,13 @@ polymarket:
       - "tariff|trade war|customs duty|import tax|section 301"
     fiscal_shutdown:
       - "government shutdown|debt ceiling|debt limit|continuing resolution|reconciliation bill|tax cuts|federal budget"
+
+# Crypto L2 orderbook snapshots (Phase 10b, docs/components/10_meta_market.md §4.2, D-084/D-087).
+crypto_l2:
+  enabled: true
+  every_min: 15
+  depth_levels: 10
+  symbols: [BTC, ETH, SOL]
 
 schedule:
   news_every_min: 15
