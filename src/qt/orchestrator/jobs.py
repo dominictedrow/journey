@@ -23,6 +23,7 @@ from qt.collect.calendars import CpiCalendarCollector, FomcCalendarCollector
 from qt.collect.congress import CongressCollector
 from qt.collect.corp_actions import CorpActionsCollector
 from qt.collect.crypto_derivs import CryptoOiCollector, FundingCollector
+from qt.collect.crypto_l2 import CryptoL2Collector
 from qt.collect.crypto_structure import CoingeckoCollector, DefillamaCollector
 from qt.collect.earnings import EarningsCollector
 from qt.collect.edgar import EdgarFactsCollector
@@ -43,7 +44,7 @@ from qt.common.reports import write_daily_summary
 log = logging.getLogger("qt.orchestrator")
 
 JOB_COLLECTORS: dict[str, Callable[[], list[Collector]]] = {
-    "news_loop": lambda: [NewsCollector(), FedRssCollector()],
+    "news_loop": lambda: [NewsCollector(), FedRssCollector(), CryptoL2Collector()],
     "stock_daily": lambda: [
         AlpacaAssetsCollector(), BarsEquityCollector(), SuccessorBarsCollector(),
         CorpActionsCollector(),

@@ -203,3 +203,29 @@ votes:
     skip_connections: false
     min_months: 6
     micro_batch: 16
+
+# Phase 10 Meta Learner (10a) & Market Transformer (10b) (docs/components/10_meta_market.md §6; D-084, D-087)
+meta:
+  layers: 12
+  heads: 8
+  d: 256
+  activation: relu
+  huber_delta: 0.5
+  include_regime: true
+  include_portfolio_weight: true
+  screened_only_equities: true
+  crypto_bypass_screen: true
+  micro_batch: 16
+
+market_transformer:
+  layers: 6
+  heads: 16
+  d: 512
+  activation: relu
+  quantiles: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+  target_quantile: 0.7
+  aux_side_weight: 0.1
+  min_paper_fills: 300
+  fill_rate_tol: 0.05
+  lookback_bars: 20
+  micro_batch: 32

@@ -545,6 +545,13 @@ class IdentityCheckCfg(_Strict):
     min_bars: int = Field(ge=1)
 
 
+class CryptoL2CollectCfg(_Strict):
+    enabled: bool = True
+    every_min: int = Field(ge=1)
+    depth_levels: int = Field(ge=1, le=50)
+    symbols: list[str] = Field(min_length=1)
+
+
 class CollectCfg(_Strict):
     pit: PitCfg
     http: HttpCfg
@@ -567,6 +574,7 @@ class CollectCfg(_Strict):
     fred: FredCfg
     calendars: CalendarsCfg
     polymarket: PolymarketCollectCfg
+    crypto_l2: CryptoL2CollectCfg
     schedule: ScheduleCfg
     identity_overrides: list[IdentityOverrideCfg] = []
     identity_check: IdentityCheckCfg
@@ -1657,6 +1665,53 @@ class VotesCfg(_Strict):
     polymarket: VotePolymarketCfg
 
 
+class MetaModelCfg(_Strict):
+    layers: int = Field(ge=1)
+    heads: int = Field(ge=1)
+    d: int = Field(ge=1)
+    activation: Literal["relu", "gelu"] = "relu"
+    huber_delta: float = Field(gt=0)
+    include_regime: bool = True
+    include_portfolio_weight: bool = True
+    screened_only_equities: bool = True
+    crypto_bypass_screen: bool = True
+    micro_batch: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _divisible(self) -> MetaModelCfg:
+        if self.d % self.heads != 0:
+            raise ValueError(f"meta.d ({self.d}) must divide by heads ({self.heads})")
+        return self
+
+
+class MarketTransformerCfg(_Strict):
+    layers: int = Field(ge=1)
+    heads: int = Field(ge=1)
+    d: int = Field(ge=1)
+    activation: Literal["relu", "gelu"] = "relu"
+    quantiles: list[float] = Field(min_length=1)
+    target_quantile: float = Field(gt=0, lt=1)
+    aux_side_weight: float = Field(ge=0)
+    min_paper_fills: int = Field(ge=0)
+    fill_rate_tol: float = Field(gt=0, le=1)
+    lookback_bars: int = Field(ge=1)
+    micro_batch: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _validate(self) -> MarketTransformerCfg:
+        if self.d % self.heads != 0:
+            raise ValueError(
+                f"market_transformer.d ({self.d}) must divide by heads ({self.heads})"
+            )
+        if any(not (0.0 < q < 1.0) for q in self.quantiles):
+            raise ValueError("market_transformer.quantiles must all be in (0, 1)")
+        if sorted(self.quantiles) != list(self.quantiles):
+            raise ValueError("market_transformer.quantiles must be sorted ascending")
+        if self.target_quantile not in self.quantiles:
+            raise ValueError("market_transformer.target_quantile must be in quantiles")
+        return self
+
+
 class ModelsCfg(_Strict):
     defaults: ModelDefaults
     slots: dict[str, dict[str, Any]]  # raw overrides; validated eagerly below
@@ -1666,6 +1721,8 @@ class ModelsCfg(_Strict):
     svm: SvmCfg
     llm: LlmCfg
     votes: VotesCfg
+    meta: MetaModelCfg
+    market_transformer: MarketTransformerCfg
 
     def for_slot(self, name: str) -> ModelSettings:
         if name not in self.slots:
