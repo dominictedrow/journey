@@ -17,6 +17,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -628,38 +629,74 @@ def fit_slot(
     fold_preds: list[np.ndarray] = []
     oof_rows: list[tuple[int, datetime, str, float, float, float]] = []
 
-    for fold in folds:
-        inner = inner_split(
-            targets.decision,
-            targets.known,
-            fold.train_idx,
-            ms.val_frac,
-            ms.cal_frac,
-            val_cfg.holdout,
-        )
-        fold_art = _prepare_fold(
-            slot,
-            settings,
-            panel,
-            targets.day_indices,
-            targets.markets,
-            inner.fit,
-            ms.dropout,
-            aux,
-        )
-        fits = train_streaming_seeds(
-            fold_art.build_model,
-            fold_art.dataset,
-            targets.y,
-            inner,
-            ms,
-            plan,
-            base_seed=fold.id * ms.seeds,
-            batch_size=micro_batch,
-            use_scaler=use_scaler,
-            resources_cfg=res_cfg,
-        )
-        preds = predict_streaming_ensemble(fits, fold_art.dataset, fold.test_idx, micro_batch)
+    ckpt_key = hashlib.sha256(
+        json.dumps(
+            {
+                "slot": slot,
+                "cfg": cfg.model_dump(mode="json"),
+                "ms": ms.model_dump(mode="json"),
+                "n_targets": len(targets),
+                "holdout": str(val_cfg.holdout.start),
+                "n_days": panel.n_days,
+            },
+            sort_keys=True,
+        ).encode("utf-8")
+    ).hexdigest()[:12]
+    ckpt_dir = resolved_panel_dir.parent / "vote_ckpt" / f"{slot}_{ckpt_key}"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+
+    for fold_pos, fold in enumerate(folds, 1):
+        fold_ckpt = ckpt_dir / f"fold_{fold.id:03d}.npy"
+        preds: np.ndarray | None = None
+        if fold_ckpt.exists():
+            loaded = np.load(fold_ckpt)
+            if loaded.shape == (len(fold.test_idx), 3) and np.all(np.isfinite(loaded)):
+                preds = loaded
+                print(
+                    f"vote_fold_resumed slot={slot} fold={fold_pos}/{len(folds)} "
+                    f"id={fold.id} n_test={len(fold.test_idx)}",
+                    flush=True,
+                )
+        if preds is None:
+            inner = inner_split(
+                targets.decision,
+                targets.known,
+                fold.train_idx,
+                ms.val_frac,
+                ms.cal_frac,
+                val_cfg.holdout,
+            )
+            fold_art = _prepare_fold(
+                slot,
+                settings,
+                panel,
+                targets.day_indices,
+                targets.markets,
+                inner.fit,
+                ms.dropout,
+                aux,
+            )
+            fits = train_streaming_seeds(
+                fold_art.build_model,
+                fold_art.dataset,
+                targets.y,
+                inner,
+                ms,
+                plan,
+                base_seed=fold.id * ms.seeds,
+                batch_size=micro_batch,
+                use_scaler=use_scaler,
+                resources_cfg=res_cfg,
+            )
+            preds = predict_streaming_ensemble(fits, fold_art.dataset, fold.test_idx, micro_batch)
+            tmp_ckpt = fold_ckpt.with_name(fold_ckpt.name + f".tmp{os.getpid()}.npy")
+            np.save(tmp_ckpt, preds)
+            tmp_ckpt.replace(fold_ckpt)
+            print(
+                f"vote_fold_done slot={slot} fold={fold_pos}/{len(folds)} "
+                f"id={fold.id} n_test={len(fold.test_idx)}",
+                flush=True,
+            )
         fold_preds.append(preds)
         for row_idx, prob_row in zip(fold.test_idx, preds, strict=True):
             ri = int(row_idx)
