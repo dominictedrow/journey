@@ -179,13 +179,16 @@ def load_meta_scores_asof(conn: psycopg.Connection, asof: datetime, model: str,
 def run_chain(conn: psycopg.Connection, settings: Settings, run_id: str, asof: datetime,
               baseline_scores: pd.DataFrame) -> pd.DataFrame:  # fmt: skip
     """The 18:30 slot chain (doc 07 §4): news quota -> svm -> llm -> votes -> meta. Every slot
-    runs its active model. The svm (8a), llm (8b), and vote (9) slots dispatch to their active
-    runners when non-stub; meta / market_transformer raise until Phase 10 (caller -> NO TRADE).
+    runs its active model. The svm (8a), llm (8b), vote (9), and meta (10a) slots dispatch to
+    their active runners when non-stub; market_transformer (10b) runs during exec_place.
     Returns the meta slot's (s, c)."""
     ensure_stubs(conn)
     for slot in SLOT_NAMES:
         a = registry.active(conn, slot)
-        if slot not in ("svm", "llm", *VOTE_SLOTS) and a != (stub_name(slot), STUB_VERSION):
+        if slot not in ("svm", "llm", *VOTE_SLOTS, "meta", "market_transformer") and a != (
+            stub_name(slot),
+            STUB_VERSION,
+        ):
             raise NotImplementedError(f"slot {slot}: active model {a} has no runner yet")
     from qt.news import quota
 
@@ -219,4 +222,9 @@ def run_chain(conn: psycopg.Connection, settings: Settings, run_id: str, asof: d
 
     conn.execute("UPDATE runs SET model_versions = %s WHERE run_id = %s",
                  (json.dumps(active_versions(conn)), run_id))  # fmt: skip
-    return meta_stub(conn, run_id, asof, baseline_scores)
+    meta = registry.active(conn, "meta")
+    if meta == (stub_name("meta"), STUB_VERSION):
+        return meta_stub(conn, run_id, asof, baseline_scores)
+    from qt.models.meta.job import score_day
+
+    return score_day(conn, settings, meta[0], meta[1], run_id, asof)

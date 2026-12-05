@@ -1,0 +1,61 @@
+"""Phase 10b Market Transformer (doc 10 §4, D-084/D-087)."""
+
+from qt.models.market_transformer.data import (
+    BAR_DIM,
+    BAR_FEATURE_NAMES,
+    CTX_DIM,
+    CTX_FEATURE_NAMES,
+    BarContextScaler,
+    MarketTransformerData,
+    build_context_vector,
+    build_samples_from_bars,
+    extract_l2_features,
+    extract_quote_features,
+)
+from qt.models.market_transformer.job import (
+    MODEL_NAME,
+    SLOT_NAME,
+    Exp009Result,
+    evaluate_exp009,
+    fit_and_register,
+    fit_walk_forward,
+    limit_price_for_order,
+    load_artifacts,
+    passes_exp009_gate,
+    save_artifacts,
+)
+from qt.models.market_transformer.model import (
+    MarketTransformer,
+    market_transformer_loss,
+    monotonicity_penalty,
+    pinball_loss,
+    predict_limit_price,
+)
+
+__all__ = [
+    "BAR_DIM",
+    "BAR_FEATURE_NAMES",
+    "CTX_DIM",
+    "CTX_FEATURE_NAMES",
+    "MODEL_NAME",
+    "SLOT_NAME",
+    "BarContextScaler",
+    "Exp009Result",
+    "MarketTransformer",
+    "MarketTransformerData",
+    "build_context_vector",
+    "build_samples_from_bars",
+    "evaluate_exp009",
+    "extract_l2_features",
+    "extract_quote_features",
+    "fit_and_register",
+    "fit_walk_forward",
+    "limit_price_for_order",
+    "load_artifacts",
+    "market_transformer_loss",
+    "monotonicity_penalty",
+    "passes_exp009_gate",
+    "pinball_loss",
+    "predict_limit_price",
+    "save_artifacts",
+]

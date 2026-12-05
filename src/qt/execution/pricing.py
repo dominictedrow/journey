@@ -6,8 +6,9 @@ limits and sell stops round UP.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from decimal import ROUND_DOWN, ROUND_UP, Decimal
+from decimal import ROUND_DOWN, ROUND_UP, Decimal, InvalidOperation
 
 from qt.common.config import ExecutionCfg
 from qt.rules.reasons import Reason
@@ -28,6 +29,18 @@ _ROUNDING = {
 
 def _d(x) -> Decimal:
     return x if isinstance(x, Decimal) else Decimal(str(x))
+
+
+def _valid_override(raw_override: Decimal | float | None) -> Decimal | None:
+    if raw_override is None or isinstance(raw_override, bool):
+        return None
+    try:
+        d = _d(raw_override)
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    if not d.is_finite() or d <= 0:
+        return None
+    return d
 
 
 def tick(price: Decimal, asset_class: str, price_increment: Decimal | None = None) -> Decimal:
@@ -89,15 +102,27 @@ def price_order(o: ProposedOrder, *, symbol: str, asset_class: str, prior_close:
                 atr: Decimal, bid: Decimal, ask: Decimal, last: Decimal, nav: Decimal,
                 held_qty: Decimal | None, cfg: ExecutionCfg,
                 price_increment: Decimal | None = None,
-                min_trade_increment: Decimal | None = None) -> PricedOrder | Reject:
+                min_trade_increment: Decimal | None = None,
+                limit_price_override: Decimal | float | None = None,
+                limit_price_fn: Callable[[], Decimal | float | None] | None = None,
+                ) -> PricedOrder | Reject:
     notional = _d(o.notional)
     if notional < _d(cfg.min_notional_usd):
         return Reject(Reason.BLOCK_MIN_TRADE, f"notional {notional} below minimum")
     if notional > _d(cfg.max_order_nav_frac) * nav:
         return Reject(Reason.BLOCK_SANITY, f"notional {notional} above NAV cap")
     urgent = o.reason in URGENT
-    raw = (marketable_limit(o.side, bid, ask, cfg.marketable_pct) if urgent
-           else entry_limit(o.side, prior_close, atr, cfg.entry_limit_atr))
+    if urgent:
+        raw = marketable_limit(o.side, bid, ask, cfg.marketable_pct)
+    else:
+        override = _valid_override(limit_price_override)
+        if override is None and limit_price_fn is not None:
+            try:
+                override = _valid_override(limit_price_fn())
+            except Exception:
+                override = None
+        raw = (override if override is not None
+               else entry_limit(o.side, prior_close, atr, cfg.entry_limit_atr))
     limit = round_price(raw, f"{o.side}_limit", asset_class, price_increment)
     if limit <= 0 or abs(limit - last) / last > _d(cfg.max_limit_dev_from_last):
         return Reject(Reason.BLOCK_SANITY, f"limit {limit} too far from last {last}")
