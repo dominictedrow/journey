@@ -346,7 +346,10 @@ def train_streaming_seeds(
 ) -> list[FittedStreaming]:
     """Train ``ms.seeds`` independent seeds on the same fold (fitting scaler once per fold)."""
     bs = batch_size or ms.batch_size
-    shared_scaler = StreamingScaler.fit_batches(dataset, inner.fit, bs) if use_scaler else None
+    scaler_bs = max(bs, 8)
+    shared_scaler = (
+        StreamingScaler.fit_batches(dataset, inner.fit, scaler_bs) if use_scaler else None
+    )
     return [
         train_streaming_one(
             build_model,

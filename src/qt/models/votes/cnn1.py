@@ -21,6 +21,7 @@ import torch
 from scipy.cluster.hierarchy import leaves_list, linkage
 from torch import nn
 from torch.nn import functional as F
+from torch.utils.checkpoint import checkpoint
 
 from qt.common.config import VoteCnn1Cfg
 from qt.models.votes.data import NEWS_META_COLS, VotePanel
@@ -505,11 +506,20 @@ class VoteCnn1(nn.Module):
         if x.ndim != 4:
             raise ValueError(f"VoteCnn1 expects 4D input (B, C, H, W), got {tuple(x.shape)}")
         if self.conv_dim == 2:
-            feat = self.conv_blocks(x)
+            feat = x
+            for block in self.conv_blocks:
+                if self.training and torch.is_grad_enabled() and feat.is_cuda:
+                    feat = checkpoint(block, feat, use_reentrant=False)
+                else:
+                    feat = block(feat)
         else:
             bsz, ch, rows, width = x.shape
             seq = x.permute(0, 2, 1, 3).reshape(bsz * rows, ch, width)
-            seq = self.conv_blocks(seq)
+            for block in self.conv_blocks:
+                if self.training and torch.is_grad_enabled() and seq.is_cuda:
+                    seq = checkpoint(block, seq, use_reentrant=False)
+                else:
+                    seq = block(seq)
             c_out = seq.shape[1]
             feat = seq.reshape(bsz, rows, c_out, -1).permute(0, 2, 1, 3)
 
