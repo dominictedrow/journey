@@ -119,8 +119,13 @@ def _slot_scores(conn, settings: Settings, run_id: str, t: datetime, scores: pd.
     A failed slot, or no stored scores at 09:00, is a stale critical feed: NO TRADE."""
     try:
         if rerun:
-            got = slots.load_meta_scores_asof(conn, t, slots.stub_name("meta"),
-                                              slots.STUB_VERSION)  # fmt: skip
+            from qt.models import registry
+
+            active_meta = registry.active(conn, "meta") or (
+                slots.stub_name("meta"),
+                slots.STUB_VERSION,
+            )
+            got = slots.load_meta_scores_asof(conn, t, active_meta[0], active_meta[1])
             if got.empty and not scores.empty:
                 raise RuntimeError("no stored meta_scores for this decision time")
             return got, ()
@@ -610,12 +615,23 @@ def exec_place(settings: Settings, connect, broker, now: datetime | None = None,
                               float(tw or 0.0), float(notional), Reason(code),
                               int(checks.get("priority") or 5))  # fmt: skip
             bid, ask = q["bid"], q["ask"]
+            mid_last = (bid + ask) / 2
+
+            def _mt_limit(_order=o, _aid=aid, _side=side, _ref=mid_last) -> Decimal | None:
+                from qt.models.market_transformer.job import limit_price_for_order
+
+                val = limit_price_for_order(
+                    conn, settings, _aid, _side, float(_ref), asof=now
+                )
+                return None if val is None else Decimal(str(val))
+
             priced = price_order(
                 o, symbol=sym, asset_class=cls, prior_close=Decimal(str(mk[0])),
-                atr=Decimal(str(mk[1])), bid=bid, ask=ask, last=(bid + ask) / 2, nav=nav,
+                atr=Decimal(str(mk[1])), bid=bid, ask=ask, last=mid_last, nav=nav,
                 held_qty=qty.get(aid), cfg=ec,
                 price_increment=_dec(info.get("price_increment")),
                 min_trade_increment=_dec(info.get("min_trade_increment")),
+                limit_price_fn=_mt_limit,
             )  # fmt: skip
             if isinstance(priced, Reject):
                 _set_prop(conn, pid, "rejected", f"{priced.reason.value}: {priced.detail}")
