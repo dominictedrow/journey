@@ -29,11 +29,11 @@ defaults:                   # shared trainer settings; a slot overrides any key
 slots:                      # exactly these nine; kind = relevance|llm|vote|meta|price
   svm:                { kind: relevance, cal_frac: 0.0 }                    # binary MSE: no calibration slice
   llm:                { kind: llm, seeds: 1, gpu: 0 }                       # split pp/ep is a candidate here
-  mlp:                { kind: vote, seeds: 3, calibration: temperature, gpu: 1 }
+  mlp:                { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }  # ~345M input-layer params (~6 GB VRAM) -> 12 GB 5070
   cnn1:               { kind: vote, seeds: 3, calibration: temperature, gpu: 1 }
   cnn2:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }
   transformer:        { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }
-  polymarket:         { kind: vote, seeds: 3, calibration: temperature, gpu: 1 }
+  polymarket:         { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }  # 9a MLP clone (~6 GB VRAM) -> 12 GB 5070
   meta:               { kind: meta, seeds: 3, calibration: isotonic, gpu: 0 }  # split pp/ep candidate, default none
   market_transformer: { kind: price, seeds: 1, gpu: 0 }                       # split pp/ep is a candidate here
 
