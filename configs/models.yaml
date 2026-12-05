@@ -30,7 +30,7 @@ slots:                      # exactly these nine; kind = relevance|llm|vote|meta
   svm:                { kind: relevance, cal_frac: 0.0 }                    # binary MSE: no calibration slice
   llm:                { kind: llm, seeds: 1, gpu: 0 }                       # split pp/ep is a candidate here
   mlp:                { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }  # ~345M input-layer params (~6 GB VRAM) -> 12 GB 5070
-  cnn1:               { kind: vote, seeds: 3, calibration: temperature, gpu: 1, accum_steps: 8 }  # micro_batch 1 x accum 8 = eff batch 8 inside 8 GB 5060
+  cnn1:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0, accum_steps: 4 }  # pinned to 5070 (D-088); micro_batch 2 x accum 4 = eff batch 8
   cnn2:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }
   transformer:        { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }
   polymarket:         { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }  # 9a MLP clone (~6 GB VRAM) -> 12 GB 5070
@@ -170,7 +170,7 @@ votes:
     use_spp: true
     row_order: family          # family | correlation (EXP-005)
     conv_dim: 2                # 2 | 1 (EXP-005)
-    micro_batch: 1             # H=133k x W=64 x C=32 -> ~1.1 GB/sample; accum_steps=8 keeps eff batch 8
+    micro_batch: 2             # 12 GB 5070 + gradient checkpointing; accum_steps=4 keeps eff batch 8
   transformer:
     window_days: 64
     layers: 8
