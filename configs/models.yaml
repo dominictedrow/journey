@@ -35,7 +35,7 @@ slots:                      # exactly these nine; kind = relevance|llm|vote|meta
   transformer:        { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }
   polymarket:         { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }  # 9a MLP clone (~6 GB VRAM) -> 12 GB 5070
   meta:               { kind: meta, seeds: 3, calibration: isotonic, gpu: 0 }  # split pp/ep candidate, default none
-  market_transformer: { kind: price, seeds: 1, gpu: 0 }                       # split pp/ep is a candidate here
+  market_transformer: { kind: price, seeds: 1, gpu: 0, max_epochs: 12, patience: 3 }  # Stage 1 bars on 5070
 
 resources:
   ram_cap_gb: 4             # RAM guard refuses to start over this
@@ -228,4 +228,4 @@ market_transformer:
   min_paper_fills: 300
   fill_rate_tol: 0.05
   lookback_bars: 20
-  micro_batch: 32
+  micro_batch: 512             # vectorized batch slicing (~3 GB VRAM on 12 GB 5070, avoids bs=32 DataLoader bottleneck)
