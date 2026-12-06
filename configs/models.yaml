@@ -30,7 +30,7 @@ slots:                      # exactly these nine; kind = relevance|llm|vote|meta
   svm:                { kind: relevance, cal_frac: 0.0 }                    # binary MSE: no calibration slice
   llm:                { kind: llm, seeds: 1, gpu: 0 }                       # split pp/ep is a candidate here
   mlp:                { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }  # ~345M input-layer params (~6 GB VRAM) -> 12 GB 5070
-  cnn1:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0, accum_steps: 8 }  # pinned to 5070 (D-088); micro_batch 1 x accum 8 = eff batch 8 (~5.3 GB peak)
+  cnn1:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0, accum_steps: 4, max_epochs: 15, patience: 3 }  # D-088/D-089: 32d on 5070
   cnn2:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }
   transformer:        { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }
   polymarket:         { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }  # 9a MLP clone (~6 GB VRAM) -> 12 GB 5070
@@ -160,7 +160,7 @@ votes:
     skip_connections: false
     micro_batch: 16
   cnn1:
-    window_days: 64
+    window_days: 32            # shortened 64 -> 32 per Dom (D-089) for practical training time
     channels: [32, 64, 128, 256]
     kernel: 3
     pool: 2
@@ -170,7 +170,7 @@ votes:
     use_spp: true
     row_order: family          # family | correlation (EXP-005)
     conv_dim: 2                # 2 | 1 (EXP-005)
-    micro_batch: 1             # 12 GB 5070 + gradient checkpointing; accum_steps=8 keeps eff batch 8
+    micro_batch: 2             # 32d + GroupNorm(1, C) fits 12 GB 5070 without checkpointing; accum_steps=4 -> eff batch 8
   transformer:
     window_days: 64
     layers: 8

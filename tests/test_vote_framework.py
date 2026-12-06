@@ -44,7 +44,7 @@ def test_votes_config_loads_d083_values() -> None:
     cfg = load().config.models.votes
     assert cfg.mlp.window_days == 5 and cfg.mlp.layers == 6 and cfg.mlp.hidden == 256
     assert cfg.mlp.activation == "tanh" and not cfg.mlp.skip_connections
-    assert cfg.cnn1.window_days == 64 and cfg.cnn1.spp_levels == [1, 2, 4] and cfg.cnn1.use_spp
+    assert cfg.cnn1.window_days == 32 and cfg.cnn1.spp_levels == [1, 2, 4] and cfg.cnn1.use_spp
     assert cfg.transformer.layers == 8 and cfg.transformer.heads == 4 and cfg.transformer.d == 256
     assert cfg.cnn2.window_days == 5 and cfg.cnn2.include_crypto_rows
     assert cfg.polymarket.window_days == 5 and cfg.polymarket.min_months == 6

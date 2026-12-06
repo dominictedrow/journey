@@ -343,18 +343,16 @@ class Cnn1VoteDataset:
 
 
 class SpatialLayerNorm2d(nn.Module):
-    """Channel-wise LayerNorm over ``C`` at every spatial ``(h, w)`` or temporal ``(w,)`` site."""
+    """Native NCHW LayerNorm via ``GroupNorm(1, C)`` (zero permute copies; D-089)."""
 
     def __init__(self, num_channels: int, eps: float = 1e-5) -> None:
         super().__init__()
-        self.norm = nn.LayerNorm(num_channels, eps=eps)
+        self.norm = nn.GroupNorm(1, num_channels, eps=eps)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if x.ndim == 4:
-            return self.norm(x.permute(0, 2, 3, 1)).permute(0, 3, 1, 2)
-        if x.ndim == 3:
-            return self.norm(x.transpose(1, 2)).transpose(1, 2)
-        raise ValueError(f"SpatialLayerNorm2d expects 3D or 4D tensor, got {x.ndim}D")
+        if x.ndim not in (3, 4):
+            raise ValueError(f"SpatialLayerNorm2d expects 3D or 4D tensor, got {x.ndim}D")
+        return self.norm(x)
 
 
 class SpatialPyramidPool2d(nn.Module):
