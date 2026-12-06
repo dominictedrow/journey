@@ -19,7 +19,6 @@ import numpy as np
 import pandas as pd
 import psycopg
 import torch
-from torch.utils.data import DataLoader
 
 from qt.common.config import (
     HoldoutCfg,
@@ -36,7 +35,6 @@ from qt.models.market_transformer.data import (
     CTX_DIM,
     BarContextScaler,
     MarketTransformerData,
-    TorchMarketDataset,
     build_context_vector,
     build_samples_from_bars,
     compute_atr_and_rvol,
@@ -221,10 +219,11 @@ def _fit_one(
     val_b, val_c = scaler.transform(data.bars[val_idx], data.context[val_idx])
 
     bs = int(batch_size or mt_cfg.micro_batch)
-    fit_ds = TorchMarketDataset(fit_b, fit_c, data.side[fit_idx], data.target[fit_idx])
-    val_ds = TorchMarketDataset(val_b, val_c, data.side[val_idx], data.target[val_idx])
-    fit_loader = DataLoader(fit_ds, batch_size=bs, shuffle=True)
-    val_loader = DataLoader(val_ds, batch_size=bs, shuffle=False)
+    fit_s = np.asarray(data.side[fit_idx], dtype=np.int64)
+    fit_t = np.asarray(data.target[fit_idx], dtype=np.float32)
+    val_s = np.asarray(data.side[val_idx], dtype=np.int64)
+    val_t = np.asarray(data.target[val_idx], dtype=np.float32)
+    rng = np.random.default_rng(seed)
 
     dev = torch.device(device)
     use_autocast = dev.type == "cuda"
@@ -268,12 +267,14 @@ def _fit_one(
         epochs_run = epoch
         model.train()
         opt.zero_grad(set_to_none=True)
-        n_steps = len(fit_loader)
-        for step, (b_tok, ctx, sd, tgt) in enumerate(fit_loader, 1):
-            b_tok = b_tok.to(dev)
-            ctx = ctx.to(dev)
-            sd = sd.to(dev)
-            tgt = tgt.to(dev)
+        order = rng.permutation(len(fit_s))
+        n_steps = (len(order) + bs - 1) // bs
+        for step, start in enumerate(range(0, len(order), bs), 1):
+            idx = order[start : start + bs]
+            b_tok = torch.from_numpy(fit_b[idx]).to(dev)
+            ctx = torch.from_numpy(fit_c[idx]).to(dev)
+            sd = torch.from_numpy(fit_s[idx]).to(dev)
+            tgt = torch.from_numpy(fit_t[idx]).to(dev)
             with cast():
                 pred_q, side_logits = model(b_tok, ctx, sd)
                 loss, _ = market_transformer_loss(
@@ -297,11 +298,12 @@ def _fit_one(
         val_sum = 0.0
         val_n = 0
         with torch.no_grad(), cast():
-            for b_tok, ctx, sd, tgt in val_loader:
-                b_tok = b_tok.to(dev)
-                ctx = ctx.to(dev)
-                sd = sd.to(dev)
-                tgt = tgt.to(dev)
+            for start in range(0, len(val_s), bs):
+                end = min(len(val_s), start + bs)
+                b_tok = torch.from_numpy(val_b[start:end]).to(dev)
+                ctx = torch.from_numpy(val_c[start:end]).to(dev)
+                sd = torch.from_numpy(val_s[start:end]).to(dev)
+                tgt = torch.from_numpy(val_t[start:end]).to(dev)
                 pred_q, side_logits = model(b_tok, ctx, sd)
                 vloss, _ = market_transformer_loss(
                     pred_q.float(),
@@ -461,7 +463,7 @@ def fit_walk_forward(
 
     folds = list(walk_forward(data.decision_dates, data.known_dates, settings.config.validation))
     fold_losses: list[float] = []
-    for fold in folds:
+    for fold_pos, fold in enumerate(folds, 1):
         if len(fold.train_idx) == 0 or len(fold.test_idx) == 0:
             continue
         res = train_fold(
@@ -481,6 +483,11 @@ def fit_walk_forward(
         oof_q[fold.test_idx] = res.oof_quantiles
         oof_s[fold.test_idx] = res.oof_side_logits
         oof_mask[fold.test_idx] = True
+        print(
+            f"mt_fold_done fold={fold_pos}/{len(folds)} id={fold.id} "
+            f"val_loss={res.best_val_loss:.5f} epochs={res.epochs_run}",
+            flush=True,
+        )
 
     # Fit final deployable model on all pre-holdout rows.
     all_idx = np.arange(n)
