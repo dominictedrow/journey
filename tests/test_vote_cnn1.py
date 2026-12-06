@@ -371,13 +371,13 @@ def test_spatial_layer_norm_2d_3d_and_4d() -> None:
     x4 = torch.randn(2, 16, 5, 8)
     y4 = ln(x4)
     assert y4.shape == x4.shape
-    # Mean across channels at each (b, h, w) is ~0
-    assert torch.allclose(y4.mean(dim=1), torch.zeros(2, 5, 8), atol=1e-5)
+    # GroupNorm(1, C) = native NCHW LayerNorm over (C, H, W) per sample (D-089)
+    assert torch.allclose(y4.mean(dim=(1, 2, 3)), torch.zeros(2), atol=1e-5)
 
     x3 = torch.randn(4, 16, 12)
     y3 = ln(x3)
     assert y3.shape == x3.shape
-    assert torch.allclose(y3.mean(dim=1), torch.zeros(4, 12), atol=1e-5)
+    assert torch.allclose(y3.mean(dim=(1, 2)), torch.zeros(4), atol=1e-5)
 
 
 def test_xavier_and_kaiming_initialization() -> None:
