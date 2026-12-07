@@ -56,7 +56,12 @@ from qt.models.train.streaming import (
     train_streaming_seeds,
 )
 from qt.models.votes import VoteRunner, register_vote_runner
-from qt.models.votes.cnn1 import Cnn1VoteDataset, VoteCnn1, compute_correlation_row_order
+from qt.models.votes.cnn1 import (
+    Cnn1VoteDataset,
+    VoteCnn1,
+    build_cross_section_table,
+    compute_correlation_row_order,
+)
 from qt.models.votes.cnn2 import (
     CNN2_NUM_CHANNELS,
     ArticleDigestRecord,
@@ -415,8 +420,26 @@ def _prepare_fold(
     if slot == "cnn1":
         assert isinstance(cfg, VoteCnn1Cfg)
         row_perm: np.ndarray | None = None
+        cs_table = aux.get("cnn1_cs_table")
+        if cfg.row_mode == "cross_section" and cs_table is None:
+            cs_table = build_cross_section_table(panel)
+            aux["cnn1_cs_table"] = cs_table
         if cfg.row_order == "correlation":
-            row_perm = compute_correlation_row_order(panel, day_indices[fit_row_indices])
+            if cfg.row_mode == "full":
+                row_perm = compute_correlation_row_order(panel, day_indices[fit_row_indices])
+            elif cs_table is not None:
+                cs_mat = cs_table[0][np.unique(day_indices[fit_row_indices])]
+                cs_clean = np.nan_to_num(cs_mat, nan=0.0)
+                n_c = cs_clean.shape[1]
+                if n_c <= 2:
+                    row_perm = np.arange(n_c, dtype=np.int64)
+                else:
+                    # Simple variance-safe correlation order on compact cross-section columns.
+                    centered = cs_clean - cs_clean.mean(axis=0, keepdims=True)
+                    norms = np.linalg.norm(centered, axis=0, keepdims=True)
+                    unit = np.divide(centered, np.where(norms > 1e-8, norms, 1.0))
+                    corr = np.clip(unit.T @ unit, -1.0, 1.0)
+                    row_perm = np.argsort(-corr.mean(axis=1)).astype(np.int64)
         ds = Cnn1VoteDataset(
             panel,
             day_indices,
@@ -425,6 +448,8 @@ def _prepare_fold(
             row_order=cfg.row_order,
             custom_row_perm=row_perm,
             return_dict=True,
+            row_mode=cfg.row_mode,
+            cs_table=cs_table,
         )
         return _FoldArtifacts(
             dataset=ds,
@@ -433,6 +458,7 @@ def _prepare_fold(
                 "in_channels": 3,
                 "window_days": cfg.window_days,
                 "row_order": cfg.row_order,
+                "row_mode": cfg.row_mode,
                 "has_row_perm": row_perm is not None,
             },
             row_perm=row_perm,
@@ -911,6 +937,7 @@ def score_slot(
             row_order=str(meta.get("row_order", "family")),
             custom_row_perm=row_perm,
             return_dict=bool(meta.get("use_scaler", True)),
+            row_mode=str(meta.get("row_mode", "full")),
         )
     elif slot == "polymarket":
         buckets = list(meta["buckets"])
