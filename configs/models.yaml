@@ -30,11 +30,11 @@ slots:                      # exactly these nine; kind = relevance|llm|vote|meta
   svm:                { kind: relevance, cal_frac: 0.0 }                    # binary MSE: no calibration slice
   llm:                { kind: llm, seeds: 1, gpu: 0 }                       # split pp/ep is a candidate here
   mlp:                { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }  # ~345M input-layer params (~6 GB VRAM) -> 12 GB 5070
-  cnn1:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0, accum_steps: 4, max_epochs: 15, patience: 3 }  # D-088/D-089: 32d on 5070
+  cnn1:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0, accum_steps: 1, max_epochs: 30, patience: 5 }  # D-090: cross_section 1017x32 on 5070
   cnn2:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }
   transformer:        { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }
   polymarket:         { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }  # 9a MLP clone (~6 GB VRAM) -> 12 GB 5070
-  meta:               { kind: meta, seeds: 3, calibration: isotonic, gpu: 0 }  # split pp/ep candidate, default none
+  meta:               { kind: meta, seeds: 3, calibration: isotonic, gpu: 0, dropout: 0.25, weight_decay: 5.0e-2 }  # D-090: stronger reg for compact v2
   market_transformer: { kind: price, seeds: 1, gpu: 0, max_epochs: 12, patience: 3 }  # Stage 1 bars on 5070
 
 resources:
@@ -169,8 +169,9 @@ votes:
     spp_levels: [1, 2, 4]
     use_spp: true
     row_order: family          # family | correlation (EXP-005)
+    row_mode: cross_section    # cross_section (1017x32, D-090) | full (133kx32)
     conv_dim: 2                # 2 | 1 (EXP-005)
-    micro_batch: 2             # 32d + GroupNorm(1, C) fits 12 GB 5070 without checkpointing; accum_steps=4 -> eff batch 8
+    micro_batch: 16            # cross_section 1017x32 fits easily at bs=16 on 5070
   transformer:
     window_days: 64
     layers: 8
@@ -228,4 +229,5 @@ market_transformer:
   min_paper_fills: 300
   fill_rate_tol: 0.05
   lookback_bars: 20
+  target_clip: 0.25            # clip extreme y_pct_move / filter unadjusted split jumps (D-090)
   micro_batch: 512             # vectorized batch slicing (~3 GB VRAM on 12 GB 5070, avoids bs=32 DataLoader bottleneck)

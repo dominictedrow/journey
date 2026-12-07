@@ -213,6 +213,70 @@ def compute_correlation_row_order(
     return np.asarray(perm, dtype=np.int64)
 
 
+_CS_STATS = ("mean", "std", "p10", "p50", "p90")
+
+
+def build_cross_section_table(panel: VotePanel) -> tuple[np.ndarray, list[tuple[str, str, int]]]:
+    """Summarize each day's ``(A, Fa)`` panel into a compact ``(T, H_cs)`` cross-sectional table.
+
+    Strictly per-day (zero cross-day lookahead; D-090):
+    - For each asset feature ``f``: ``[nanmean, nanstd, p10, p50, p90]`` across tracked assets.
+    - All ``Fm`` market features verbatim.
+    - Cross-sectional ``nanmean`` of the 3 ``news_meta`` columns.
+    Rows are ordered by ``(family, feature_name)``.
+    """
+    n_t = panel.n_days
+    n_fa = panel.n_asset_features
+    n_fm = panel.n_market_features
+    n_nm = len(NEWS_META_COLS) if panel.n_assets > 0 else 0
+
+    specs: list[tuple[str, str, int]] = []
+    cols: list[np.ndarray] = []
+
+    if panel.n_assets > 0 and n_fa > 0:
+        # Compute in chunks of 256 days so RAM stays tiny on full 10-year panels.
+        cs_asset = np.full((n_t, n_fa * len(_CS_STATS)), np.nan, dtype=np.float32)
+        for s0 in range(0, n_t, 256):
+            s1 = min(n_t, s0 + 256)
+            chunk = np.asarray(panel.adj_asset[s0:s1], dtype=np.float32)  # (dt, A, Fa)
+            with np.errstate(all="ignore"):
+                c_mean = np.nanmean(chunk, axis=1)
+                c_std = np.nanstd(chunk, axis=1)
+                q = np.nanpercentile(chunk, [10.0, 50.0, 90.0], axis=1)  # (3, dt, Fa)
+            # Stack per feature: (dt, Fa, 5) -> (dt, Fa * 5)
+            stacked = np.stack([c_mean, c_std, q[0], q[1], q[2]], axis=-1)
+            cs_asset[s0:s1] = stacked.reshape(s1 - s0, n_fa * len(_CS_STATS))
+        cols.append(cs_asset)
+        for fname in panel.asset_features:
+            fam = panel.feature_families.get(fname, "other")
+            for st in _CS_STATS:
+                specs.append((fam, f"{fname}__{st}", -1))
+
+    if n_fm > 0:
+        cols.append(np.asarray(panel.adj_market, dtype=np.float32))
+        for fname in panel.market_features:
+            specs.append((panel.feature_families.get(fname, "market"), fname, -1))
+
+    if n_nm > 0:
+        cs_nm = np.zeros((n_t, n_nm), dtype=np.float32)
+        for s0 in range(0, n_t, 256):
+            s1 = min(n_t, s0 + 256)
+            chunk = np.asarray(panel.news_meta[s0:s1], dtype=np.float32)
+            with np.errstate(all="ignore"):
+                cs_nm[s0:s1] = np.nan_to_num(np.nanmean(chunk, axis=1), nan=0.0)
+        cols.append(cs_nm)
+        for col in NEWS_META_COLS:
+            specs.append(("news", col, -1))
+
+    if not cols:
+        return np.empty((n_t, 0), dtype=np.float32), []
+
+    mat = np.concatenate(cols, axis=1)
+    order = sorted(range(len(specs)), key=lambda i: (specs[i][0], specs[i][1]))
+    perm = np.asarray(order, dtype=np.int64)
+    return mat[:, perm], [specs[int(i)] for i in perm]
+
+
 class Cnn1VoteDataset:
     """Streaming dataset producing ``(B, 3, H, W)`` float32 tensors for CNN #1."""
 
@@ -225,11 +289,15 @@ class Cnn1VoteDataset:
         row_order: str = "family",
         custom_row_perm: np.ndarray | None = None,
         return_dict: bool = False,
+        row_mode: str = "full",
+        cs_table: tuple[np.ndarray, list[tuple[str, str, int]]] | None = None,
     ) -> None:
         if window_days < 1:
             raise ValueError(f"window_days must be >= 1, got {window_days}")
         if row_order not in ("family", "correlation"):
             raise ValueError(f"row_order must be 'family' or 'correlation', got {row_order!r}")
+        if row_mode not in ("full", "cross_section"):
+            raise ValueError(f"row_mode must be 'full' or 'cross_section', got {row_mode!r}")
 
         day_arr = np.asarray(day_indices, dtype=np.int64)
         if day_arr.ndim != 1:
@@ -253,7 +321,23 @@ class Cnn1VoteDataset:
         self._markets = mkt_list
         self.window_days = int(window_days)
         self.row_order = row_order
+        self.row_mode = row_mode
         self.return_dict = bool(return_dict)
+        self._cs_mat: np.ndarray | None = None
+
+        if row_mode == "cross_section":
+            mat, specs = cs_table if cs_table is not None else build_cross_section_table(panel)
+            n_cs = len(specs)
+            if custom_row_perm is not None:
+                perm = np.asarray(custom_row_perm, dtype=np.int64)
+                mat = mat[:, perm]
+                specs = [specs[int(i)] for i in perm]
+            else:
+                perm = np.arange(n_cs, dtype=np.int64)
+            self._cs_mat = mat
+            self._row_perm = perm
+            self._row_specs = list(specs)
+            return
 
         base_specs = _base_row_specs(panel)
         n_rows = len(base_specs)
@@ -294,6 +378,9 @@ class Cnn1VoteDataset:
         """Build ``(H, W)`` float32 table for a single panel day index (with NaNs intact)."""
         w = self.window_days
         p = self._panel
+        if self._cs_mat is not None:
+            # (W, H_cs) -> (H_cs, W)
+            return p.slice_window(self._cs_mat, day_idx, w).transpose(1, 0)
         blocks: list[np.ndarray] = []
         if p.n_assets > 0 and p.n_asset_features > 0:
             # (W, A, Fa) -> (A, Fa, W) -> (A * Fa, W)
@@ -503,21 +590,16 @@ class VoteCnn1(nn.Module):
             )
         if x.ndim != 4:
             raise ValueError(f"VoteCnn1 expects 4D input (B, C, H, W), got {tuple(x.shape)}")
+        use_ckpt = self.training and torch.is_grad_enabled() and x.is_cuda and x.shape[-2] > 4096
         if self.conv_dim == 2:
             feat = x
             for block in self.conv_blocks:
-                if self.training and torch.is_grad_enabled() and feat.is_cuda:
-                    feat = checkpoint(block, feat, use_reentrant=False)
-                else:
-                    feat = block(feat)
+                feat = checkpoint(block, feat, use_reentrant=False) if use_ckpt else block(feat)
         else:
             bsz, ch, rows, width = x.shape
             seq = x.permute(0, 2, 1, 3).reshape(bsz * rows, ch, width)
             for block in self.conv_blocks:
-                if self.training and torch.is_grad_enabled() and seq.is_cuda:
-                    seq = checkpoint(block, seq, use_reentrant=False)
-                else:
-                    seq = block(seq)
+                seq = checkpoint(block, seq, use_reentrant=False) if use_ckpt else block(seq)
             c_out = seq.shape[1]
             feat = seq.reshape(bsz, rows, c_out, -1).permute(0, 2, 1, 3)
 

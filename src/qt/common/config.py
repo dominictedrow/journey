@@ -1608,6 +1608,7 @@ class VoteCnn1Cfg(_Strict):
     spp_levels: list[int] = Field(min_length=1)
     use_spp: bool = True
     row_order: Literal["family", "correlation"] = "family"
+    row_mode: Literal["cross_section", "full"] = "cross_section"
     conv_dim: Literal[1, 2] = 2
     micro_batch: int = Field(ge=1)
 
@@ -1695,6 +1696,7 @@ class MarketTransformerCfg(_Strict):
     min_paper_fills: int = Field(ge=0)
     fill_rate_tol: float = Field(gt=0, le=1)
     lookback_bars: int = Field(ge=1)
+    target_clip: float = Field(default=0.25, gt=0, le=1.0)
     micro_batch: int = Field(ge=1)
 
     @model_validator(mode="after")

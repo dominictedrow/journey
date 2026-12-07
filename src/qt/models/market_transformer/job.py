@@ -658,6 +658,7 @@ def fit_and_register(
             lookback_bars=mt_cfg.lookback_bars,
             holdout=settings.config.validation.holdout,
             filter_holdout=True,
+            target_clip=mt_cfg.target_clip,
         )
 
     wf = fit_walk_forward(

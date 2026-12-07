@@ -410,6 +410,7 @@ def build_samples_from_bars(
     lookback_bars: int = 20,
     holdout: HoldoutCfg | None = None,
     filter_holdout: bool = True,
+    target_clip: float | None = 0.25,
     asset_classes: Mapping[int, str] | None = None,
     quote_lookup: Mapping[tuple[int, pd.Timestamp], Mapping[str, Any]] | None = None,
     l2_lookup: Mapping[tuple[int, pd.Timestamp], Mapping[str, Any]] | None = None,
@@ -474,13 +475,21 @@ def build_samples_from_bars(
             ref_close = float(closes[i])
             next_low = float(lows[i + 1])
             next_high = float(highs[i + 1])
+            next_close = float(closes[i + 1])
             if not (
                 np.isfinite(ref_close)
                 and ref_close > 0.0
                 and np.isfinite(next_low)
                 and next_low > 0.0
                 and np.isfinite(next_high)
-                and next_high > 0.0
+                and next_high >= next_low
+            ):
+                continue
+            # Filter unadjusted split jumps on equities/ETFs (>45% overnight close jump; D-090).
+            if (
+                ac in ("equity", "etf")
+                and np.isfinite(next_close)
+                and abs(next_close / ref_close - 1.0) > 0.45
             ):
                 continue
 
@@ -527,6 +536,10 @@ def build_samples_from_bars(
 
             buy_move = (next_low - ref_close) / ref_close
             sell_move = (next_high - ref_close) / ref_close
+            if target_clip is not None:
+                c_lim = float(target_clip)
+                buy_move = float(np.clip(buy_move, -c_lim, c_lim))
+                sell_move = float(np.clip(sell_move, -c_lim, c_lim))
             for side_int, move in ((0, buy_move), (1, sell_move)):
                 bars_list.append(bar_win)
                 ctx_list.append(ctx)
