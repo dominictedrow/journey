@@ -10,7 +10,8 @@ from qt.collect.base import run_collector
 from qt.collect.fed import FedRssCollector, classify, speaker
 from qt.collect.http import HttpClient
 from qt.collect.news.collector import NewsCollector
-from qt.collect.news.extract import HtmlArchive
+from qt.collect.news.extract import HtmlArchive, extract
+from qt.collect.news.feeds import track_feed
 from qt.common import logging as qtlog
 from qt.common.calendar import TradingCalendar
 from qt.db.conn import connect
@@ -122,12 +123,94 @@ def test_news_one_feed_down(env):
 
 
 @pytest.mark.db
-def test_news_all_feeds_down_fails(env):
+def test_news_all_feeds_down_persists_cursor_and_escalates(env):
     kw, router, fake, tmp = env
     for u in NEWS_FEEDS.values():
         router.routes[u] = httpx.ConnectError("down")
-    out = run_collector(NewsCollector(archive=HtmlArchive(tmp / "arc")), **kw)
-    assert out.status == "failed" and "all 2 news feeds failed" in out.error
+    c = NewsCollector(archive=HtmlArchive(tmp / "arc"))
+    out = run_collector(c, **kw)
+    assert out.status == "ok"
+    assert out.result.cursor["feed_failures"] == {"a": 1, "b": 1}
+    assert not [s for s in fake.sent if s[0] == "critical"]  # transient blip only warns
+    for _ in range(3):
+        out = run_collector(c, **kw)
+    assert out.status == "ok"
+    assert out.result.cursor["feed_failures"] == {"a": 4, "b": 4}
+    assert any("feed_down:" in s[1] for s in fake.sent if s[0] == "critical")
+
+
+def test_extract_strips_nul_bytes():
+    html = "<html><body><article><p>Hello\x00 world from\x00 news.</p></article></body></html>"
+    ex = extract(html, "https://example.com/a", min_words=2)
+    assert ex.body is not None and "\x00" not in ex.body
+    assert "Hello world" in ex.body
+
+
+def test_track_feed_error_key_is_stable(caplog):
+    cursor = {}
+    with caplog.at_level("ERROR", logger="qt.collect.news"):
+        for _ in range(8):
+            track_feed(cursor, "reuters", False, alert_after=4, error="timeout")
+    errs = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert len(errs) == 2
+    first_lines = [r.getMessage().splitlines()[0] for r in errs]
+    assert first_lines == ["feed_down: reuters", "feed_down: reuters"]
+    assert "consecutive=4" in errs[0].getMessage()
+    assert "consecutive=8" in errs[1].getMessage()
+
+
+@pytest.mark.db
+def test_news_poison_article_isolated_and_marked_seen(env, monkeypatch):
+    kw, _, _, tmp = env
+    c = NewsCollector(archive=HtmlArchive(tmp / "arc"))
+    orig_ingest = NewsCollector._ingest
+    poison_url = "https://news-a.example/markets/rates-hold"
+
+    def flaky_ingest(self, ctx, e, archive, tagger):
+        if e.canonical_url == poison_url:
+            # Force a real Postgres error inside the savepoint to verify transaction recovery.
+            ctx.conn.execute("SELECT 1 / 0")
+        return orig_ingest(self, ctx, e, archive, tagger)
+
+    monkeypatch.setattr(NewsCollector, "_ingest", flaky_ingest)
+    out = run_collector(c, **kw)
+    assert out.status == "ok"
+    assert out.result.rows == {"articles": 3}  # 3 good articles stored, 1 poison skipped
+    with kw["connect"]() as cx:
+        assert cx.execute("SELECT count(*) FROM article_seen").fetchone()[0] == 4
+
+    # Next run does not retry the poison URL (it was marked seen).
+    calls = []
+
+    def spy_ingest(self, ctx, e, archive, tagger):
+        calls.append(e.canonical_url)
+        return orig_ingest(self, ctx, e, archive, tagger)
+
+    monkeypatch.setattr(NewsCollector, "_ingest", spy_ingest)
+    out2 = run_collector(c, **kw)
+    assert out2.status == "ok" and out2.result.total == 0
+    assert calls == []
+
+
+@pytest.mark.db
+def test_news_tagger_lazy_init_skipped_when_no_new_articles(env, monkeypatch):
+    import qt.collect.news.collector as news_mod
+
+    kw, _, _, tmp = env
+    c = NewsCollector(archive=HtmlArchive(tmp / "arc"))
+    run_collector(c, **kw)
+
+    called = False
+
+    def fail_load(conn):
+        nonlocal called
+        called = True
+        raise AssertionError("load_aliases should not run when 0 new articles exist")
+
+    monkeypatch.setattr(news_mod, "load_aliases", fail_load)
+    out = run_collector(c, **kw)
+    assert out.status == "ok" and out.result.total == 0
+    assert not called
 
 
 @pytest.mark.db
@@ -194,3 +277,20 @@ def test_fed_first_run_backfill_then_live(env):
         "https://fed.example/newsevents/pressreleases/monetary20261209a.htm"
     ]
     assert new[2] == later and new[5] is False
+
+
+@pytest.mark.db
+def test_fed_all_feeds_down_persists_cursor_and_escalates(env):
+    kw, router, fake, _ = env
+    for u in FED_FEEDS.values():
+        router.routes[u] = httpx.ConnectError("down")
+    c = FedRssCollector(clock=lambda: T0)
+    out = run_collector(c, **kw)
+    assert out.status == "ok"
+    assert out.result.cursor.get("initialized") is not True
+    assert out.result.cursor["feed_failures"] == {k: 1 for k in FED_FEEDS}
+    assert not [s for s in fake.sent if s[0] == "critical"]
+    for _ in range(3):
+        out = run_collector(c, **kw)
+    assert out.result.cursor["feed_failures"] == {k: 4 for k in FED_FEEDS}
+    assert any("feed_down:" in s[1] for s in fake.sent if s[0] == "critical")

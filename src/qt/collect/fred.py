@@ -34,7 +34,7 @@ from typing import Any
 import psycopg
 
 from qt.collect import pit
-from qt.collect.base import CollectResult, RunCtx, insert_rows
+from qt.collect.base import CollectResult, RunCtx, exceeds_failure_budget, insert_rows
 from qt.collect.http import HttpClient, HttpError
 from qt.common.calendar import ET
 from qt.common.config import FredCfg
@@ -133,11 +133,17 @@ def windows(vintages: list[date], size: int) -> list[tuple[str, str]]:
     return out
 
 
+def iter_windows(api: FredApi, sid: str, vintages: list[date], size: int) -> Iterator[list[Obs]]:
+    """Yield observations one realtime window at a time."""
+    for i, (_, end) in enumerate(windows(vintages, size)):
+        yield _fetch_range(api, sid, vintages[i * size : (i + 1) * size], end)
+
+
 def fetch_windows(api: FredApi, sid: str, vintages: list[date], size: int) -> list[Obs]:
     """All observations over the realtime span of ``vintages``, one request per window."""
     out: list[Obs] = []
-    for i, (_, end) in enumerate(windows(vintages, size)):
-        out += _fetch_range(api, sid, vintages[i * size : (i + 1) * size], end)
+    for batch in iter_windows(api, sid, vintages, size):
+        out += batch
     return out
 
 
@@ -192,9 +198,15 @@ def _api(ctx: RunCtx) -> FredApi:
     return FredApi(ctx.http, ctx.settings.config.collect.fred, key.get_secret_value())
 
 
-def _fail_if_any(failed: dict[str, str], what: str, total: int) -> None:
+def _check_failures(
+    cursor: dict[str, Any], failed: dict[str, str], what: str, total: int
+) -> None:
     if failed:
-        raise RuntimeError(f"{len(failed)}/{total} {what} failed: {failed}")
+        cursor["failed"] = failed
+        if exceeds_failure_budget(len(failed), total):
+            raise RuntimeError(f"{len(failed)}/{total} {what} failed: {failed}")
+    else:
+        cursor.pop("failed", None)
 
 
 # ---------------------------------------------------------------- collectors
@@ -208,7 +220,7 @@ class FredCollector:
     def collect(self, ctx: RunCtx, *, since: datetime | None, until: datetime) -> CollectResult:
         cfg = ctx.settings.config.collect.fred
         api = _api(ctx)
-        cursor = dict(ctx.cursor)
+        cursor = ctx.cursor
         res = CollectResult(cursor=cursor)
         state: dict[str, Any] = cursor.setdefault("series", {})
         failed: dict[str, str] = {}
@@ -224,7 +236,7 @@ class FredCollector:
             res.rows["raw_macro"] = res.rows.get("raw_macro", 0) + n
             state[sid] = {"last_vintage": last.isoformat() if last else None, "rows_last_run": n}
             ctx.conn.commit()  # each series is durable before the next
-        _fail_if_any(failed, "FRED series", len(series))
+        _check_failures(cursor, failed, "FRED series", len(series))
         return res
 
     @staticmethod
@@ -237,21 +249,37 @@ class FredCollector:
         vintages = [v for v in api.vintage_dates(sid, start) if last is None or v >= last]
         if not vintages:
             return 0, last
-        obs = fetch_windows(api, sid, vintages, cfg.max_vintages_per_request)
-        fresh = new_vintages(obs, latest)
         pit_cfg = ctx.settings.config.collect.pit
-        rows = [
-            (sid, o.period, o.value, o.realtime_start,
-             pit.fred_vintage(pit_cfg, sid, o.realtime_start, ctx.cal), "alfred")
-            for o in fresh
-        ]  # fmt: skip
-        stats = insert_rows(ctx.conn, "raw_macro", MACRO_COLS, rows)
+        fetched_total = 0
+        inserted_total = 0
+        for win_obs in iter_windows(api, sid, vintages, cfg.max_vintages_per_request):
+            fetched_total += len(win_obs)
+            fresh = new_vintages(win_obs, latest)
+            if not fresh:
+                continue
+            rows = (
+                (
+                    sid,
+                    o.period,
+                    o.value,
+                    o.realtime_start,
+                    pit.fred_vintage(pit_cfg, sid, o.realtime_start, ctx.cal),
+                    "alfred",
+                )
+                for o in fresh
+            )
+            stats = insert_rows(ctx.conn, "raw_macro", MACRO_COLS, rows)
+            inserted_total += stats.inserted
         log.info(
             "fred_series_done",
-            extra={"series": sid, "vintages": len(vintages), "fetched": len(obs),
-                   "inserted": stats.inserted},
-        )  # fmt: skip
-        return stats.inserted, max(vintages)
+            extra={
+                "series": sid,
+                "vintages": len(vintages),
+                "fetched": fetched_total,
+                "inserted": inserted_total,
+            },
+        )
+        return inserted_total, max(vintages)
 
 
 class HyArchiveCollector:
@@ -264,7 +292,8 @@ class HyArchiveCollector:
     def collect(self, ctx: RunCtx, *, since: datetime | None, until: datetime) -> CollectResult:
         cfg = ctx.settings.config.collect.fred
         api = _api(ctx)
-        res = CollectResult(cursor=dict(ctx.cursor))
+        cursor = ctx.cursor
+        res = CollectResult(cursor=cursor)
         failed: dict[str, str] = {}
         for sid in cfg.archive_series:
             try:
@@ -283,5 +312,5 @@ class HyArchiveCollector:
                 ctx.conn.rollback()
                 failed[sid] = f"{type(e).__name__}: {e}"
                 log.warning("hy_archive_failed", extra={"series": sid, "error": failed[sid]})
-        _fail_if_any(failed, "archive series", len(cfg.archive_series))
+        _check_failures(cursor, failed, "archive series", len(cfg.archive_series))
         return res

@@ -94,14 +94,41 @@ class CorpActionsCollector:
         ]
         api = self.make_alpaca(ctx)
         n = cfg.symbols_per_request
+        succeeded: set[str] = set()
+        failed_batches: list[str] = []
+        total_batches = 0
         for start, syms in batches:
             for i in range(0, len(syms), n):
-                recs = api.corporate_actions(syms[i : i + n], start, end, cfg.page_limit)
-                rows = [r for r in (ca_row(k, rec, now) for k, rec in recs) if r is not None]
-                res.rejected += len(recs) - len(rows)
-                res.add("raw_events", insert_rows(ctx.conn, "raw_events", EVENT_COLS, rows))
-                ctx.conn.commit()
+                chunk = syms[i : i + n]
+                total_batches += 1
+                try:
+                    recs = api.corporate_actions(chunk, start, end, cfg.page_limit)
+                    rows = [r for r in (ca_row(k, rec, now) for k, rec in recs) if r is not None]
+                    res.rejected += len(recs) - len(rows)
+                    res.add("raw_events", insert_rows(ctx.conn, "raw_events", EVENT_COLS, rows))
+                    ctx.conn.commit()
+                    succeeded.update(chunk)
+                except Exception as e:  # noqa: BLE001  (one bad batch never stops the rest)
+                    ctx.conn.rollback()
+                    err = f"{type(e).__name__}: {e}"
+                    failed_batches.append(err)
+                    log.warning(
+                        "corp_actions_batch_failed",
+                        extra={"symbols": chunk[:5], "count": len(chunk), "error": err},
+                    )
+        if total_batches and (
+            len(failed_batches) == total_batches
+            or len(failed_batches) > max(5, total_batches // 20)
+        ):
+            raise RuntimeError(
+                f"{len(failed_batches)}/{total_batches} corporate actions batches failed: "
+                f"{failed_batches[:5]}"
+            )
         cursor["backfilled"] = True
-        cursor["symbols_done"] = sorted(done | set(symbols))
+        cursor["symbols_done"] = sorted(done | succeeded)
         cursor["symbols"] = len(symbols)
+        if failed_batches:
+            cursor["failed_batches"] = len(failed_batches)
+        else:
+            cursor.pop("failed_batches", None)
         return res

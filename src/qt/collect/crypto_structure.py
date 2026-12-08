@@ -26,7 +26,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from qt.collect import pit
-from qt.collect.base import CollectResult, RunCtx, insert_rows
+from qt.collect.base import CollectResult, RunCtx, exceeds_failure_budget, insert_rows
 
 log = logging.getLogger("qt.collect.crypto")
 
@@ -106,7 +106,7 @@ class CoingeckoCollector:
         key = ctx.settings.secrets.coingecko_demo_api_key
         assert key is not None
         hdr = {"x-cg-demo-api-key": key.get_secret_value()}
-        res = CollectResult(cursor=dict(ctx.cursor))
+        res = CollectResult(cursor=ctx.cursor)
         now = self.clock()
 
         pool = [r[0].split("/")[0] for r in ctx.conn.execute(
@@ -115,6 +115,7 @@ class CoingeckoCollector:
         unmapped = [s for s in pool if s not in cfg.ids]
         if unmapped:
             log.warning("coingecko_unmapped", extra={"symbols": unmapped})
+        mapped = [s for s in pool if s in cfg.ids]
         last = stored_last(ctx, "coingecko", "volume_usd")
         failed: dict[str, str] = {}
 
@@ -123,9 +124,7 @@ class CoingeckoCollector:
                                            global_rows(j, now)))  # fmt: skip
         ctx.conn.commit()
 
-        for sym in pool:
-            if sym not in cfg.ids:
-                continue
+        for sym in mapped:
             have = last.get(sym)
             days = cfg.history_days
             if have is not None:
@@ -146,9 +145,15 @@ class CoingeckoCollector:
                 ctx.conn.rollback()
                 failed[sym] = f"{type(e).__name__}: {e}"
                 log.warning("coingecko_coin_failed", extra={"symbol": sym, "error": failed[sym]})
-        res.cursor["coins"] = len(pool) - len(unmapped)
+        res.cursor["coins"] = len(mapped)
         if failed:
-            raise RuntimeError(f"{len(failed)} CoinGecko coins failed: {failed}")
+            res.cursor["failed"] = failed
+            if exceeds_failure_budget(len(failed), len(mapped)):
+                raise RuntimeError(
+                    f"{len(failed)}/{len(mapped)} CoinGecko coins failed: {failed}"
+                )
+        else:
+            res.cursor.pop("failed", None)
         return res
 
 

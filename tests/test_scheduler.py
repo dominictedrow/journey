@@ -42,17 +42,28 @@ def test_build_scheduler_jobs(settings, cal):
     sched = build_scheduler(settings, _runner(settings, cal), cal, BackgroundScheduler(), now)
     js = {j.id: j for j in sched.get_jobs()}
     assert set(js) == {
-        "news_loop", "heartbeat", "freshness", "crypto_daily", "congress_daily",
-        "earnings_daily", "weekly", "backup", "daily_summary", "stock_daily_replan",
-        "stock_daily", "features_daily", "hmm_refit", "labels_daily",
+        "news_loop", "fed_rss", "crypto_l2", "heartbeat", "freshness", "crypto_daily",
+        "congress_daily", "earnings_daily", "weekly", "backup", "daily_summary",
+        "stock_daily_replan", "stock_daily", "features_daily", "hmm_refit", "labels_daily",
         "rules_daily", "exec_preopen", "exec_preopen_watch", "exec_place", "exec_place_watch",
         "exec_fills", "exec_crypto", "exec_crypto_watch", "exec_sweep_replan", "exec_sweep",
         "exec_sweep_watch", "slippage_weekly",
     }  # fmt: skip
     sc = settings.config.collect.schedule
+    l2 = settings.config.collect.crypto_l2
     assert isinstance(js["news_loop"].trigger, IntervalTrigger)
     assert js["news_loop"].trigger.interval == timedelta(minutes=sc.news_every_min)
     assert js["news_loop"].next_run_time == now  # runs immediately at startup
+    assert isinstance(js["fed_rss"].trigger, IntervalTrigger)
+    assert js["fed_rss"].trigger.interval == timedelta(minutes=sc.news_every_min)
+    assert js["fed_rss"].next_run_time == now
+    assert isinstance(js["crypto_l2"].trigger, IntervalTrigger)
+    assert js["crypto_l2"].trigger.interval == timedelta(minutes=l2.every_min)
+    assert js["crypto_l2"].next_run_time == now
+    assert js["heartbeat"].kwargs == {"retention_days": settings.config.app.logging.retention_days}
+    assert js["stock_daily_replan"].misfire_grace_time == sc.replan_misfire_grace_s
+    assert js["stock_daily_replan"].kwargs == {"catch_up": True}
+    assert js["exec_sweep_replan"].misfire_grace_time == sc.replan_misfire_grace_s
     assert isinstance(js["stock_daily"].trigger, DateTrigger)
     assert js["stock_daily"].trigger.run_date == utc(2026, 11, 24, 21, 30)
 
@@ -137,14 +148,17 @@ def test_session_job_skips_holiday(settings, cal, monkeypatch):
 def test_known_collectors_fit_stage_limit():
     names = jobs.known_collectors()
     assert names == [
-        "news", "fed_rss",
+        "news", "fed_rss", "crypto_l2",
         "alpaca_assets", "bars_equity", "succ_bars", "corp_actions", "yfinance", "fred",
         "hy_archive",
         "crypto_assets", "bars_crypto", "funding", "crypto_oi", "coingecko", "defillama",
         "sosovalue",
-        "congress", "earnings",
+        "congress", "polymarket", "earnings",
         "membership", "aliases", "edgar_facts", "edgar_8k", "fomc_cal", "cpi_cal",
     ]  # fmt: skip
+    assert [c.name for c in jobs.JOB_COLLECTORS["news_loop"]()] == ["news"]
+    assert [c.name for c in jobs.JOB_COLLECTORS["fed_rss"]()] == ["fed_rss"]
+    assert [c.name for c in jobs.JOB_COLLECTORS["crypto_l2"]()] == ["crypto_l2"]
     cfg = config.load(profile="dev").config.collect.freshness.collectors
     assert set(names) <= set(cfg)  # every collector has an explicit freshness rule
     assert all(len(f"collect_{n}") <= 21 for n in names)
@@ -227,3 +241,216 @@ def test_main_profile_flag_beats_env(monkeypatch):
     with pytest.raises(SystemExit):
         scheduler.main(["--profile", "paper"])
     assert seen["profile"] == "paper"
+
+
+def test_crypto_l2_disabled_skips_job(settings, cal):
+    l2_off = settings.config.collect.crypto_l2.model_copy(update={"enabled": False})
+    collect_off = settings.config.collect.model_copy(update={"crypto_l2": l2_off})
+    cfg_off = settings.config.model_copy(update={"collect": collect_off})
+    s_off = type(settings)(
+        profile=settings.profile, config=cfg_off, secrets=settings.secrets,
+        config_hash=settings.config_hash,
+    )
+    sched = build_scheduler(
+        s_off, _runner(s_off, cal), cal, BackgroundScheduler(), utc(2026, 11, 24, 15, 0)
+    )
+    ids = {j.id for j in sched.get_jobs()}
+    assert "crypto_l2" not in ids
+    assert {"news_loop", "fed_rss"} <= ids
+
+
+def test_pooled_connect_retries_transient_and_propagates_body_errors():
+    from contextlib import contextmanager
+
+    import psycopg
+    from psycopg_pool import PoolTimeout
+
+    from qt.orchestrator.scheduler import _pooled_connect
+
+    class FakePool:
+        def __init__(self, failures):
+            self.failures = list(failures)
+            self.entered = 0
+            self.exited = 0
+
+        @contextmanager
+        def connection(self):
+            self.entered += 1
+            if self.failures:
+                raise self.failures.pop(0)
+            try:
+                yield "conn"
+            finally:
+                self.exited += 1
+
+    slept = []
+    pool = FakePool([psycopg.OperationalError("wake"), PoolTimeout("busy")])
+    connect = _pooled_connect(pool, retries=3, backoff_s=0.5, sleep=slept.append)
+    with connect() as c:
+        assert c == "conn"
+    assert slept == [0.5, 1.0]
+    assert pool.entered == 3 and pool.exited == 1
+
+    # Exhausting retries raises the transient error
+    pool2 = FakePool([PoolTimeout("1"), PoolTimeout("2")])
+    connect2 = _pooled_connect(pool2, retries=1, backoff_s=0.1, sleep=lambda _: None)
+    with pytest.raises(PoolTimeout):
+        with connect2():
+            pass
+    assert pool2.entered == 2
+
+    # Body errors are NOT retried as connect errors, and connection exits cleanly
+    pool3 = FakePool([])
+    connect3 = _pooled_connect(pool3, retries=3, backoff_s=0.1, sleep=lambda _: None)
+    with pytest.raises(psycopg.OperationalError, match="query_boom"):
+        with connect3():
+            raise psycopg.OperationalError("query_boom")
+    assert pool3.entered == 1 and pool3.exited == 1
+
+
+def test_main_uses_pool_and_closes_on_exit(settings, monkeypatch):
+    from qt.common import alerts, config
+    from qt.common import logging as qtlog
+    from qt.db import conn as dbconn
+    from qt.orchestrator import scheduler
+
+    closed = []
+
+    class FakePool:
+        def connection(self):
+            raise AssertionError("not called")
+
+        def close(self):
+            closed.append(True)
+
+    class FakeSched:
+        def get_jobs(self):
+            return []
+
+        def start(self):
+            raise RuntimeError("stop")
+
+        def shutdown(self, wait=False):
+            pass
+
+    monkeypatch.setattr(config, "load", lambda profile=None: settings)
+    monkeypatch.setattr(dbconn, "make_pool", lambda s: FakePool())
+    monkeypatch.setattr(qtlog, "setup", lambda s, connect=None: None)
+    monkeypatch.setattr(scheduler, "build_scheduler", lambda s, r, c: FakeSched())
+    monkeypatch.setattr(alerts, "get", lambda: None)
+
+    with pytest.raises(RuntimeError, match="stop"):
+        scheduler.main([])
+    assert closed == [True]
+
+    # Backwards compatibility: custom connect factory bypasses make_pool
+    monkeypatch.setattr(
+        dbconn, "make_pool", lambda s: (_ for _ in ()).throw(AssertionError("should not pool"))
+    )
+    with pytest.raises(RuntimeError, match="stop"):
+        scheduler.main([], connect=lambda: None)
+
+
+def test_on_event_coalesces_missed_and_avoids_double_alert(settings, caplog):
+    import logging
+    from types import SimpleNamespace
+
+    from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_MISSED
+
+    from qt.common.alerts import Alerter, AlertHandler
+    from qt.orchestrator.scheduler import _on_event
+
+    pushed = []
+
+    def fake_post(url, json, timeout):
+        pushed.append((json["title"], json["message"]))
+        return SimpleNamespace(status_code=200)
+
+    cfg = settings.config.app.alerts.model_copy(
+        update={"enabled": True, "coalesce_window_s": 300, "os_fallback": False}
+    )
+    alerter = Alerter(cfg, topic="test-topic", http_post=fake_post, clock=lambda: 100.0)
+    handler = AlertHandler(alerter)
+    sched_log = logging.getLogger("qt.scheduler")
+    sched_log.addHandler(handler)
+    try:
+        # Two missed events with different timestamps must coalesce into ONE push
+        _on_event(
+            SimpleNamespace(
+                code=EVENT_JOB_MISSED, job_id="news_loop", scheduled_run_time=utc(2026, 11, 24, 15)
+            )
+        )
+        _on_event(
+            SimpleNamespace(
+                code=EVENT_JOB_MISSED,
+                job_id="news_loop",
+                scheduled_run_time=utc(2026, 11, 24, 15, 15),
+            )
+        )
+        assert len(pushed) == 1
+        assert "2026-11-24" not in pushed[0][0]  # title/key has no dynamic timestamp
+        assert "2026-11-24" in pushed[0][1]  # body preserves scheduled_run_time
+
+        # Exception already logged by run_context/_run_build -> WARNING only, no push
+        already = RuntimeError("boom")
+        already._qt_run_logged = True  # type: ignore[attr-defined]
+        with caplog.at_level(logging.WARNING, logger="qt.scheduler"):
+            _on_event(
+                SimpleNamespace(
+                    code=EVENT_JOB_ERROR, job_id="features_daily", exception=already
+                )
+            )
+        assert len(pushed) == 1
+        assert any(
+            r.levelno == logging.WARNING and "features_daily" in r.getMessage()
+            for r in caplog.records
+        )
+
+        # Unmarked exception -> ERROR and ONE push
+        _on_event(
+            SimpleNamespace(code=EVENT_JOB_ERROR, job_id="heartbeat", exception=ValueError("bad"))
+        )
+        assert len(pushed) == 2
+        assert "job_error: heartbeat: ValueError" in pushed[1][0]
+    finally:
+        sched_log.removeHandler(handler)
+
+
+def test_run_build_marks_exception_as_already_logged(settings, cal, monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+
+    r = _runner(settings, cal)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="child failed"),
+    )
+    with pytest.raises(RuntimeError, match="features_daily failed") as excinfo:
+        r._run_build(["--daily"], "features_daily")
+    assert getattr(excinfo.value, "_qt_run_logged", False) is True
+
+
+def test_heartbeat_prunes_old_logs_on_rollover(tmp_path):
+    today = utc(2026, 11, 25, 15, 0)  # 10:00 ET on 2026-11-25
+    old = tmp_path / "heartbeat_20261110.jsonl"
+    edge = tmp_path / "heartbeat_20261115.jsonl"  # exactly 10 days old -> kept
+    recent = tmp_path / "heartbeat_20261124.jsonl"
+    other = tmp_path / "heartbeat_notes.jsonl"  # non-date filename -> ignored
+    for p in (old, edge, recent, other):
+        p.write_text("{}\n", encoding="utf-8")
+
+    heartbeat(tmp_path, today, retention_days=10)
+    assert not old.exists()
+    assert edge.exists() and recent.exists() and other.exists()
+    assert (tmp_path / "heartbeat_20261125.jsonl").exists()
+
+    # Second beat same day does not re-prune (only runs on rollover)
+    stale_again = tmp_path / "heartbeat_20261101.jsonl"
+    stale_again.write_text("{}\n", encoding="utf-8")
+    heartbeat(tmp_path, today + timedelta(minutes=5), retention_days=10)
+    assert stale_again.exists()
+
+    # Next day's first beat triggers rollover and prunes it
+    heartbeat(tmp_path, today + timedelta(days=1), retention_days=10)
+    assert not stale_again.exists()

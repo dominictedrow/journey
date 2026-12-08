@@ -7,9 +7,11 @@ fetch page -> archive raw HTML -> trafilatura -> word count -> dedup -> tag -> i
 
 from __future__ import annotations
 
+import contextlib
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
+from typing import Any
 
 from qt.collect import pit
 from qt.collect.base import CollectResult, InsertStats, RunCtx, insert_rows
@@ -21,7 +23,7 @@ from qt.collect.news.dedup import (
     title_hash,
     to_signed,
 )
-from qt.collect.news.extract import Extracted, HtmlArchive, extract
+from qt.collect.news.extract import Extracted, HtmlArchive, extract, strip_nul
 from qt.collect.news.feeds import FeedEntry, fetch_feed, track_feed
 from qt.collect.news.tag import Tagger, load_aliases
 from qt.common.paths import repo_path
@@ -38,6 +40,17 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+@contextlib.contextmanager
+def _savepoint(conn: Any) -> Iterator[None]:
+    """Use a Postgres SAVEPOINT when supported by ``conn``, else a no-op for mocks."""
+    tx = getattr(conn, "transaction", None)
+    if callable(tx):
+        with tx():
+            yield
+    else:
+        yield
+
+
 class NewsCollector:
     name = "news"
     required_secrets: tuple[str, ...] = ()
@@ -49,7 +62,7 @@ class NewsCollector:
     def collect(self, ctx: RunCtx, *, since: datetime | None, until: datetime) -> CollectResult:
         cfg = ctx.settings.config.collect.news
         archive = self.archive or HtmlArchive(repo_path(cfg.archive_dir))
-        tagger = Tagger(load_aliases(ctx.conn), ctx.settings.config.aliases.finance_cues)
+        tagger: Tagger | None = None
         cursor = dict(ctx.cursor)
         res = CollectResult(cursor=cursor)
         failed: dict[str, str] = {}
@@ -63,13 +76,42 @@ class NewsCollector:
                 continue
             track_feed(cursor, source, True, cfg.feed_fail_alert_after)
             new = self._unseen(ctx, entries)[: cfg.max_new_per_feed]
+            if new and tagger is None:
+                tagger = Tagger(load_aliases(ctx.conn), ctx.settings.config.aliases.finance_cues)
             for e in new:
-                res.add("articles", self._ingest(ctx, e, archive, tagger))
+                assert tagger is not None
+                try:
+                    with _savepoint(ctx.conn):
+                        res.add("articles", self._ingest(ctx, e, archive, tagger))
+                except Exception as err:  # noqa: BLE001  (one poison article never breaks the loop)
+                    log.warning(
+                        "article_ingest_failed",
+                        extra={"feed": e.source, "url": e.canonical_url, "error": repr(err)},
+                    )
+                    self._mark_seen(ctx, e)
             ctx.conn.commit()  # each feed's articles are durable before the next feed
 
-        if len(failed) == len(cfg.feeds):
-            raise RuntimeError(f"all {len(failed)} news feeds failed: {failed}")
+        if failed and len(failed) == len(cfg.feeds):
+            log.warning(
+                "all_news_feeds_failed",
+                extra={"count": len(failed), "feeds": sorted(failed)},
+            )
         return res
+
+    def _mark_seen(self, ctx: RunCtx, e: FeedEntry) -> None:
+        try:
+            with _savepoint(ctx.conn):
+                insert_rows(
+                    ctx.conn,
+                    "article_seen",
+                    ["url_hash", "simhash", "first_seen"],
+                    [(e.url_hash, None, pit.first_seen(self.clock()))],
+                )
+        except Exception as err:  # noqa: BLE001
+            log.warning(
+                "article_seen_mark_failed",
+                extra={"feed": e.source, "url": e.canonical_url, "error": repr(err)},
+            )
 
     # ------------------------------------------------------------ internals
     @staticmethod
@@ -107,18 +149,21 @@ class NewsCollector:
         archive.write(e.source, fetched_at, e.url, status, html)
         ex: Extracted = extract(html, e.url, cfg.min_words)
 
-        text = ex.body or f"{e.title}\n{e.summary}"
+        title = strip_nul(e.title)
+        summary = strip_nul(e.summary)
+        guid = strip_nul(e.guid) if isinstance(e.guid, str) else e.guid
+        text = ex.body or f"{title}\n{summary}"
         sh = simhash64(text, cfg.simhash.shingle)
         sh_signed = to_signed(sh) if sh is not None else None
-        th = title_hash(e.title)
+        th = title_hash(title)
         released = pit.first_seen(self.clock())
         dup = find_title_dup(ctx.conn, th) or find_near_dup(
             ctx.conn, sh_signed, released, cfg.simhash.window_days, cfg.simhash.max_hamming
         )
-        tickers = tagger.tag(f"{e.title}\n{ex.body or e.summary}", released.date())
+        tickers = tagger.tag(f"{title}\n{ex.body or summary}", released.date())
         row = (
-            e.canonical_url, e.url_hash, sh_signed, e.source, e.published_at, released, e.title,
-            ex.body, tickers, ex.word_count, ex.status, e.guid, th, dup,
+            e.canonical_url, e.url_hash, sh_signed, e.source, e.published_at, released, title,
+            ex.body, tickers, ex.word_count, ex.status, guid, th, dup,
         )  # fmt: skip
         stats = insert_rows(ctx.conn, "articles", ARTICLE_COLS, [row])
         if stats.inserted:

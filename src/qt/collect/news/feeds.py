@@ -62,16 +62,17 @@ def parse_feed(source: str, content: bytes) -> list[FeedEntry]:
         if not link:
             continue
         canon = canonical_url(link)
+        guid = e.get("id")
         out.append(
             FeedEntry(
                 source=source,
-                guid=e.get("id"),
+                guid=guid.replace("\x00", "") if isinstance(guid, str) else guid,
                 url=link,
                 canonical_url=canon,
                 url_hash=hashlib.sha256(canon.encode("utf-8")).hexdigest(),
-                title=(e.get("title") or "").strip(),
+                title=(e.get("title") or "").replace("\x00", "").strip(),
                 published_at=_published(e),
-                summary=(e.get("summary") or "").strip(),
+                summary=(e.get("summary") or "").replace("\x00", "").strip(),
                 tags=tuple(t.get("term", "") for t in e.get("tags", []) if t.get("term")),
             )
         )
@@ -101,6 +102,6 @@ def track_feed(
     fails[source] = n
     extra = {"feed": source, "consecutive": n, "error": error}
     if n % alert_after == 0:
-        log.error("feed_down: %s failed %d times in a row", source, n, extra=extra)
+        log.error("feed_down: %s\nconsecutive=%d error=%s", source, n, error, extra=extra)
     else:
         log.warning("feed_failed", extra=extra)

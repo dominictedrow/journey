@@ -4,13 +4,17 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import numpy as np
 import pandas as pd
 import psycopg
 import pytest
 
-from qt.collect.base import insert_rows
+from conftest import with_collect
+from qt.collect.base import insert_rows, run_collector
+from qt.collect.http import HttpClient
 from qt.collect.polymarket import (
+    PolymarketCollector,
     classify_bucket,
     compile_buckets,
     extract_yes_token_id,
@@ -18,7 +22,9 @@ from qt.collect.polymarket import (
     parse_price_history,
     upsert_markets,
 )
+from qt.common.calendar import TradingCalendar
 from qt.common.config import load
+from qt.db.conn import connect
 from qt.features.polymarket import build_bucket_features, compute_polymarket_features, feature_names
 
 T0 = datetime(2025, 1, 10, 23, 0, tzinfo=UTC)
@@ -299,3 +305,111 @@ def test_migration_016_upsert_and_append_only(db_conn: psycopg.Connection) -> No
     ):
         with pytest.raises(psycopg.errors.InsufficientPrivilege, match="append-only"):
             db_conn.execute(stmt)
+
+
+@pytest.mark.db
+def test_polymarket_collector_batches_and_db_synced_closed(settings, db, monkeypatch) -> None:
+    import qt.collect.polymarket as mod
+
+    s = with_collect(
+        settings,
+        polymarket={"max_pages_open": 1, "max_pages_closed": 1, "min_volume_usd": 10_000.0},
+    )
+    open_markets = [
+        {
+            "id": "m_open1",
+            "question": "Will the Fed cut rates in June?",
+            "slug": "fed-cut-june",
+            "clobTokenIds": '["tok_open1", "tok_no1"]',
+            "outcomes": '["Yes", "No"]',
+            "createdAt": "2025-01-01T00:00:00Z",
+            "endDate": "2025-06-18T18:00:00Z",
+            "closed": False,
+            "volumeNum": 100_000.0,
+        },
+        {
+            "id": "m_open2",
+            "question": "Will the Fed cut rates in July?",
+            "slug": "fed-cut-july",
+            "clobTokenIds": '["tok_open2", "tok_no2"]',
+            "outcomes": '["Yes", "No"]',
+            "createdAt": "2025-01-01T00:00:00Z",
+            "endDate": "2025-07-30T18:00:00Z",
+            "closed": False,
+            "volumeNum": 90_000.0,
+        },
+    ]
+    closed_markets = [
+        {
+            "id": "m_closed_ok",
+            "question": "Will the Fed cut rates in March?",
+            "slug": "fed-cut-march",
+            "clobTokenIds": '["tok_closed_ok", "tok_no3"]',
+            "outcomes": '["Yes", "No"]',
+            "createdAt": "2025-01-01T00:00:00Z",
+            "endDate": "2025-03-19T18:00:00Z",
+            "closed": True,
+            "closedTime": "2025-03-19T18:00:00Z",
+            "volumeNum": 80_000.0,
+        },
+        {
+            "id": "m_closed_empty",
+            "question": "Will the Fed cut rates in January?",
+            "slug": "fed-cut-jan",
+            "clobTokenIds": '["tok_closed_empty", "tok_no4"]',
+            "outcomes": '["Yes", "No"]',
+            "createdAt": "2025-01-01T00:00:00Z",
+            "endDate": "2025-01-29T18:00:00Z",
+            "closed": True,
+            "closedTime": "2025-01-29T18:00:00Z",
+            "volumeNum": 70_000.0,
+        },
+    ]
+
+    clob_calls: list[str] = []
+    empty_tok_has_data = False
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if "gamma-api" in str(req.url):
+            if req.url.params.get("closed") == "false":
+                return httpx.Response(200, json=open_markets)
+            return httpx.Response(200, json=closed_markets)
+        tok = req.url.params["market"]
+        clob_calls.append(tok)
+        if tok == "tok_closed_empty" and not empty_tok_has_data:
+            return httpx.Response(200, json={"history": []})
+        return httpx.Response(
+            200, json={"history": [{"t": int(_day(0).timestamp()), "p": 0.50}]}
+        )
+
+    monkeypatch.setattr(mod, "FLUSH_MARKETS", 2)
+    http = HttpClient(
+        s.config.collect.http, transport=httpx.MockTransport(handler), sleep=lambda _: None
+    )
+    try:
+        kw = dict(
+            settings=s,
+            connect=lambda: connect(s, "primary", db),
+            http=http,
+            cal=TradingCalendar(s.config.calendar),
+            clock=lambda: _day(2),
+        )
+        out1 = run_collector(PolymarketCollector(), **kw)
+        assert out1.status == "ok", out1.error
+        assert out1.result.rows["polymarket_markets"] == 4
+        assert out1.result.rows["raw_polymarket_ticks"] == 3
+        assert "synced_closed_tokens" not in out1.result.cursor
+        assert out1.result.cursor["synced_closed_count"] == 1
+
+        # Second run: tok_closed_ok is skipped (already in raw_polymarket_ticks),
+        # while tok_closed_empty IS retried because it previously returned 0 ticks.
+        clob_calls.clear()
+        empty_tok_has_data = True
+        out2 = run_collector(PolymarketCollector(), **kw)
+        assert out2.status == "ok", out2.error
+        assert "tok_closed_ok" not in clob_calls
+        assert "tok_closed_empty" in clob_calls
+        assert out2.result.rows["raw_polymarket_ticks"] == 1
+        assert out2.result.cursor["synced_closed_count"] == 2
+    finally:
+        http.close()

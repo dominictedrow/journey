@@ -7,10 +7,12 @@ alerts:
   enabled: true
   provider: ntfy
   server: https://ntfy.sh
-  coalesce_window_s: 300
+  coalesce_window_s: 3600
   timeout_s: 5
   priority: {info: 3, warn: 4, critical: 5}
   os_fallback: true
+  backup_ok_push: false
+  qt_only_loggers: true
   # Expected library ERROR lines: still in the file log, never pushed (D-046).
   # AABA and WYND are former members yfinance no longer serves (D-044 gap).
   mute:

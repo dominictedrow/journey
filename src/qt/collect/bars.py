@@ -23,7 +23,7 @@ import psycopg
 
 from qt.collect import pit
 from qt.collect.alpaca import Alpaca, Bar
-from qt.collect.base import CollectResult, RunCtx, insert_rows
+from qt.collect.base import CollectResult, RunCtx, exceeds_failure_budget, insert_rows
 from qt.common.calendar import ET, TradingCalendar
 
 log = logging.getLogger("qt.collect.bars")
@@ -115,8 +115,9 @@ class BarsEquityCollector:
         ).fetchall()
         if self.tickers is not None:
             assets = [a for a in assets if a[1] in self.tickers]
-        res = CollectResult(cursor=dict(ctx.cursor))
+        res = CollectResult(cursor=ctx.cursor)
         failed: dict[str, str] = {}
+        total_requested = 0
         for adjustment, source in cfg.adjustments.items():
             last = last_bars(ctx.conn, source, ["equity", "etf"])
             todo = []  # (asset_id, ticker, start, end)
@@ -127,6 +128,7 @@ class BarsEquityCollector:
                 end = min(listed_until, today) if listed_until else today
                 if start <= end:
                     todo.append((aid, ticker, start, end, listed_until))
+            total_requested += len(todo)
             # batch only increments of live securities that already have history
             near = [t for t in todo if t[0] in last and t[4] is None
                     and (today - t[2]).days <= BATCH_MAX_GAP_DAYS]  # fmt: skip
@@ -146,7 +148,27 @@ class BarsEquityCollector:
                     got = api.stock_bars_multi([t[1] for t in chunk], first, today, adjustment)
                 except Exception as e:  # noqa: BLE001
                     ctx.conn.rollback()
-                    failed[f"batch@{chunk[0][1]}"] = f"{type(e).__name__}: {e}"
+                    log.warning(
+                        "bars_batch_fallback",
+                        extra={
+                            "adjustment": adjustment,
+                            "batch_size": len(chunk),
+                            "first_ticker": chunk[0][1],
+                            "error": f"{type(e).__name__}: {e}",
+                        },
+                    )
+                    for aid, ticker, start, end, lu in chunk:
+                        try:
+                            store(aid, api.stock_bars(ticker, start, end, adjustment), lu)
+                        except Exception as sym_err:  # noqa: BLE001
+                            ctx.conn.rollback()
+                            failed[ticker] = f"{type(sym_err).__name__}: {sym_err}"
+                            log.warning(
+                                "bars_symbol_failed",
+                                extra={"ticker": ticker, "error": failed[ticker]},
+                            )
+                            continue
+                        ctx.conn.commit()
                     continue
                 for aid, ticker, start, _, lu in chunk:
                     store(aid, [b for b in got.get(ticker, []) if b.session >= start], lu)
@@ -164,9 +186,14 @@ class BarsEquityCollector:
                 ctx.conn.commit()  # resumable: each symbol is durable
             res.cursor[f"{source}_requested"] = len(todo)
         if failed:
-            raise RuntimeError(
-                f"{len(failed)} bar requests failed: {dict(list(failed.items())[:10])}"
-            )
+            res.cursor["failed"] = failed
+            if exceeds_failure_budget(len(failed), total_requested):
+                raise RuntimeError(
+                    f"{len(failed)}/{total_requested} bar requests failed: "
+                    f"{dict(list(failed.items())[:10])}"
+                )
+        else:
+            res.cursor.pop("failed", None)
         return res
 
 
@@ -193,7 +220,8 @@ class BarsCryptoCollector:
         if not pool:
             raise RuntimeError("no tradable crypto assets: run crypto_assets first")
         last = last_bars(ctx.conn, "alpaca", ["crypto"])
-        res = CollectResult(cursor=dict(ctx.cursor))
+        res = CollectResult(cursor=ctx.cursor)
+        failed: dict[str, str] = {}
         by_start: dict[date, list[tuple[int, str]]] = {}
         for aid, sym in pool:
             s = (last[aid] + timedelta(days=1)).date() if aid in last else start0
@@ -201,12 +229,57 @@ class BarsCryptoCollector:
         for start, group in sorted(by_start.items()):
             for i in range(0, len(group), cfg.multi_symbols):
                 chunk = group[i : i + cfg.multi_symbols]
-                got = api.crypto_bars([s for _, s in chunk], start)
+                try:
+                    got = api.crypto_bars([s for _, s in chunk], start)
+                except Exception as e:  # noqa: BLE001
+                    ctx.conn.rollback()
+                    log.warning(
+                        "bars_crypto_batch_fallback",
+                        extra={
+                            "batch_size": len(chunk),
+                            "first_symbol": chunk[0][1],
+                            "error": f"{type(e).__name__}: {e}",
+                        },
+                    )
+                    for aid, sym in chunk:
+                        try:
+                            one = api.crypto_bars([sym], start)
+                            rows, bad = crypto_rows(aid, one.get(sym, []), "alpaca", now)
+                            res.add(
+                                "raw_prices", insert_rows(ctx.conn, "raw_prices", PRICE_COLS, rows)
+                            )
+                            res.rejected += bad
+                            ctx.conn.commit()
+                        except Exception as sym_err:  # noqa: BLE001
+                            ctx.conn.rollback()
+                            failed[sym] = f"{type(sym_err).__name__}: {sym_err}"
+                            log.warning(
+                                "bars_crypto_symbol_failed",
+                                extra={"symbol": sym, "error": failed[sym]},
+                            )
+                    continue
                 for aid, sym in chunk:
-                    rows, bad = crypto_rows(aid, got.get(sym, []), "alpaca", now)
-                    res.add("raw_prices", insert_rows(ctx.conn, "raw_prices", PRICE_COLS, rows))
-                    res.rejected += bad
-                ctx.conn.commit()
+                    try:
+                        rows, bad = crypto_rows(aid, got.get(sym, []), "alpaca", now)
+                        res.add("raw_prices", insert_rows(ctx.conn, "raw_prices", PRICE_COLS, rows))
+                        res.rejected += bad
+                        ctx.conn.commit()
+                    except Exception as sym_err:  # noqa: BLE001
+                        ctx.conn.rollback()
+                        failed[sym] = f"{type(sym_err).__name__}: {sym_err}"
+                        log.warning(
+                            "bars_crypto_symbol_failed",
+                            extra={"symbol": sym, "error": failed[sym]},
+                        )
+        if failed:
+            res.cursor["failed"] = failed
+            if exceeds_failure_budget(len(failed), len(pool)):
+                raise RuntimeError(
+                    f"{len(failed)}/{len(pool)} crypto bar requests failed: "
+                    f"{dict(list(failed.items())[:10])}"
+                )
+        else:
+            res.cursor.pop("failed", None)
         return res
 
 

@@ -361,13 +361,17 @@ def membership_rows(
     ]
 
 
-def stored_wikipedia(conn: psycopg.Connection, index_code: str) -> list[Snapshot]:
+def stored_snapshots(conn: psycopg.Connection, index_code: str, source: str) -> list[Snapshot]:
     rows = conn.execute(
         "SELECT snapshot_at, array_agg(ticker) FROM index_membership "
-        "WHERE index_code = %s AND source = 'wikipedia' GROUP BY snapshot_at ORDER BY 1",
-        (index_code,),
+        "WHERE index_code = %s AND source = %s GROUP BY snapshot_at ORDER BY 1",
+        (index_code, source),
     ).fetchall()
-    return [Snapshot(r[0].astimezone(ET).date(), frozenset(r[1]), "wikipedia", r[0]) for r in rows]
+    return [Snapshot(r[0].astimezone(ET).date(), frozenset(r[1]), source, r[0]) for r in rows]
+
+
+def stored_wikipedia(conn: psycopg.Connection, index_code: str) -> list[Snapshot]:
+    return stored_snapshots(conn, index_code, "wikipedia")
 
 
 def write_crosscheck(path: str, fja_last: Snapshot, wiki: Snapshot) -> None:
@@ -421,11 +425,15 @@ class MembershipCollector:
         )  # fmt: skip
         prior = stored_wikipedia(ctx.conn, index)
         first_wiki = prior[0] if prior else wiki_now
-        fja = fja_snapshots(
-            parse_fja(ctx.http.get(cfg.fja_url).content),
-            date.fromisoformat(c.universe.membership_start),
-            first_wiki.on,
-        )
+        fja_from_db = bool(cursor.get("fja_backfilled")) and bool(prior)
+        fja = stored_snapshots(ctx.conn, index, "fja05680") if fja_from_db else []
+        if not fja:
+            fja_from_db = False
+            fja = fja_snapshots(
+                parse_fja(ctx.http.get(cfg.fja_url).content),
+                date.fromisoformat(c.universe.membership_start),
+                first_wiki.on,
+            )
         if not fja:
             raise RuntimeError("fja05680 history is empty")
         snaps = fja + prior + [wiki_now]
@@ -449,9 +457,13 @@ class MembershipCollector:
         # An unchanged weekly snapshot adds nothing (as-of reads take the latest snapshot <= T),
         # so it's used for identity resolution above but not stored again (D-031)
         unchanged = bool(prior) and prior[-1].tickers == wiki_now.tickers
-        stored = snaps[:-1] if unchanged else snaps
+        if fja_from_db:
+            stored = [] if unchanged else [wiki_now]
+        else:
+            stored = snaps[:-1] if unchanged else snaps
         rows = membership_rows(stored, secs, ids, index)
         res.add("index_membership", insert_rows(ctx.conn, "index_membership", MEMBER_COLS, rows))
+        cursor["fja_backfilled"] = True
         cursor["snapshot_unchanged"] = unchanged
         if not prior:
             write_crosscheck(cfg.crosscheck_report, fja[-1], wiki_now)

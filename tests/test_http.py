@@ -89,3 +89,12 @@ def test_rate_limiter_spaces_same_host():
 
 def test_safe_url_strips_query_and_userinfo():
     assert safe_url("https://u:p@api.x.org/a/b?api_key=1#f") == "api.x.org/a/b"
+
+
+@pytest.mark.parametrize("status", [408, 520, 521, 522, 524])
+def test_cloudflare_and_timeout_statuses_retry(settings, status):
+    rec = Recorder([httpx.Response(status), httpx.Response(200, text="recovered")])
+    sleeps = []
+    r = client(settings, rec, sleeps).get("https://api.example.com/cf")
+    assert r.text == "recovered" and len(rec.calls) == 2
+    assert settings.config.collect.http.backoff_base_s in sleeps

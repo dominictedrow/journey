@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
 import secrets
 import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -33,8 +35,12 @@ def new_run_id(stage: str, now: datetime | None = None) -> str:
     return f"{now.astimezone(UTC):%Y%m%dT%H%MZ}-{stage}-{secrets.token_hex(2)}"
 
 
+@functools.lru_cache(maxsize=1)
 def git_sha() -> str:
     try:
+        kw: dict[str, object] = {}
+        if sys.platform == "win32":
+            kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         out = subprocess.run(
             ["git", "rev-parse", "--short=12", "HEAD"],
             cwd=REPO_ROOT,
@@ -42,10 +48,18 @@ def git_sha() -> str:
             text=True,
             timeout=5,
             check=True,
+            **kw,
         )
         return out.stdout.strip() or "unknown"
     except Exception:  # noqa: BLE001
         return "unknown"
+
+
+def _mark_logged(exc: BaseException) -> None:
+    try:
+        exc._qt_run_logged = True  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001  (slotted or immutable exceptions)
+        pass
 
 
 @dataclass
@@ -79,8 +93,9 @@ def run_context(
                     "VALUES (%s, %s, %s, %s, %s)",
                     (run.run_id, stage, settings.profile, settings.config_hash, git_sha()),
                 )
-        except Exception:
+        except Exception as e:
             log.exception("run_start_failed: could not record run in DB")
+            _mark_logged(e)
             raise
         log.info("run_started")
         try:
@@ -88,6 +103,7 @@ def run_context(
         except BaseException as e:
             err = f"{type(e).__name__}: {e}"
             log.error("run_failed: %s", err, exc_info=True)
+            _mark_logged(e)
             _finish(connect, run.run_id, "failed", err)
             raise
         _finish(connect, run.run_id, run.status, run.note)

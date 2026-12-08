@@ -21,6 +21,11 @@ class Extracted:
     status: Status
 
 
+def strip_nul(text: str) -> str:
+    """Remove NUL bytes (``\\x00``) that Postgres text columns reject."""
+    return text.replace("\x00", "")
+
+
 def word_count(text: str | None) -> int:
     return len(text.split()) if text else 0
 
@@ -30,9 +35,13 @@ def extract(html: str | None, url: str, min_words: int) -> Extracted:
     if not html:
         return Extracted(None, 0, "failed")
     try:
-        body = trafilatura.extract(html, url=url, include_comments=False, include_tables=False)
+        body = trafilatura.extract(
+            strip_nul(html), url=url, include_comments=False, include_tables=False
+        )
     except Exception:  # noqa: BLE001  (malformed pages must never break the loop)
         body = None
+    if body:
+        body = strip_nul(body)
     if not body:
         return Extracted(None, 0, "failed")
     n = word_count(body)

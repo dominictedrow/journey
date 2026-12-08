@@ -14,6 +14,7 @@ the same scheduler job keep running.
 
 from __future__ import annotations
 
+import copy
 import logging
 import re
 from collections.abc import Callable, Iterable, Sequence
@@ -96,6 +97,20 @@ def _untimed(row: Sequence[Any], idx: int) -> bool:
     return not isinstance(v, datetime) or v.tzinfo is None or v.utcoffset() is None
 
 
+def exceeds_failure_budget(
+    n_failed: int,
+    n_total: int,
+    max_frac: float = 0.05,
+    min_abs: int = 5,
+) -> bool:
+    """Return True when failures exceed the allowed budget for a multi-item collector."""
+    if n_failed <= 0:
+        return False
+    if n_total <= 0 or n_failed >= n_total:
+        return True
+    return n_failed > max(min_abs, int(n_total * max_frac))
+
+
 def insert_rows(
     conn: psycopg.Connection,
     table: str,
@@ -110,26 +125,31 @@ def insert_rows(
     cols = list(columns)
     rel = cols.index("released_at") if "released_at" in cols else None
     stats = InsertStats()
-    good: list[Sequence[Any]] = []
+    head = sql.SQL("INSERT INTO {} ({}) VALUES ").format(
+        sql.Identifier(table), sql.SQL(", ").join(map(sql.Identifier, cols))
+    )
+    one = sql.SQL("({})").format(sql.SQL(", ").join(sql.Placeholder() * len(cols)))
+
+    def _flush(buf: list[Sequence[Any]]) -> None:
+        stmt = head + sql.SQL(", ").join([one] * len(buf)) + sql.SQL(" ON CONFLICT DO NOTHING")
+        params = [_adapt(v) for r in buf for v in r]
+        stats.inserted += conn.execute(stmt, params).rowcount
+
+    buf: list[Sequence[Any]] = []
     for r in rows:
         if len(r) != len(cols):
             raise ValueError(f"{table}: row has {len(r)} values, expected {len(cols)}")
         if rel is not None and _untimed(r, rel):
             stats.rejected += 1
             continue
-        good.append(r)
+        buf.append(r)
+        if len(buf) >= CHUNK:
+            _flush(buf)
+            buf.clear()
+    if buf:
+        _flush(buf)
     if stats.rejected:
         log.warning("rows_rejected_untimed", extra={"table": table, "rows": stats.rejected})
-
-    head = sql.SQL("INSERT INTO {} ({}) VALUES ").format(
-        sql.Identifier(table), sql.SQL(", ").join(map(sql.Identifier, cols))
-    )
-    one = sql.SQL("({})").format(sql.SQL(", ").join(sql.Placeholder() * len(cols)))
-    for i in range(0, len(good), CHUNK):
-        chunk = good[i : i + CHUNK]
-        stmt = head + sql.SQL(", ").join([one] * len(chunk)) + sql.SQL(" ON CONFLICT DO NOTHING")
-        params = [_adapt(v) for r in chunk for v in r]
-        stats.inserted += conn.execute(stmt, params).rowcount
     return stats
 
 
@@ -155,7 +175,7 @@ def record_state(
     rows: int | None = None,
     cursor: dict[str, Any] | None = None,
 ) -> None:
-    """Upsert ``collector_state``. Only an ok run moves ``last_ok_at`` and the cursor."""
+    """Upsert ``collector_state``. Only ok runs move ``last_ok_at``; a provided cursor persists."""
     ok = status == "ok"
     conn.execute(
         """
@@ -178,7 +198,7 @@ def record_state(
             "at": at,
             "st": status,
             "err": error,
-            "cur": Jsonb(cursor) if (ok and cursor is not None) else None,
+            "cur": Jsonb(cursor) if cursor is not None else None,
             "rows": rows,
         },
     )
@@ -214,17 +234,20 @@ def run_collector(
         return Outcome(name, "skipped", error=err)
 
     run_id: str | None = None
+    ctx: RunCtx | None = None
+    initial_cursor: dict[str, Any] | None = None
     try:
         with run_context(f"collect_{name}", settings, connect) as run:
             run_id = run.run_id
             with connect() as conn:
+                initial_cursor = load_cursor(conn, name)
                 ctx = RunCtx(
                     run_id=run.run_id,
                     settings=settings,
                     conn=conn,
                     http=http,
                     cal=cal,
-                    cursor=load_cursor(conn, name),
+                    cursor=copy.deepcopy(initial_cursor),
                     started_at=started,
                 )
                 result = collector.collect(ctx, since=since, until=until or started)
@@ -233,9 +256,19 @@ def run_collector(
                 )
     except Exception as e:  # noqa: BLE001  (isolation: one collector never stops the job)
         err = f"{type(e).__name__}: {e}"
+        mutated_cursor = (
+            ctx.cursor if ctx is not None and ctx.cursor != initial_cursor else None
+        )
         try:
             with connect() as conn:
-                record_state(conn, name, "failed", started, error=err[:2000])
+                record_state(
+                    conn,
+                    name,
+                    "failed",
+                    started,
+                    error=err[:2000],
+                    cursor=mutated_cursor,
+                )
         except Exception:  # noqa: BLE001
             log.exception("collector_state_write_failed", extra={"collector": name})
         return Outcome(name, "failed", error=err, run_id=run_id)

@@ -492,4 +492,5 @@ schedule:
   heartbeat_gap_min: 15               # daily summary flags heartbeat gaps longer than this
   freshness_check_min: 30             # stale critical feeds alert once, on turning stale
   misfire_grace_s: 900
+  replan_misfire_grace_s: 21600       # 6h grace so sleep past 06:15 ET never drops daily replanners
   run_dir: data/run

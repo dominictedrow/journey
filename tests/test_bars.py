@@ -1,8 +1,12 @@
 """Alpaca assets + daily bars collectors against a fake Alpaca (no network)."""
 
+import os
+import sys
+import types
 import uuid
 from datetime import UTC, date, datetime, timedelta
 
+import pandas as pd
 import pytest
 
 from conftest import with_collect
@@ -10,6 +14,7 @@ from qt.collect.alpaca import Bar
 from qt.collect.assets import AlpacaAssetsCollector, CryptoAssetsCollector, crypto_pool
 from qt.collect.bars import BarsCryptoCollector, BarsEquityCollector
 from qt.collect.base import run_collector
+from qt.collect.yfin import YfinanceCollector, _yf_fetch, prune_cache
 from qt.common.calendar import ET, TradingCalendar
 from qt.db.conn import connect
 from qt.db.pit import latest_rows
@@ -174,3 +179,125 @@ def test_bars_crypto(env):
     assert rel == [(datetime(2026, 11, 21, tzinfo=UTC), datetime(2026, 11, 25, tzinfo=UTC))]
     out = run_collector(BarsCryptoCollector(clock=lambda: t, alpaca=lambda ctx: fake), **kw)
     assert out.result.total == 0
+
+
+@pytest.mark.db
+def test_bars_equity_batch_fallback_to_per_symbol(env):
+    kw, fake = env
+    run_collector(AlpacaAssetsCollector(alpaca=lambda ctx: fake), **kw)
+    t1 = et(2026, 11, 24, 15, 0)
+    run_collector(BarsEquityCollector(clock=lambda: t1, alpaca=lambda ctx: fake), **kw)
+
+    # Next run will batch AAA and SPY via stock_bars_multi; fail the batch and fail SPY individually
+    orig_one = fake.stock_bars
+
+    def fail_multi(syms, a, b=None, adjustment="raw"):
+        raise RuntimeError("batch 400")
+
+    def fail_spy(sym, a, b=None, adjustment="raw"):
+        if sym == "SPY":
+            raise RuntimeError("SPY delisted")
+        return orig_one(sym, a, b, adjustment)
+
+    fake.stock_bars_multi = fail_multi
+    fake.stock_bars = fail_spy
+
+    t2 = et(2026, 11, 27, 13, 30)
+    out = run_collector(BarsEquityCollector(clock=lambda: t2, alpaca=lambda ctx: fake), **kw)
+    assert out.status == "ok", out.error
+    assert out.result.rows == {"raw_prices": 3}  # AAA landed via per-symbol fallback
+    assert "SPY" in out.result.cursor["failed"]
+
+    # If all symbols fail, failure budget is exceeded -> failed
+    fake.stock_bars = lambda sym, a, b=None, adjustment="raw": (_ for _ in ()).throw(
+        RuntimeError("all down")
+    )
+    t3 = et(2026, 11, 30, 17, 0)
+    out2 = run_collector(BarsEquityCollector(clock=lambda: t3, alpaca=lambda ctx: fake), **kw)
+    assert out2.status == "failed"
+
+
+@pytest.mark.db
+def test_bars_crypto_batch_fallback_and_isolation(env):
+    kw, fake = env
+    run_collector(CryptoAssetsCollector(alpaca=lambda ctx: fake), **kw)
+    orig_crypto = fake.crypto_bars
+
+    def flaky_crypto(syms, a, b=None):
+        if len(syms) > 1:
+            raise RuntimeError("multi crypto failed")
+        if syms == ["ETH/USD"]:
+            raise RuntimeError("ETH unavailable")
+        return orig_crypto(syms, a, b)
+
+    fake.crypto_bars = flaky_crypto
+    t = datetime(2026, 11, 25, 0, 15, tzinfo=UTC)
+    out = run_collector(BarsCryptoCollector(clock=lambda: t, alpaca=lambda ctx: fake), **kw)
+    assert out.status == "ok", out.error
+    assert out.result.rows == {"raw_prices": 5}  # BTC/USD landed via fallback
+    assert "ETH/USD" in out.result.cursor["failed"]
+
+
+def test_yfin_fetch_retries_with_timeout(monkeypatch):
+    seen = []
+
+    class FakeTicker:
+        def __init__(self, sym):
+            self.sym = sym
+
+        def history(self, **kwargs):
+            seen.append(kwargs)
+            if len(seen) < 2:
+                raise ConnectionError("transient")
+            return pd.DataFrame({"Close": [100.0]}, index=pd.to_datetime(["2026-11-24"]))
+
+    fake_yf = types.SimpleNamespace(Ticker=FakeTicker)
+    monkeypatch.setitem(sys.modules, "yfinance", fake_yf)
+    sleeps = []
+    df = _yf_fetch("SPY", D("2026-11-20"), retries=3, sleep=sleeps.append)
+    assert len(df) == 1
+    assert len(seen) == 2 and all(k.get("timeout") == 30 for k in seen)
+    assert sleeps == [1.0]
+
+
+def test_yfin_prune_cache(tmp_path):
+    now = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
+    sub = tmp_path / "SPY"
+    sub.mkdir()
+    old_f = sub / "old.csv.gz"
+    new_f = sub / "new.csv.gz"
+    old_f.write_bytes(b"old")
+    new_f.write_bytes(b"new")
+    old_ts = (now - timedelta(days=40)).timestamp()
+    new_ts = (now - timedelta(days=2)).timestamp()
+    os.utime(old_f, (old_ts, old_ts))
+    os.utime(new_f, (new_ts, new_ts))
+
+    removed = prune_cache(str(tmp_path), retention_days=30, now=now)
+    assert removed == 1
+    assert not old_f.exists() and new_f.exists()
+
+
+@pytest.mark.db
+def test_yfin_collector_failure_budget(env):
+    kw, _ = env
+    t_now = et(2026, 11, 25, 18, 0)
+    good_df = pd.DataFrame(
+        {"Open": [100.0], "High": [101.0], "Low": [99.0], "Close": [100.5], "Volume": [1000.0]},
+        index=pd.to_datetime(["2026-11-24"]),
+    )
+
+    def flaky_fetch(ticker, start):
+        if ticker == "SPY":
+            raise RuntimeError("yahoo 503")
+        return good_df
+
+    out = run_collector(
+        YfinanceCollector(
+            clock=lambda: t_now, fetch=flaky_fetch, sleep=lambda _: None, cache=False
+        ),
+        **kw,
+    )
+    assert out.status == "ok", out.error
+    assert "SPY" in out.result.cursor["failed"]
+    assert out.result.rows["raw_prices"] > 0

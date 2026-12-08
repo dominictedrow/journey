@@ -336,9 +336,16 @@ def test_oi_snapshot_all_venues_and_partial_failure(env):
     fake.fail.add("futures.kraken.com")
     later = NOW + timedelta(hours=1)
     out = run_collector(CryptoOiCollector(clock=lambda: later), **kw)
-    assert out.status == "failed" and "kraken" in out.error
+    assert out.status == "ok", out.error
+    assert any(k.startswith("kraken:") for k in out.result.cursor["failed"])
     n = _q(kw, "SELECT count(*) FROM raw_crypto_derivs WHERE ts = %s", later)[0][0]
     assert n == 9  # the other venues were still stored
+
+    # Failing more than budget (3 venues = 9/12) fails the collector
+    fake.fail.update({"www.okx.com", "www.deribit.com"})
+    later2 = NOW + timedelta(hours=2)
+    out2 = run_collector(CryptoOiCollector(clock=lambda: later2), **kw)
+    assert out2.status == "failed" and "9/12" in out2.error
 
 
 # ---------------------------------------------------------------- SoSoValue
@@ -443,4 +450,109 @@ def test_sosovalue_envelope_end_to_end(env):
     out = run_collector(Col(clock=lambda: NOW), **kw2)
     assert out.status == "ok", out.error
     assert _q(kw2, "SELECT count(*) FROM raw_metrics WHERE source = 'sosovalue'")[0][0] == 12
+    kw2["http"].close()
+
+
+def test_funding_pagination_guards_stalled_and_max_pages(settings):
+    from qt.collect.base import RunCtx
+
+    # Stalled OKX: always returns the same fundingTime -> breaks instead of infinite looping
+    okx_calls = []
+
+    def okx_stalled(req):
+        okx_calls.append(dict(req.url.params))
+        return httpx.Response(
+            200,
+            json={
+                "code": "0",
+                "data": [{"fundingTime": str(ms(MID)), "fundingRate": "0.0001"}],
+            },
+        )
+
+    http = HttpClient(
+        settings.config.collect.http,
+        transport=httpx.MockTransport(okx_stalled),
+        sleep=lambda _: None,
+    )
+    ctx = RunCtx("r1", settings, None, http, TradingCalendar(), {}, NOW)
+    rows = FundingCollector._okx(ctx, "BTC", None, NOW, max_pages=10)
+    http.close()
+    assert len(okx_calls) == 2  # initial + 1 stalled repeat -> breaks
+    assert len(rows) == 1
+
+    # Stalled HL: returns timestamp older than start_ms -> breaks
+    hl_calls = []
+
+    def hl_stalled(req):
+        hl_calls.append(json.loads(req.content))
+        old_ms = ms(MID - timedelta(days=30))
+        return httpx.Response(
+            200,
+            json=[{"coin": "BTC", "fundingRate": "0.00001", "time": old_ms}] * 500,
+        )
+
+    http2 = HttpClient(
+        settings.config.collect.http,
+        transport=httpx.MockTransport(hl_stalled),
+        sleep=lambda _: None,
+    )
+    ctx2 = RunCtx("r2", settings, None, http2, TradingCalendar(), {}, NOW)
+    FundingCollector._hl(ctx2, "BTC", MID - timedelta(days=1), NOW, max_pages=10)
+    http2.close()
+    assert len(hl_calls) == 1  # newest < start_ms -> breaks immediately
+
+
+def test_oi_malformed_json_guards(settings):
+    from qt.collect.base import RunCtx
+
+    def bad_handler(req):
+        host = req.url.host
+        if host == "www.okx.com":
+            return httpx.Response(200, json={"code": "0", "data": []})
+        if host == "www.deribit.com":
+            return httpx.Response(200, json={"result": []})
+        if host == "futures.kraken.com":
+            return httpx.Response(200, json={"ticker": {"openInterest": None, "markPrice": ""}})
+        if host == "api.hyperliquid.xyz":
+            return httpx.Response(200, json=[{"universe": []}, []])
+        return httpx.Response(404)
+
+    http = HttpClient(
+        settings.config.collect.http,
+        transport=httpx.MockTransport(bad_handler),
+        sleep=lambda _: None,
+    )
+    ctx = RunCtx("r3", settings, None, http, TradingCalendar(), {}, NOW)
+    with pytest.raises(RuntimeError, match="OKX"):
+        CryptoOiCollector._okx(ctx, "BTC", NOW)
+    with pytest.raises(RuntimeError, match="Deribit"):
+        CryptoOiCollector._deribit(ctx, "BTC", NOW)
+    with pytest.raises(ValueError, match="kraken"):
+        CryptoOiCollector._kraken(ctx, "BTC", NOW)
+    with pytest.raises(RuntimeError, match="Hyperliquid"):
+        CryptoOiCollector._hl(ctx, ["BTC"], NOW)
+    http.close()
+
+
+@pytest.mark.db
+def test_sosovalue_partial_failure_within_budget(env):
+    kw, _ = env
+    day = {
+        "date": "2026-11-24",
+        "total_net_inflow": -5.5e7,
+        "total_value_traded": 4.1e9,
+        "total_net_assets": 5.6e10,
+        "cum_net_inflow": 1.35e10,
+    }
+    # SOL returns an error envelope; BTC & ETH succeed -> 1/3 within budget
+    rows = {
+        "BTC": [day],
+        "ETH": [day],
+        "SOL": {"code": 50001, "message": "temporary error", "data": None},
+    }
+    kw2, Col, _ = sosovalue_env(kw, rows)
+    out = run_collector(Col(clock=lambda: NOW), **kw2)
+    assert out.status == "ok", out.error
+    assert "US-SOL" in out.result.cursor["failed"]
+    assert not out.result.cursor.get("backfilled")
     kw2["http"].close()

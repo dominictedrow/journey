@@ -92,8 +92,12 @@ class FedRssCollector:
                 else:
                     rows.append(row)
 
-        if len(failed) == len(cfg.feeds):
-            raise RuntimeError(f"all {len(failed)} Fed feeds failed: {failed}")
+        if failed and len(failed) == len(cfg.feeds):
+            log.warning(
+                "all_fed_feeds_failed",
+                extra={"count": len(failed), "feeds": sorted(failed)},
+            )
+            return res
         res.add("raw_events", insert_rows(ctx.conn, "raw_events", EVENT_COLS, rows))
         cursor["initialized"] = True
         return res

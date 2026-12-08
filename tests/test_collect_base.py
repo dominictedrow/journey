@@ -6,9 +6,11 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
+from qt.collect import base as collect_base
 from qt.collect.base import (
     CollectResult,
     alert_stale,
+    exceeds_failure_budget,
     freshness,
     insert_rows,
     run_all,
@@ -160,3 +162,55 @@ def test_freshness_and_stale_alert(env):
     assert alert_stale(stale) == ["news", "never_ran"]
     crit = [s for s in fake.sent if s[0] == "critical"]
     assert len(crit) == 1 and "news" in crit[0][1]  # never_ran is non-critical -> warn only
+
+
+def test_exceeds_failure_budget():
+    assert exceeds_failure_budget(0, 0) is False
+    assert exceeds_failure_budget(0, 10) is False
+    assert exceeds_failure_budget(1, 0) is True
+    assert exceeds_failure_budget(1, 1) is True
+    assert exceeds_failure_budget(2, 2) is True
+    assert exceeds_failure_budget(1, 2) is False
+    assert exceeds_failure_budget(5, 100) is False
+    assert exceeds_failure_budget(6, 100) is True
+    assert exceeds_failure_budget(10, 200) is False
+    assert exceeds_failure_budget(11, 200) is True
+
+
+def test_insert_rows_streams_in_chunks(env, monkeypatch):
+    kw, _ = env
+    monkeypatch.setattr(collect_base, "CHUNK", 2)
+    yielded = 0
+
+    def gen():
+        nonlocal yielded
+        for i in range(5):
+            yielded += 1
+            rel = None if i == 2 else T0 + timedelta(days=i + 1)
+            yield ("stream", "m", "", T0 + timedelta(days=i), float(i), rel)
+
+    with kw["connect"]() as c:
+        stats = insert_rows(c, "raw_metrics", COLS, gen())
+        c.commit()
+    assert yielded == 5
+    assert stats.inserted == 4 and stats.rejected == 1
+
+
+def test_failure_persists_mutated_cursor_without_moving_last_ok(env):
+    kw, _ = env
+    run_collector(MetricCollector("unit_cur"), **kw)
+
+    class MutatingFailCollector:
+        name = "unit_cur"
+        required_secrets: tuple[str, ...] = ()
+
+        def collect(self, ctx, *, since, until):
+            ctx.cursor["progress"] = {"done": 3}
+            raise RuntimeError("partial_boom")
+
+    later = T0 + timedelta(hours=2)
+    out = run_collector(MutatingFailCollector(), **{**kw, "clock": lambda: later})
+    assert out.status == "failed"
+    st, ok_at, err, cur, _ = _state(kw, "unit_cur")
+    assert st == "failed" and ok_at == T0 and "partial_boom" in err
+    assert cur["progress"] == {"done": 3} and "last_ts" in cur

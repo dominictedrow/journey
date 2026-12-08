@@ -41,6 +41,11 @@ def test_visible_text_honors_the_page_charset():
     assert visible_text(page.encode("cp1252")) == "Apple’s"
 
 
+def test_visible_text_strips_nul_bytes():
+    assert visible_text(b"<html><body><p>Hello\x00 world</p></body></html>") == "Hello world"
+    assert visible_text("<html><body><p>Foo\x00bar</p></body></html>") == "Foobar"
+
+
 def test_exhibits_by_type_not_file_name():
     assert exhibits(INDEX, re.compile("^EX-99")) == ["q3pr.htm"]
 
@@ -125,3 +130,38 @@ def test_budget_leaves_the_rest_pending(env, tmp_path):  # noqa: F811
     assert out.status == "ok", out.error
     # a day later the "too new" 8-K is old enough: 2 eligible, budget 1
     assert out.result.cursor["stored"] == 1 and out.result.cursor["pending"] == 1
+
+
+@pytest.mark.db
+def test_batch_flush_and_row_error_isolation(env, tmp_path, monkeypatch):  # noqa: F811
+    import qt.collect.edgar_8k as mod
+
+    kw, h = env
+    kw = _with(kw, edgar={"cache_dir": str(tmp_path / "edgar")})
+    routes(h)
+    # Add a second older 8-K so 2 filings are eligible in one batch.
+    later = NOW + timedelta(days=1)
+    kw = dict(kw, clock=lambda: later)
+    base2 = "/Archives/edgar/data/1/000126000003"
+    h.routes[("www.sec.gov", f"{base2}/new8k.htm")] = lambda r: httpx.Response(200, text=PRIMARY)
+    h.routes[("www.sec.gov", f"{base2}/0001-26-000003-index.html")] = lambda r: httpx.Response(
+        200, text=INDEX
+    )
+    h.routes[("www.sec.gov", f"{base2}/q3pr.htm")] = lambda r: httpx.Response(200, text=EX991)
+
+    # Inject a poison error on the batch call and on the 2nd row specifically.
+    orig_insert = mod.insert_rows
+
+    def flaky_insert(conn, table, cols, rows):
+        if len(rows) > 1 or (rows and rows[0][10] == "0001-26-000003"):
+            raise ValueError("poison filing")
+        return orig_insert(conn, table, cols, rows)
+
+    monkeypatch.setattr(mod, "FLUSH_BATCH", 2)
+    monkeypatch.setattr(mod, "insert_rows", flaky_insert)
+    out = run_collector(Edgar8kCollector(clock=lambda: later), **kw)
+    assert out.status == "ok", out.error
+    assert out.result.cursor["stored"] == 1
+    assert out.result.cursor["failed_docs"] == 1
+    rows = _q(kw, "SELECT guid FROM articles")
+    assert rows == [("0001-26-000002",)]

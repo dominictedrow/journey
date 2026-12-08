@@ -176,8 +176,18 @@ def setup(
         h.addFilter(ctx)
         setattr(h, _QT_HANDLER, True)
         root.addHandler(h)
-    # Quiet noisy libraries; their errors still reach the alert handler.
-    for name in ("httpx", "httpcore", "psycopg.pool", "trafilatura", "htmldate", "apscheduler",
-                 "charset_normalizer", "urllib3"):
+    # Quiet noisy libraries; non-qt ERRORs stay in file logs (only pushed at CRITICAL when
+    # alerts.qt_only_loggers is enabled).
+    for name in (
+        "httpx",
+        "httpcore",
+        "psycopg.pool",
+        "trafilatura",
+        "htmldate",
+        "apscheduler",
+        "charset_normalizer",
+        "urllib3",
+        "yfinance",
+    ):
         logging.getLogger(name).setLevel(logging.WARNING)
     return logging.getLogger("qt")
