@@ -14,7 +14,11 @@ Architecture:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import contextlib
+import gc
+import warnings
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 
 import numpy as np
 import torch
@@ -23,7 +27,21 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
-from qt.common.config import VoteCnn1Cfg
+from qt.common.config import ModelSettings, ResourcesCfg, VoteCnn1Cfg
+from qt.models.train.calibrate import fit_temperature
+from qt.models.train.device import DevicePlan
+from qt.models.train.resources import ResourceError, in_blackout
+from qt.models.train.split import Inner
+from qt.models.train.streaming import (
+    FittedStreaming,
+    StreamingDataset,
+    StreamingScaler,
+    _apply_scaler,
+    _forward_model,
+    _maybe_compile_streaming,
+    _set_seed,
+    _to_device,
+)
 from qt.models.votes.data import NEWS_META_COLS, VotePanel
 
 VALID_MARKETS = frozenset({"equity", "crypto"})
@@ -216,19 +234,29 @@ def compute_correlation_row_order(
 _CS_STATS = ("mean", "std", "p10", "p50", "p90")
 
 
-def build_cross_section_table(panel: VotePanel) -> tuple[np.ndarray, list[tuple[str, str, int]]]:
+def build_cross_section_table(
+    panel: VotePanel,
+    *,
+    asset_mask: np.ndarray | None = None,
+) -> tuple[np.ndarray, list[tuple[str, str, int]]]:
     """Summarize each day's ``(A, Fa)`` panel into a compact ``(T, H_cs)`` cross-sectional table.
 
     Strictly per-day (zero cross-day lookahead; D-090):
-    - For each asset feature ``f``: ``[nanmean, nanstd, p10, p50, p90]`` across tracked assets.
+    - For each asset feature ``f``: ``[nanmean, nanstd, p10, p50, p90]`` across selected assets.
     - All ``Fm`` market features verbatim.
-    - Cross-sectional ``nanmean`` of the 3 ``news_meta`` columns.
+    - Cross-sectional ``nanmean`` of the 3 ``news_meta`` columns across selected assets.
     Rows are ordered by ``(family, feature_name)``.
     """
     n_t = panel.n_days
     n_fa = panel.n_asset_features
     n_fm = panel.n_market_features
     n_nm = len(NEWS_META_COLS) if panel.n_assets > 0 else 0
+    if asset_mask is not None:
+        sel_mask = np.asarray(asset_mask, dtype=bool)
+        if sel_mask.shape != (panel.n_assets,) or not np.any(sel_mask):
+            sel_mask = np.ones(panel.n_assets, dtype=bool)
+    else:
+        sel_mask = np.ones(panel.n_assets, dtype=bool)
 
     specs: list[tuple[str, str, int]] = []
     cols: list[np.ndarray] = []
@@ -238,8 +266,9 @@ def build_cross_section_table(panel: VotePanel) -> tuple[np.ndarray, list[tuple[
         cs_asset = np.full((n_t, n_fa * len(_CS_STATS)), np.nan, dtype=np.float32)
         for s0 in range(0, n_t, 256):
             s1 = min(n_t, s0 + 256)
-            chunk = np.asarray(panel.adj_asset[s0:s1], dtype=np.float32)  # (dt, A, Fa)
-            with np.errstate(all="ignore"):
+            chunk = np.asarray(panel.adj_asset[s0:s1], dtype=np.float32)[:, sel_mask, :]
+            with warnings.catch_warnings(), np.errstate(all="ignore"):
+                warnings.simplefilter("ignore", RuntimeWarning)
                 c_mean = np.nanmean(chunk, axis=1)
                 c_std = np.nanstd(chunk, axis=1)
                 q = np.nanpercentile(chunk, [10.0, 50.0, 90.0], axis=1)  # (3, dt, Fa)
@@ -261,7 +290,7 @@ def build_cross_section_table(panel: VotePanel) -> tuple[np.ndarray, list[tuple[
         cs_nm = np.zeros((n_t, n_nm), dtype=np.float32)
         for s0 in range(0, n_t, 256):
             s1 = min(n_t, s0 + 256)
-            chunk = np.asarray(panel.news_meta[s0:s1], dtype=np.float32)
+            chunk = np.asarray(panel.news_meta[s0:s1], dtype=np.float32)[:, sel_mask, :]
             with np.errstate(all="ignore"):
                 cs_nm[s0:s1] = np.nan_to_num(np.nanmean(chunk, axis=1), nan=0.0)
         cols.append(cs_nm)
@@ -275,6 +304,19 @@ def build_cross_section_table(panel: VotePanel) -> tuple[np.ndarray, list[tuple[
     order = sorted(range(len(specs)), key=lambda i: (specs[i][0], specs[i][1]))
     perm = np.asarray(order, dtype=np.int64)
     return mat[:, perm], [specs[int(i)] for i in perm]
+
+
+def build_market_cross_section_tables(
+    panel: VotePanel,
+) -> dict[str, tuple[np.ndarray, list[tuple[str, str, int]]]]:
+    """Build separate equity-only and crypto-only cross-section tables (sharing when identical)."""
+    eq_mask = panel.market_asset_mask("equity")
+    cr_mask = panel.market_asset_mask("crypto")
+    eq_tbl = build_cross_section_table(panel, asset_mask=eq_mask)
+    if np.array_equal(eq_mask, cr_mask):
+        return {"equity": eq_tbl, "crypto": eq_tbl}
+    cr_tbl = build_cross_section_table(panel, asset_mask=cr_mask)
+    return {"equity": eq_tbl, "crypto": cr_tbl}
 
 
 class Cnn1VoteDataset:
@@ -291,6 +333,7 @@ class Cnn1VoteDataset:
         return_dict: bool = False,
         row_mode: str = "full",
         cs_table: tuple[np.ndarray, list[tuple[str, str, int]]] | None = None,
+        cs_tables: dict[str, tuple[np.ndarray, list[tuple[str, str, int]]]] | None = None,
     ) -> None:
         if window_days < 1:
             raise ValueError(f"window_days must be >= 1, got {window_days}")
@@ -323,18 +366,26 @@ class Cnn1VoteDataset:
         self.row_order = row_order
         self.row_mode = row_mode
         self.return_dict = bool(return_dict)
-        self._cs_mat: np.ndarray | None = None
+        self._cs_mats: dict[str, np.ndarray] | None = None
+        self._eq_sessions = panel.equity_session_indices()
 
         if row_mode == "cross_section":
-            mat, specs = cs_table if cs_table is not None else build_cross_section_table(panel)
+            if cs_tables is not None:
+                tables = cs_tables
+            elif cs_table is not None:
+                tables = {"equity": cs_table, "crypto": cs_table}
+            else:
+                tables = build_market_cross_section_tables(panel)
+            specs = list(tables["equity"][1])
             n_cs = len(specs)
             if custom_row_perm is not None:
                 perm = np.asarray(custom_row_perm, dtype=np.int64)
-                mat = mat[:, perm]
+                mats = {mkt: tbl[0][:, perm] for mkt, tbl in tables.items()}
                 specs = [specs[int(i)] for i in perm]
             else:
                 perm = np.arange(n_cs, dtype=np.int64)
-            self._cs_mat = mat
+                mats = {mkt: tbl[0] for mkt, tbl in tables.items()}
+            self._cs_mats = mats
             self._row_perm = perm
             self._row_specs = list(specs)
             return
@@ -374,25 +425,32 @@ class Cnn1VoteDataset:
     def __len__(self) -> int:
         return int(len(self._day_indices))
 
-    def _slice_day_rows(self, day_idx: int) -> np.ndarray:
+    def _slice_day_rows(self, day_idx: int, market: str = "equity") -> np.ndarray:
         """Build ``(H, W)`` float32 table for a single panel day index (with NaNs intact)."""
         w = self.window_days
         p = self._panel
-        if self._cs_mat is not None:
+        use_eq_sessions = market == "equity" and len(self._eq_sessions) < p.n_days
+
+        def _slice(arr: np.ndarray) -> np.ndarray:
+            if use_eq_sessions:
+                return p.slice_window_sessions(arr, day_idx, w, self._eq_sessions)
+            return p.slice_window(arr, day_idx, w)
+
+        if self._cs_mats is not None:
             # (W, H_cs) -> (H_cs, W)
-            return p.slice_window(self._cs_mat, day_idx, w).transpose(1, 0)
+            return _slice(self._cs_mats[market]).transpose(1, 0)
         blocks: list[np.ndarray] = []
         if p.n_assets > 0 and p.n_asset_features > 0:
             # (W, A, Fa) -> (A, Fa, W) -> (A * Fa, W)
-            a_win = p.slice_window(p.adj_asset, day_idx, w)
+            a_win = _slice(p.adj_asset)
             blocks.append(a_win.transpose(1, 2, 0).reshape(p.n_assets * p.n_asset_features, w))
         if p.n_market_features > 0:
             # (W, Fm) -> (Fm, W)
-            m_win = p.slice_window(p.adj_market, day_idx, w)
+            m_win = _slice(p.adj_market)
             blocks.append(m_win.transpose(1, 0))
         if p.n_assets > 0:
             # (W, A, 3) -> (A, 3, W) -> (A * 3, W)
-            nm_win = p.slice_window(p.news_meta, day_idx, w)
+            nm_win = _slice(p.news_meta)
             blocks.append(nm_win.transpose(1, 2, 0).reshape(p.n_assets * len(NEWS_META_COLS), w))
         if not blocks:
             return np.empty((0, w), dtype=np.float32)
@@ -408,11 +466,12 @@ class Cnn1VoteDataset:
             ch1 = np.empty((bsz, 1, self.n_rows, self.window_days), dtype=np.float32)
             ch2 = np.empty((bsz, 1, self.n_rows, self.window_days), dtype=np.float32)
             for b, i in enumerate(idx_arr):
-                rows = self._slice_day_rows(int(self._day_indices[i]))
+                mkt = self._markets[i]
+                rows = self._slice_day_rows(int(self._day_indices[i]), mkt)
                 valid = np.isfinite(rows)
                 ch0[b, 0] = rows
                 ch1[b, 0] = valid.astype(np.float32)
-                ch2[b, 0] = 1.0 if self._markets[i] == "crypto" else 0.0
+                ch2[b, 0] = 1.0 if mkt == "crypto" else 0.0
             return {
                 "x": torch.from_numpy(ch0),
                 "mask": torch.from_numpy(ch1),
@@ -421,11 +480,12 @@ class Cnn1VoteDataset:
 
         out = np.empty((bsz, 3, self.n_rows, self.window_days), dtype=np.float32)
         for b, i in enumerate(idx_arr):
-            rows = self._slice_day_rows(int(self._day_indices[i]))
+            mkt = self._markets[i]
+            rows = self._slice_day_rows(int(self._day_indices[i]), mkt)
             valid = np.isfinite(rows)
             out[b, 0] = np.where(valid, rows, 0.0)
             out[b, 1] = valid.astype(np.float32)
-            out[b, 2] = 1.0 if self._markets[i] == "crypto" else 0.0
+            out[b, 2] = 1.0 if mkt == "crypto" else 0.0
         return torch.from_numpy(out)
 
 
@@ -613,10 +673,232 @@ class VoteCnn1(nn.Module):
         return self.head(pooled)
 
 
+def compute_balanced_class_weights(
+    y_fit: np.ndarray,
+    num_classes: int = NUM_CLASSES,
+) -> np.ndarray:
+    """Compute inverse-frequency class weights strictly from fit split ``y_fit`` in ``{-1,0,1}``.
+
+    Returns float32 array of shape ``(num_classes,)`` where ``w[c] = N / (K * count[c])`` for
+    observed classes (and ``0.0`` for unseen classes, or all ``1.0`` if empty).
+    """
+    y_cls = np.asarray(y_fit, dtype=np.int64) + 1
+    if len(y_cls) == 0:
+        return np.ones(num_classes, dtype=np.float32)
+    counts = np.bincount(y_cls, minlength=num_classes).astype(np.float64)
+    total = float(counts.sum())
+    if total <= 0.0:
+        return np.ones(num_classes, dtype=np.float32)
+    weights = np.where(counts > 0.0, total / (float(num_classes) * np.maximum(counts, 1.0)), 0.0)
+    return weights.astype(np.float32)
+
+
+def cnn1_vote_loss(
+    logits: torch.Tensor,
+    y_cls: torch.Tensor,
+    *,
+    class_weights: torch.Tensor | None = None,
+    directional_loss_weight: float = 0.0,
+) -> torch.Tensor:
+    """Weighted cross-entropy + optional auxiliary directional BCE on non-flat (``y != 0``) rows."""
+    ce = F.cross_entropy(logits, y_cls, weight=class_weights)
+    if directional_loss_weight <= 0.0:
+        return ce
+    non_flat = y_cls != 1
+    if not torch.any(non_flat):
+        return ce
+    dir_logit = logits[non_flat, 2] - logits[non_flat, 0]
+    dir_target = (y_cls[non_flat] == 2).to(dtype=dir_logit.dtype)
+    dir_loss = F.binary_cross_entropy_with_logits(dir_logit, dir_target)
+    return ce + float(directional_loss_weight) * dir_loss
+
+
+def train_cnn1_one(
+    build_model: Callable[[], nn.Module],
+    dataset: StreamingDataset,
+    y: np.ndarray,
+    inner: Inner,
+    ms: ModelSettings,
+    plan: DevicePlan,
+    seed: int,
+    *,
+    batch_size: int | None = None,
+    use_scaler: bool = True,
+    scaler: StreamingScaler | None = None,
+    class_weight_mode: str = "balanced",
+    directional_loss_weight: float = 0.0,
+    resources_cfg: ResourcesCfg | None = None,
+    clock: Callable[[], datetime] | None = None,
+) -> FittedStreaming:
+    """Train one CNN #1 seed with fit-only balanced class weights and optional directional BCE."""
+    if class_weight_mode not in ("none", "balanced"):
+        raise ValueError(f"unsupported class_weight_mode {class_weight_mode!r}")
+    _set_seed(seed)
+    rng = np.random.default_rng(seed)
+    bs = batch_size or ms.batch_size
+    dev = torch.device(plan.device)
+    y_arr = np.asarray(y, dtype=np.int64)
+    y_cls = y_arr + 1
+
+    if use_scaler and scaler is None:
+        scaler = StreamingScaler.fit_batches(dataset, inner.fit, bs)
+    elif not use_scaler:
+        scaler = None
+
+    cw_tensor: torch.Tensor | None = None
+    if class_weight_mode == "balanced":
+        cw_np = compute_balanced_class_weights(y_arr[inner.fit])
+        cw_tensor = torch.as_tensor(cw_np, dtype=torch.float32, device=dev)
+
+    model = build_model().to(dev)
+    opt = torch.optim.AdamW(
+        model.parameters(),
+        lr=ms.lr,
+        weight_decay=ms.weight_decay,
+        fused=plan.fused_adamw or None,
+    )
+    probe_idx = inner.fit[: min(bs, len(inner.fit))]
+    probe_batch = _apply_scaler(_to_device(dataset.get_batch(probe_idx), dev), scaler)
+    fwd, compiled = _maybe_compile_streaming(model, plan, probe_batch)
+    del probe_batch
+    cast = (
+        (lambda: torch.autocast(dev.type, dtype=torch.bfloat16))
+        if plan.autocast
+        else contextlib.nullcontext
+    )
+    acc_dtype = torch.float32 if dev.type == "mps" else torch.float64
+
+    best, best_state, best_epoch, bad, hist = np.inf, None, -1, 0, []
+    now_fn = clock or (lambda: datetime.now(UTC))
+
+    for epoch in range(ms.max_epochs):
+        if resources_cfg is not None and in_blackout(now_fn(), resources_cfg.train_blackout_et):
+            raise ResourceError("entered training blackout window during streaming epoch")
+        model.train()
+        order = rng.permutation(inner.fit)
+        opt.zero_grad(set_to_none=True)
+        for step, start in enumerate(range(0, len(order), bs)):
+            idx = order[start : start + bs]
+            batch = _apply_scaler(_to_device(dataset.get_batch(idx), dev), scaler)
+            yb = _to_device(torch.as_tensor(y_cls[idx], dtype=torch.int64), dev)
+            with cast():
+                logits = _forward_model(fwd, batch).float()
+                loss = (
+                    cnn1_vote_loss(
+                        logits,
+                        yb,
+                        class_weights=cw_tensor,
+                        directional_loss_weight=directional_loss_weight,
+                    )
+                    / ms.accum_steps
+                )
+            loss.backward()
+            last = start + bs >= len(order)
+            if (step + 1) % ms.accum_steps == 0 or last:
+                nn.utils.clip_grad_norm_(model.parameters(), ms.grad_clip)
+                opt.step()
+                opt.zero_grad(set_to_none=True)
+
+        model.eval()
+        val_loss_acc = torch.zeros((), dtype=acc_dtype, device=dev)
+        val_n = 0
+        with torch.no_grad(), cast():
+            for start in range(0, len(inner.val), bs):
+                idx = inner.val[start : start + bs]
+                batch = _apply_scaler(_to_device(dataset.get_batch(idx), dev), scaler)
+                yb = _to_device(torch.as_tensor(y_cls[idx], dtype=torch.int64), dev)
+                logits = _forward_model(fwd, batch).float()
+                batch_loss = cnn1_vote_loss(
+                    logits,
+                    yb,
+                    class_weights=cw_tensor,
+                    directional_loss_weight=directional_loss_weight,
+                )
+                val_loss_acc += (batch_loss * len(idx)).to(acc_dtype)
+                val_n += len(idx)
+        val_loss = val_loss_acc.item() / max(val_n, 1)
+        hist.append(val_loss)
+        if val_loss < best - ms.min_delta:
+            best, best_epoch, bad = val_loss, epoch, 0
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        else:
+            bad += 1
+            if bad >= ms.patience:
+                break
+
+    if best_state is not None:
+        model.load_state_dict({k: v.to(dev) for k, v in best_state.items()})
+        del best_state
+    del opt, fwd
+    fitted = FittedStreaming(
+        model=model,
+        scaler=scaler,
+        device=plan.device,
+        history=hist,
+        best_epoch=best_epoch,
+        compiled=compiled,
+    )
+    if len(inner.cal) and ms.calibration == "temperature":
+        cal_logits = fitted.logits_for(dataset, inner.cal, bs)
+        fitted.temperature = fit_temperature(cal_logits, y_cls[inner.cal])
+    if dev.type == "cuda":
+        fitted.model.to("cpu")
+        gc.collect()
+        torch.cuda.empty_cache()
+    return fitted
+
+
+def train_cnn1_seeds(
+    build_model: Callable[[], nn.Module],
+    dataset: StreamingDataset,
+    y: np.ndarray,
+    inner: Inner,
+    ms: ModelSettings,
+    plan: DevicePlan,
+    *,
+    base_seed: int = 0,
+    batch_size: int | None = None,
+    use_scaler: bool = True,
+    class_weight_mode: str = "balanced",
+    directional_loss_weight: float = 0.0,
+    resources_cfg: ResourcesCfg | None = None,
+) -> list[FittedStreaming]:
+    """Train ``ms.seeds`` independent CNN #1 seeds with balanced/directional loss."""
+    bs = batch_size or ms.batch_size
+    scaler_bs = max(bs, 8)
+    shared_scaler = (
+        StreamingScaler.fit_batches(dataset, inner.fit, scaler_bs) if use_scaler else None
+    )
+    return [
+        train_cnn1_one(
+            build_model,
+            dataset,
+            y,
+            inner,
+            ms,
+            plan,
+            base_seed + k,
+            batch_size=batch_size,
+            use_scaler=use_scaler,
+            scaler=shared_scaler,
+            class_weight_mode=class_weight_mode,
+            directional_loss_weight=directional_loss_weight,
+            resources_cfg=resources_cfg,
+        )
+        for k in range(ms.seeds)
+    ]
+
+
 __all__ = [
     "Cnn1VoteDataset",
     "SpatialLayerNorm2d",
     "SpatialPyramidPool2d",
     "VoteCnn1",
+    "build_cross_section_table",
+    "build_market_cross_section_tables",
+    "cnn1_vote_loss",
+    "compute_balanced_class_weights",
     "compute_correlation_row_order",
+    "train_cnn1_one",
+    "train_cnn1_seeds",
 ]

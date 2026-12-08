@@ -31,6 +31,7 @@ from qt.features.matrix import features_asof
 from qt.models import registry
 from qt.models.llm.data import encode_article_text
 from qt.models.llm.heads import DeltaOutputs, LanguageOutputs
+from qt.models.llm.numeric import ContextMode
 from qt.models.llm.passes import NewsLLM, NewsLlmSpec
 from qt.models.svm.vocab import Vocab
 from qt.models.train.device import detect
@@ -39,6 +40,33 @@ RISK_EVENT_TYPE = "news_delta_dominance"
 NEWS_SHOCK_FEATURE = "news_shock"
 NEWS_CATALYST_FEATURE = "news_catalyst"
 NEWS_AVAILABLE_FEATURE = "news_available"
+INPUT_STD_EPS = 1e-6
+INPUT_Z_CLIP = 10.0
+
+
+def standardize_panel(
+    values: np.ndarray,
+    mean: np.ndarray | None,
+    std: np.ndarray | None,
+    *,
+    eps: float = INPUT_STD_EPS,
+    clip: float = INPUT_Z_CLIP,
+) -> np.ndarray:
+    """Standardize raw numeric panel ``(values - mean) / std`` clipped to ``±clip``.
+
+    Preserves ``NaN`` entries so ``NumericEmbedder`` uses its learned ``nan_emb``.
+    Features with non-finite or ``<= eps`` std are centered using ``std = 1.0`` and clipped.
+    If ``mean`` or ``std`` is ``None`` (legacy artifact), returns ``values`` as float32.
+    """
+    arr = np.asarray(values, dtype=np.float32)
+    if mean is None or std is None:
+        return arr
+    m = np.where(np.isfinite(mean), mean, 0.0).astype(np.float64)
+    s = np.where(np.isfinite(std) & (std > eps), std, 1.0).astype(np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        z = (arr.astype(np.float64) - m) / s
+    z = np.where(np.isfinite(arr), np.clip(z, -clip, clip), np.nan)
+    return z.astype(np.float32)
 
 # ---------------------------------------------------------------- §6.6 injection defenses
 _SCRIPT_STYLE_RE = re.compile(r"<(script|style|noscript|template)\b[^>]*>.*?</\1>", re.I | re.S)
@@ -160,12 +188,13 @@ def decode_digest(
     asset_tickers: Sequence[str],
     vocab_terms: Sequence[str],
     cfg: LlmCfg,
+    batch_index: int = 0,
 ) -> ArticleDigest:
-    """Decode one batch-size-1 ``LanguageOutputs`` into a validated ``ArticleDigest``."""
-    t_logits = lang_out.tickers[0].detach().float().cpu().numpy()
-    k_logits = lang_out.keywords[0].detach().float().cpu().numpy()
-    s_logits = lang_out.sentiment[0].detach().float().cpu().numpy()
-    e_logits = lang_out.event[0].detach().float().cpu().numpy()
+    """Decode one item (at ``batch_index``) from ``LanguageOutputs`` into an ``ArticleDigest``."""
+    t_logits = lang_out.tickers[batch_index].detach().float().cpu().numpy()
+    k_logits = lang_out.keywords[batch_index].detach().float().cpu().numpy()
+    s_logits = lang_out.sentiment[batch_index].detach().float().cpu().numpy()
+    e_logits = lang_out.event[batch_index].detach().float().cpu().numpy()
 
     return ArticleDigest(
         article_id=int(article_id),
@@ -490,6 +519,9 @@ class LoadedLlm:
     asset_std: np.ndarray
     market_std: np.ndarray
     device: torch.device
+    asset_mean: np.ndarray | None = None
+    market_mean: np.ndarray | None = None
+    active_context: ContextMode | None = None
 
 
 def load_registered_llm(
@@ -503,21 +535,31 @@ def load_registered_llm(
     d = registry.model_dir(name, version, root)
     meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
     schema = json.loads((d / "schema.json").read_text(encoding="utf-8"))
-    cfg = LlmCfg.model_validate(meta["config"]["llm"])
+    meta_cfg = meta.get("config", {})
+    cfg = LlmCfg.model_validate(meta_cfg["llm"])
+    raw_ctx = meta_cfg.get("active_context")
+    active_context: ContextMode = raw_ctx if raw_ctx in ("full", "hybrid") else cfg.context
     tok = Tokenizer.from_file(str(d / "tokenizer.json"))
     voc = Vocab.load(d)
 
     stds = np.load(d / "feature_std.npz")
     asset_std = stds["asset_std"].astype(np.float32)
     market_std = stds["market_std"].astype(np.float32)
+    asset_mean = (
+        stds["asset_mean"].astype(np.float32) if "asset_mean" in stds.files else None
+    )
+    market_mean = (
+        stds["market_mean"].astype(np.float32) if "market_mean" in stds.files else None
+    )
 
     asset_ids = [int(x) for x in schema["asset_ids"]]
     asset_tickers = [str(x) for x in schema["asset_tickers"]]
     asset_feature_keys = [(str(k[0]), int(k[1])) for k in schema["asset_feature_keys"]]
     market_feature_keys = [(str(k[0]), int(k[1])) for k in schema["market_feature_keys"]]
 
+    spec_cfg = cfg.model_copy(update={"context": active_context})
     spec = NewsLlmSpec.from_cfg(
-        cfg,
+        spec_cfg,
         vocab_size=tok.get_vocab_size(),
         n_assets=len(asset_ids),
         n_asset_features=len(asset_feature_keys),
@@ -545,6 +587,9 @@ def load_registered_llm(
         asset_std=asset_std,
         market_std=market_std,
         device=device,
+        asset_mean=asset_mean,
+        market_mean=market_mean,
+        active_context=active_context,
     )
 
 
@@ -629,119 +674,177 @@ def score_day(
     article_ids: Iterable[int],
     *,
     root: Path | None = None,
+    micro_batch: int | None = None,
 ) -> DayDeltaResult:
     """Run the active LLM slot on ``article_ids`` at ``asof`` and persist all §8 outputs."""
     slot_cfg = settings.config.models.for_slot("llm")
     loaded = load_registered_llm(name, version, gpu=slot_cfg.gpu, root=root)
-    cfg = loaded.cfg
+    use_cuda = loaded.device.type == "cuda"
+    try:
+        cfg = loaded.cfg
+        ctx_mode: ContextMode = loaded.active_context or cfg.context
+        mb = max(
+            1,
+            int(
+                micro_batch
+                or getattr(cfg.infer, "micro_batch", None)
+                or cfg.finetune.micro_batch
+                or 4
+            ),
+        )
 
-    raw_assets, raw_market = _panel_from_matrix(
-        conn, asof, loaded, lookback_days=cfg.infer.lookback_days
-    )
+        raw_assets, raw_market = _panel_from_matrix(
+            conn, asof, loaded, lookback_days=cfg.infer.lookback_days
+        )
 
-    arts = _load_selected_articles(conn, article_ids, cfg.infer.max_chars)
-    arts = filter_sources(
-        arts,
-        whitelist=allowed_sources(settings),
-        max_per_source=cfg.infer.max_articles_per_source,
-    )
+        arts = _load_selected_articles(conn, article_ids, cfg.infer.max_chars)
+        arts = filter_sources(
+            arts,
+            whitelist=allowed_sources(settings),
+            max_per_source=cfg.infer.max_articles_per_source,
+        )
 
-    n_a = len(loaded.asset_ids)
-    n_af = len(loaded.asset_feature_keys)
-    n_mf = len(loaded.market_feature_keys)
+        n_a = len(loaded.asset_ids)
+        n_af = len(loaded.asset_feature_keys)
+        n_mf = len(loaded.market_feature_keys)
 
-    digests: list[ArticleDigest] = []
-    a_deltas: list[np.ndarray] = []
-    m_deltas: list[np.ndarray] = []
-    used_ids: list[int] = []
+        digests: list[ArticleDigest] = []
+        a_deltas: list[np.ndarray] = []
+        m_deltas: list[np.ndarray] = []
+        used_ids: list[int] = []
 
-    if not arts.empty:
-        a_t = torch.as_tensor(raw_assets, dtype=torch.float32, device=loaded.device).unsqueeze(0)
-        m_t = torch.as_tensor(raw_market, dtype=torch.float32, device=loaded.device).unsqueeze(0)
-        for row in arts.itertuples(index=False):
-            clean = sanitize_article_text(str(row.text or ""))
-            ids_list = encode_article_text(
-                loaded.tokenizer, clean, max_tokens=cfg.finetune.max_text_tokens
-            )
-            ids_t = torch.tensor(ids_list, dtype=torch.long, device=loaded.device).unsqueeze(0)
-            ment = torch.as_tensor(
-                _mentioned_mask(row.tickers, loaded.asset_tickers),
-                dtype=torch.bool,
-                device=loaded.device,
+        if not arts.empty:
+            in_assets = standardize_panel(raw_assets, loaded.asset_mean, loaded.asset_std)
+            in_market = standardize_panel(raw_market, loaded.market_mean, loaded.market_std)
+            a_base = torch.as_tensor(
+                in_assets, dtype=torch.float32, device=loaded.device
             ).unsqueeze(0)
-            lang_out: LanguageOutputs
-            delta_out: DeltaOutputs
-            lang_out, delta_out = loaded.model(
-                ids_t, a_t, m_t, mentioned_mask=ment, context=cfg.context
-            )
-            digests.append(
-                decode_digest(
-                    int(row.article_id),
-                    lang_out,
-                    asset_tickers=loaded.asset_tickers,
-                    vocab_terms=loaded.vocab.terms,
-                    cfg=cfg,
+            m_base = torch.as_tensor(
+                in_market, dtype=torch.float32, device=loaded.device
+            ).unsqueeze(0)
+            pad_id = loaded.tokenizer.token_to_id("<pad>") or 0
+
+            encoded_rows: list[tuple[int, list[int], np.ndarray]] = []
+            for row in arts.itertuples(index=False):
+                clean = sanitize_article_text(str(row.text or ""))
+                ids_list = encode_article_text(
+                    loaded.tokenizer, clean, max_tokens=cfg.finetune.max_text_tokens
                 )
-            )
-            a_deltas.append(delta_out.asset_delta[0].detach().float().cpu().numpy())
-            m_deltas.append(delta_out.market_delta[0].detach().float().cpu().numpy())
-            used_ids.append(int(row.article_id))
+                ment_arr = _mentioned_mask(row.tickers, loaded.asset_tickers)
+                encoded_rows.append((int(row.article_id), ids_list, ment_arr))
 
-    per_a = (
-        np.stack(a_deltas, axis=0)
-        if a_deltas
-        else np.zeros((0, n_a, n_af), dtype=np.float32)
-    )
-    per_m = (
-        np.stack(m_deltas, axis=0)
-        if m_deltas
-        else np.zeros((0, n_mf), dtype=np.float32)
-    )
+            for start in range(0, len(encoded_rows), mb):
+                chunk = encoded_rows[start : start + mb]
+                b = len(chunk)
+                max_t = max(len(ids_l) for _, ids_l, _ in chunk)
+                ids_t = torch.full((b, max_t), pad_id, dtype=torch.long, device=loaded.device)
+                text_mask = torch.zeros((b, max_t), dtype=torch.bool, device=loaded.device)
+                for i, (_, ids_l, _) in enumerate(chunk):
+                    n_tok = len(ids_l)
+                    ids_t[i, :n_tok] = torch.tensor(ids_l, dtype=torch.long, device=loaded.device)
+                    text_mask[i, :n_tok] = True
+                ment_t = torch.from_numpy(np.stack([m for _, _, m in chunk])).to(
+                    device=loaded.device, dtype=torch.bool
+                )
+                a_t = a_base.expand(b, -1, -1)
+                m_t = m_base.expand(b, -1)
 
-    result = aggregate_day_deltas(
-        used_ids,
-        per_a,
-        per_m,
-        delta_clip=cfg.delta_clip,
-        delta_top_frac=cfg.delta_top_frac,
-        catalyst_top_frac=cfg.catalyst_top_frac,
-        risk_article_share=cfg.risk_article_share,
-    )
+                lang_out: LanguageOutputs
+                delta_out: DeltaOutputs
+                if use_cuda:
+                    with torch.autocast("cuda", dtype=torch.bfloat16):
+                        lang_out, delta_out = loaded.model(
+                            ids_t,
+                            a_t,
+                            m_t,
+                            mentioned_mask=ment_t,
+                            text_mask=text_mask,
+                            context=ctx_mode,
+                        )
+                else:
+                    lang_out, delta_out = loaded.model(
+                        ids_t,
+                        a_t,
+                        m_t,
+                        mentioned_mask=ment_t,
+                        text_mask=text_mask,
+                        context=ctx_mode,
+                    )
 
-    write_article_digests(
-        conn,
-        name,
-        version,
-        digests,
-        closed_vocab=set(loaded.vocab.terms),
-        allowed_events=set(cfg.events),
-    )
-    write_risk_events(conn, run_id, result.risk_events)
+                for i, (aid_i, _, _) in enumerate(chunk):
+                    digests.append(
+                        decode_digest(
+                            aid_i,
+                            lang_out,
+                            asset_tickers=loaded.asset_tickers,
+                            vocab_terms=loaded.vocab.terms,
+                            cfg=cfg,
+                            batch_index=i,
+                        )
+                    )
+                    a_deltas.append(delta_out.asset_delta[i].detach().float().cpu().numpy())
+                    m_deltas.append(delta_out.market_delta[i].detach().float().cpu().numpy())
+                    used_ids.append(aid_i)
 
-    offset = cfg.infer.news_feature_version_offset
-    prev_cat_ids = _recent_catalyst_assets(conn, asof, cfg.catalyst_days, 1 + offset)
-    prev_cat_mask = np.array([aid in prev_cat_ids for aid in loaded.asset_ids], dtype=bool)
-    catalyst_flags = prev_cat_mask | result.catalyst_today
+        per_a = (
+            np.stack(a_deltas, axis=0)
+            if a_deltas
+            else np.zeros((0, n_a, n_af), dtype=np.float32)
+        )
+        per_m = (
+            np.stack(m_deltas, axis=0)
+            if m_deltas
+            else np.zeros((0, n_mf), dtype=np.float32)
+        )
 
-    adj_assets = apply_delta_to_panel(
-        raw_assets, result.asset_delta, feature_std=loaded.asset_std
-    )
-    adj_market = apply_delta_to_panel(
-        raw_market, result.market_delta, feature_std=loaded.market_std
-    )
+        result = aggregate_day_deltas(
+            used_ids,
+            per_a,
+            per_m,
+            delta_clip=cfg.delta_clip,
+            delta_top_frac=cfg.delta_top_frac,
+            catalyst_top_frac=cfg.catalyst_top_frac,
+            risk_article_share=cfg.risk_article_share,
+        )
 
-    write_adjusted_features(
-        conn,
-        asof,
-        run_id,
-        asset_ids=loaded.asset_ids,
-        asset_feature_keys=loaded.asset_feature_keys,
-        market_feature_keys=loaded.market_feature_keys,
-        adjusted_assets=adj_assets,
-        adjusted_market=adj_market,
-        news_shock=result.news_shock,
-        catalyst_flags=catalyst_flags,
-        news_available=result.news_available,
-        version_offset=offset,
-    )
-    return result
+        write_article_digests(
+            conn,
+            name,
+            version,
+            digests,
+            closed_vocab=set(loaded.vocab.terms),
+            allowed_events=set(cfg.events),
+        )
+        write_risk_events(conn, run_id, result.risk_events)
+
+        offset = cfg.infer.news_feature_version_offset
+        prev_cat_ids = _recent_catalyst_assets(conn, asof, cfg.catalyst_days, 1 + offset)
+        prev_cat_mask = np.array([aid in prev_cat_ids for aid in loaded.asset_ids], dtype=bool)
+        catalyst_flags = prev_cat_mask | result.catalyst_today
+
+        adj_assets = apply_delta_to_panel(
+            raw_assets, result.asset_delta, feature_std=loaded.asset_std
+        )
+        adj_market = apply_delta_to_panel(
+            raw_market, result.market_delta, feature_std=loaded.market_std
+        )
+
+        write_adjusted_features(
+            conn,
+            asof,
+            run_id,
+            asset_ids=loaded.asset_ids,
+            asset_feature_keys=loaded.asset_feature_keys,
+            market_feature_keys=loaded.market_feature_keys,
+            adjusted_assets=adj_assets,
+            adjusted_market=adj_market,
+            news_shock=result.news_shock,
+            catalyst_flags=catalyst_flags,
+            news_available=result.news_available,
+            version_offset=offset,
+        )
+        return result
+    finally:
+        del loaded
+        if use_cuda:
+            torch.cuda.empty_cache()

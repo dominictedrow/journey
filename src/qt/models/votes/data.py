@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import warnings
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -29,6 +30,76 @@ from qt.common.config import Settings
 from qt.labels.build import MARKET_NAME
 
 NEWS_META_COLS = ("news_shock", "news_catalyst", "news_available")
+_CS_STATS = ("mean", "std", "p10", "p50", "p90")
+
+
+def _summarize_asset_cube(
+    arr: np.ndarray,
+    asset_mask: np.ndarray,
+    chunk_days: int = 256,
+) -> np.ndarray:
+    """Summarize ``(T, A, Fa)`` over ``asset_mask`` into ``(T, 5 * Fa)`` float32."""
+    n_t, _, n_fa = arr.shape
+    out = np.full((n_t, n_fa * len(_CS_STATS)), np.nan, dtype=np.float32)
+    for s0 in range(0, n_t, chunk_days):
+        s1 = min(n_t, s0 + chunk_days)
+        chunk = np.asarray(arr[s0:s1], dtype=np.float32)[:, asset_mask, :]
+        with warnings.catch_warnings(), np.errstate(all="ignore"):
+            warnings.simplefilter("ignore", RuntimeWarning)
+            c_mean = np.nanmean(chunk, axis=1)
+            c_std = np.nanstd(chunk, axis=1)
+            q = np.nanpercentile(chunk, [10.0, 50.0, 90.0], axis=1)
+        stacked = np.stack([c_mean, c_std, q[0], q[1], q[2]], axis=-1)
+        out[s0:s1] = stacked.reshape(s1 - s0, n_fa * len(_CS_STATS))
+    return out
+
+
+def build_mlp_cross_section_tables(
+    panel: VotePanel,
+    *,
+    chunk_days: int = 256,
+) -> dict[str, np.ndarray]:
+    """Build market-separated compact ``(T, F_cs)`` daily cross-section tables for MLP/Polymarket.
+
+    For each market (``"equity"``, ``"crypto"``), computes per-day stats strictly over that
+    market's assets (avoiding equity/crypto cross-section mixing):
+    ``[raw_asset (5*Fa), adj_asset (5*Fa), raw_market (Fm), adj_market (Fm), news_meta_mean (3)]``.
+    Strictly per-day (zero cross-day lookahead).
+    """
+    n_t = panel.n_days
+    n_fa = panel.n_asset_features
+    n_fm = panel.n_market_features
+    n_nm = int(panel.news_meta.shape[2]) if panel.n_assets > 0 else 0
+
+    eq_mask = panel.market_asset_mask("equity")
+    cr_mask = panel.market_asset_mask("crypto")
+    raw_mkt = np.asarray(panel.raw_market, dtype=np.float32) if n_fm > 0 else None
+    adj_mkt = np.asarray(panel.adj_market, dtype=np.float32) if n_fm > 0 else None
+
+    def _build_one(mask: np.ndarray) -> np.ndarray:
+        cols: list[np.ndarray] = []
+        if panel.n_assets > 0 and n_fa > 0:
+            cols.append(_summarize_asset_cube(panel.raw_asset, mask, chunk_days=chunk_days))
+            cols.append(_summarize_asset_cube(panel.adj_asset, mask, chunk_days=chunk_days))
+        if raw_mkt is not None and adj_mkt is not None:
+            cols.append(raw_mkt)
+            cols.append(adj_mkt)
+        if n_nm > 0:
+            cs_nm = np.zeros((n_t, n_nm), dtype=np.float32)
+            for s0 in range(0, n_t, chunk_days):
+                s1 = min(n_t, s0 + chunk_days)
+                chunk = np.asarray(panel.news_meta[s0:s1], dtype=np.float32)[:, mask, :]
+                with np.errstate(all="ignore"):
+                    cs_nm[s0:s1] = np.nan_to_num(np.nanmean(chunk, axis=1), nan=0.0)
+            cols.append(cs_nm)
+        if not cols:
+            return np.empty((n_t, 0), dtype=np.float32)
+        return np.concatenate(cols, axis=1).astype(np.float32, copy=False)
+
+    eq_table = _build_one(eq_mask)
+    if np.array_equal(eq_mask, cr_mask):
+        return {"equity": eq_table, "crypto": eq_table}
+    return {"equity": eq_table, "crypto": _build_one(cr_mask)}
 
 
 @dataclass
@@ -45,6 +116,7 @@ class VotePanel:
     raw_market: np.ndarray  # (T, Fm)
     adj_market: np.ndarray  # (T, Fm)
     news_meta: np.ndarray  # (T, A, 3)
+    asset_classes: list[str] | None = None  # optional (A,) e.g. "equity" | "etf" | "crypto"
 
     @property
     def n_days(self) -> int:
@@ -81,6 +153,79 @@ class VotePanel:
         out[pad:] = tail
         return out
 
+    def market_asset_mask(self, market: str) -> np.ndarray:
+        """Return boolean ``(A,)`` mask of assets belonging to ``market`` ('equity' or 'crypto').
+
+        Uses explicit ``asset_classes`` metadata when present. Otherwise, on a mixed 7-day
+        calendar where some assets are finite on Sat/Sun and others are all-NaN on Sat/Sun,
+        infers crypto vs equity from weekend activity; falls back to all-True for homogeneous
+        panels (preserving legacy test behavior).
+        """
+        n_a = self.n_assets
+        if n_a == 0:
+            return np.zeros(0, dtype=bool)
+        if self.asset_classes is not None and len(self.asset_classes) == n_a:
+            is_crypto = np.array(
+                [str(c).lower() == "crypto" for c in self.asset_classes], dtype=bool
+            )
+            mask = is_crypto if market == "crypto" else ~is_crypto
+            return mask if np.any(mask) else np.ones(n_a, dtype=bool)
+
+        # Fallback inference for panels without asset_classes metadata: detect 7-day mixed calendar.
+        if self.n_days > 0 and self.n_asset_features > 0:
+            weekdays = pd.DatetimeIndex(self.dates).day_of_week.to_numpy()
+            wknd = np.flatnonzero(weekdays >= 5)
+            if len(wknd) > 0:
+                sample_wknd = wknd[: min(len(wknd), 32)]
+                wknd_slice = np.asarray(self.adj_asset[sample_wknd], dtype=np.float32)
+                active_on_wknd = np.any(np.isfinite(wknd_slice), axis=(0, 2))
+                if np.any(active_on_wknd) and not np.all(active_on_wknd):
+                    mask = active_on_wknd if market == "crypto" else ~active_on_wknd
+                    return mask if np.any(mask) else np.ones(n_a, dtype=bool)
+
+        return np.ones(n_a, dtype=bool)
+
+    def equity_session_indices(self, chunk_days: int = 256) -> np.ndarray:
+        """Return sorted 1D int64 day indices that have finite equity asset data (XNYS sessions).
+
+        Skips weekend/holiday days where all equity assets are NaN so equity lookback windows
+        are aligned to actual trading sessions rather than a 7-day calendar.
+        """
+        n_t = self.n_days
+        if n_t == 0:
+            return np.zeros(0, dtype=np.int64)
+        eq_mask = self.market_asset_mask("equity")
+        if self.n_assets == 0 or self.n_asset_features == 0 or not np.any(eq_mask):
+            return np.arange(n_t, dtype=np.int64)
+
+        has_eq = np.zeros(n_t, dtype=bool)
+        for s0 in range(0, n_t, chunk_days):
+            s1 = min(n_t, s0 + chunk_days)
+            a_blk = np.asarray(self.adj_asset[s0:s1], dtype=np.float32)[:, eq_mask, :]
+            has_eq[s0:s1] = np.any(np.isfinite(a_blk), axis=(1, 2))
+        idx = np.flatnonzero(has_eq).astype(np.int64)
+        return idx if len(idx) > 0 else np.arange(n_t, dtype=np.int64)
+
+    def slice_window_sessions(
+        self,
+        arr: np.ndarray,
+        day_idx: int,
+        window: int,
+        session_indices: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Strict-PIT ``window``-session slice ending at or before ``day_idx`` (left-padded NaN)."""
+        if session_indices is None or len(session_indices) == self.n_days:
+            return self.slice_window(arr, day_idx, window)
+        pos = int(np.searchsorted(session_indices, day_idx, side="right"))
+        start = max(0, pos - window)
+        sel = session_indices[start:pos]
+        if len(sel) == window:
+            return np.asarray(arr[sel], dtype=np.float32)
+        out = np.full((window, *arr.shape[1:]), np.nan, dtype=np.float32)
+        if len(sel) > 0:
+            out[window - len(sel) :] = np.asarray(arr[sel], dtype=np.float32)
+        return out
+
 
 def _atomic_save_npy(arr: np.ndarray, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -102,6 +247,7 @@ def export_vote_panel(
     raw_market: np.ndarray,
     adj_market: np.ndarray,
     news_meta: np.ndarray,
+    asset_classes: list[str] | None = None,
 ) -> Path:
     """Atomically write the shared vote panel arrays and metadata to ``panel_dir``."""
     panel_dir.mkdir(parents=True, exist_ok=True)
@@ -111,13 +257,15 @@ def export_vote_panel(
     _atomic_save_npy(np.asarray(raw_market, dtype=np.float32), panel_dir / "raw_market.npy")
     _atomic_save_npy(np.asarray(adj_market, dtype=np.float32), panel_dir / "adj_market.npy")
     _atomic_save_npy(np.asarray(news_meta, dtype=np.float32), panel_dir / "news_meta.npy")
-    meta = {
+    meta: dict[str, Any] = {
         "dates": [ts.isoformat() for ts in d_idx],
         "asset_ids": [int(a) for a in asset_ids],
         "asset_features": list(asset_features),
         "market_features": list(market_features),
         "feature_families": dict(feature_families),
     }
+    if asset_classes is not None:
+        meta["asset_classes"] = [str(c) for c in asset_classes]
     meta_path = panel_dir / "meta.json"
     tmp = meta_path.with_name(f"meta.json.tmp{os.getpid()}")
     tmp.write_text(json.dumps(meta), encoding="utf-8")
@@ -145,6 +293,7 @@ def open_vote_panel(panel_dir: Path) -> VotePanel:
         raw_market=np.load(panel_dir / "raw_market.npy", mmap_mode="r"),
         adj_market=np.load(panel_dir / "adj_market.npy", mmap_mode="r"),
         news_meta=np.load(panel_dir / "news_meta.npy", mmap_mode="r"),
+        asset_classes=list(meta["asset_classes"]) if "asset_classes" in meta else None,
     )
 
 
@@ -181,9 +330,10 @@ def build_vote_panel_from_db(
     date_to_i: dict[datetime, int] = {d: i for i, d in enumerate(dates)}
 
     asset_rows = conn.execute(
-        "SELECT asset_id FROM assets WHERE asset_id > 0 ORDER BY asset_id"
+        "SELECT asset_id, asset_class FROM assets WHERE asset_id > 0 ORDER BY asset_id"
     ).fetchall()
     asset_ids = [int(r[0]) for r in asset_rows]
+    asset_classes = [str(r[1]) if len(r) > 1 and r[1] is not None else "equity" for r in asset_rows]
     asset_to_j = {a: j for j, a in enumerate(asset_ids)}
 
     n_t, n_a, n_fa, n_fm = len(dates), len(asset_ids), len(asset_features), len(market_features)
@@ -231,7 +381,7 @@ def build_vote_panel_from_db(
                     if fname in nm_idx and aid in asset_to_j:
                         news_meta[ti, asset_to_j[aid], nm_idx[fname]] = v
                         continue
-                    if aid == 0:
+                    if aid is None or aid == 0:
                         k = mf_idx.get(fname)
                         if k is None:
                             continue
@@ -269,6 +419,7 @@ def build_vote_panel_from_db(
     meta = {
         "dates": [ts.isoformat() for ts in d_idx],
         "asset_ids": [int(a) for a in asset_ids],
+        "asset_classes": asset_classes,
         "asset_features": list(asset_features),
         "market_features": list(market_features),
         "feature_families": dict(families),

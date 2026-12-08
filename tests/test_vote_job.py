@@ -649,7 +649,6 @@ def test_end_to_end_transformer_and_polymarket_roundtrip(tmp_path: Path) -> None
                 dates[0] - timedelta(days=5),
                 dates[-1] + timedelta(days=30),
                 None,
-                500_000.0,
             )
         ],
         poly_ticks=[
@@ -729,7 +728,6 @@ def test_holdout_excluded_from_history_guards_and_final_fit(
                 dates[0] - timedelta(days=5),
                 dates[-1] + timedelta(days=30),
                 None,
-                100_000.0,
             )
         ],
         poly_ticks=[

@@ -17,6 +17,7 @@ import argparse
 import gc
 import json
 import logging
+import re
 import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -43,6 +44,43 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 NAME = "llm_news"
 SLOT = "llm"
+
+_ITEM_CODE_RE = re.compile(r"\b(\d+\.\d{2})\b")
+_TITLE_ITEMS_RE = re.compile(r"\b8-K\s+items?\b(.*)$", re.I)
+_INLINE_ITEMS_RE = re.compile(r"\b8-K\s+items?\s+([\[\]'\"\d.,\s]+)", re.I)
+_BODY_ITEM_RE = re.compile(r"\bItem\s+(\d+\.\d{2})\b", re.I)
+
+
+def extract_8k_items(
+    text: str,
+    *,
+    title: str | None = None,
+    items: Sequence[str] | str | None = None,
+) -> list[str]:
+    """Extract EDGAR 8-K item codes (e.g. ``['2.02', '9.01']``) from metadata or title/text."""
+    raw_codes: list[str] = []
+    if items is not None:
+        if isinstance(items, str):
+            raw_codes = _ITEM_CODE_RE.findall(items)
+        else:
+            for item in items:
+                raw_codes.extend(_ITEM_CODE_RE.findall(str(item)))
+    if not raw_codes and title:
+        m = _TITLE_ITEMS_RE.search(title)
+        if m:
+            raw_codes = _ITEM_CODE_RE.findall(m.group(1))
+    if not raw_codes and text:
+        first_line = text.split("\n", 1)[0]
+        m = _TITLE_ITEMS_RE.search(first_line)
+        if m:
+            raw_codes = _ITEM_CODE_RE.findall(m.group(1))
+        if not raw_codes:
+            m = _INLINE_ITEMS_RE.search(text)
+            if m:
+                raw_codes = _ITEM_CODE_RE.findall(m.group(1))
+        if not raw_codes:
+            raw_codes = _BODY_ITEM_RE.findall(text)
+    return list(dict.fromkeys(raw_codes))
 
 
 @dataclass(frozen=True)
@@ -71,12 +109,17 @@ class IndexedFineTuneDataset(Sequence["FineTuneSample"]):
         market_std: np.ndarray,
         n_keywords: int,
         delta_clip: float,
+        *,
+        asset_mean: np.ndarray | None = None,
+        market_mean: np.ndarray | None = None,
     ) -> None:
         self._records = records
         self._asset_panels = asset_panels
         self._market_panels = market_panels
         self._asset_std = asset_std
         self._market_std = market_std
+        self._asset_mean = asset_mean
+        self._market_mean = market_mean
         self._n_keywords = n_keywords
         self._delta_clip = delta_clip
 
@@ -93,6 +136,7 @@ class IndexedFineTuneDataset(Sequence["FineTuneSample"]):
         if isinstance(index, slice):
             return [self[i] for i in range(*index.indices(len(self)))]
         from qt.models.llm.data import FineTuneSample, compute_delta_targets
+        from qt.models.llm.infer import standardize_panel
 
         rec = self._records[index]
         a_t = np.asarray(self._asset_panels[rec.day_t], dtype=np.float32)
@@ -102,6 +146,9 @@ class IndexedFineTuneDataset(Sequence["FineTuneSample"]):
 
         a_delta = compute_delta_targets(a_t, a_next, self._asset_std, clip=self._delta_clip)
         m_delta = compute_delta_targets(m_t, m_next, self._market_std, clip=self._delta_clip)
+
+        a_in = standardize_panel(a_t, self._asset_mean, self._asset_std)
+        m_in = standardize_panel(m_t, self._market_mean, self._market_std)
 
         kw = np.zeros((self._n_keywords,), dtype=np.float32)
         if rec.keyword_idx.size > 0:
@@ -113,8 +160,8 @@ class IndexedFineTuneDataset(Sequence["FineTuneSample"]):
             known_at=rec.known_at,
             text_ids=rec.text_ids,
             mentioned_mask=rec.mentioned_mask,
-            asset_values=a_t,
-            market_values=m_t,
+            asset_values=a_in,
+            market_values=m_in,
             tickers_target=rec.mentioned_mask.astype(np.float32),
             keywords_target=kw,
             sentiment_target=rec.sentiment_target,
@@ -124,29 +171,49 @@ class IndexedFineTuneDataset(Sequence["FineTuneSample"]):
         )
 
 
-def _streaming_feature_std(
+def _streaming_feature_stats(
     panels: dict[date, np.ndarray],
     days: list[date],
     shape: tuple[int, ...],
-) -> np.ndarray:
-    """Compute per-feature std over ``days`` without stacking the whole array in RAM."""
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute per-feature ``(mean, std)`` over ``days`` via two-pass streaming (O(1) RAM).
+
+    Two-pass centered variance avoids catastrophic cancellation on large-scale features
+    such as ``gli ~ 1e13`` while keeping constant features as ``NaN`` std for Huber delta masking.
+    """
     n_feat = shape[-1]
     cnt = np.zeros((n_feat,), dtype=np.int64)
     s1 = np.zeros((n_feat,), dtype=np.float64)
-    s2 = np.zeros((n_feat,), dtype=np.float64)
     for d in days:
         flat = panels[d].reshape(-1, n_feat).astype(np.float64)
         fin = np.isfinite(flat)
         safe = np.where(fin, flat, 0.0)
         cnt += fin.sum(axis=0)
         s1 += safe.sum(axis=0)
-        s2 += (safe * safe).sum(axis=0)
     with np.errstate(divide="ignore", invalid="ignore"):
         mean = np.where(cnt > 0, s1 / cnt, 0.0)
-        var = np.where(cnt > 1, np.maximum(0.0, s2 / cnt - mean * mean), np.nan)
+
+    sq = np.zeros((n_feat,), dtype=np.float64)
+    for d in days:
+        flat = panels[d].reshape(-1, n_feat).astype(np.float64)
+        fin = np.isfinite(flat)
+        diff = np.where(fin, flat - mean, 0.0)
+        sq += (diff * diff).sum(axis=0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        var = np.where(cnt > 1, np.maximum(0.0, sq / cnt), np.nan)
         std = np.sqrt(var)
     std = np.where(np.isfinite(std) & (std > 1e-12), std, np.nan)
-    return std.astype(np.float32)
+    return mean.astype(np.float32), std.astype(np.float32)
+
+
+def _streaming_feature_std(
+    panels: dict[date, np.ndarray],
+    days: list[date],
+    shape: tuple[int, ...],
+) -> np.ndarray:
+    """Compute per-feature std over ``days`` without stacking the whole array in RAM."""
+    _, std = _streaming_feature_stats(panels, days, shape)
+    return std
 
 
 def _load_or_build_panel_cache(
@@ -379,7 +446,7 @@ def fit(
     root: Path | None = None,
     max_articles: int | None = None,
     resume: bool = True,
-) -> tuple[str, int, FineTuneResult]:
+) -> tuple[str, int | None, FineTuneResult]:
     """Build PIT fine-tuning dataset from Postgres, run ``finetune_llm``, and register."""
     import torch
 
@@ -486,7 +553,17 @@ def fit(
 
         clean = clean_texts[row_i]
         text_ids = encode_article_text(tok, clean, max_tokens=cfg.finetune.max_text_tokens)
-        ev_cls = event_class(str(row.source), clean, None, cfg)
+        src = str(row.source)
+        items_8k = (
+            extract_8k_items(
+                str(row.text or ""),
+                title=getattr(row, "title", None),
+                items=getattr(row, "items", None),
+            )
+            if src == "edgar_8k"
+            else None
+        )
+        ev_cls = event_class(src, clean, items_8k or None, cfg)
         kw_idx = kw_csr[row_i].indices.astype(np.int32)
         records.append(
             _ArticleRecord(
@@ -519,17 +596,44 @@ def fit(
     train_recs = [records[i] for i in train_idx]
     val_recs = [records[i] for i in val_idx]
 
-    # Fit per-feature std strictly on training dates without stacking whole array in RAM.
+    # Fit per-feature (mean, std) strictly on training dates without stacking whole array in RAM.
     train_days = sorted({r.day_t for r in train_recs})
-    asset_std = _streaming_feature_std(asset_panels, train_days, (len(asset_ids), len(af_keys)))
-    market_std = _streaming_feature_std(market_panels, train_days, (len(mf_keys),))
+    asset_mean, asset_std = _streaming_feature_stats(
+        asset_panels, train_days, (len(asset_ids), len(af_keys))
+    )
+    market_mean, market_std = _streaming_feature_stats(market_panels, train_days, (len(mf_keys),))
+
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    np.savez(
+        ckpt_dir / "feature_std.npz",
+        asset_std=asset_std,
+        market_std=market_std,
+        asset_mean=asset_mean,
+        market_mean=market_mean,
+    )
 
     n_kw = len(voc.terms)
     train_ds = IndexedFineTuneDataset(
-        train_recs, asset_panels, market_panels, asset_std, market_std, n_kw, cfg.delta_clip
+        train_recs,
+        asset_panels,
+        market_panels,
+        asset_std,
+        market_std,
+        n_kw,
+        cfg.delta_clip,
+        asset_mean=asset_mean,
+        market_mean=market_mean,
     )
     val_ds = IndexedFineTuneDataset(
-        val_recs, asset_panels, market_panels, asset_std, market_std, n_kw, cfg.delta_clip
+        val_recs,
+        asset_panels,
+        market_panels,
+        asset_std,
+        market_std,
+        n_kw,
+        cfg.delta_clip,
+        asset_mean=asset_mean,
+        market_mean=market_mean,
     )
 
     spec = NewsLlmSpec.from_cfg(
@@ -560,6 +664,13 @@ def fit(
         resume=resume,
         check_start_ram=False,
     )
+
+    if res.status != "completed":
+        log.info(
+            "llm_fit_paused",
+            extra={"status": res.status, "epoch": res.epoch, "ckpt_path": str(res.ckpt_path)},
+        )
+        return NAME, None, res
 
     version = 1 + (
         conn.execute(
@@ -592,7 +703,13 @@ def fit(
     torch.save(st["model"], d / "weights.pt")
     shutil.copy2(tok_path, d / "tokenizer.json")
     voc.save(d)
-    np.savez(d / "feature_std.npz", asset_std=asset_std, market_std=market_std)
+    np.savez(
+        d / "feature_std.npz",
+        asset_std=asset_std,
+        market_std=market_std,
+        asset_mean=asset_mean,
+        market_mean=market_mean,
+    )
     (d / "schema.json").write_text(
         json.dumps(
             {
@@ -638,10 +755,16 @@ def main(argv: list[str] | None = None) -> int:
             max_articles=a.max_articles,
             resume=not a.no_resume,
         )
-        print(
-            f"registered {name} v{version}: best_val_loss={res.best_val_loss:.4f}",
-            res.val_metrics,
-        )
+        if version is None:
+            print(
+                f"paused {name} (status={res.status}, epoch={res.epoch}/{res.total_epochs}); "
+                f"not registered — resume from {res.ckpt_path}"
+            )
+        else:
+            print(
+                f"registered {name} v{version}: best_val_loss={res.best_val_loss:.4f}",
+                res.val_metrics,
+            )
     return 0
 
 

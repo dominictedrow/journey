@@ -1,10 +1,16 @@
 """Dataset & feature builder for Phase 10b Market Transformer (doc 10 §4.2, D-084).
 
-Builds per-order sequences ``(bars: (N, L, F_bar), context: (N, F_ctx), side: (N,))`` and
-next-session favorable-extreme ``% move`` targets:
+Builds per-order sequences ``(bars: (M, L, F_bar), context: (M, F_ctx), side: (N,))`` where unique
+``(asset, day)`` bar/context windows are stored once and paired with buy/sell samples via
+``window_idx: (N,)`` to avoid 2x 3D tensor duplication.
 
-- Buy  (``side = 0``): ``(next_low  - ref_close) / ref_close`` (typically ``<= 0``)
-- Sell (``side = 1``): ``(next_high - ref_close) / ref_close`` (typically ``>= 0``)
+Target modes:
+- ``"favorable"`` (Wave 4): non-negative favorable excursion ``y_fav >= 0``:
+  - Buy  (``side = 0``): ``max(0, (ref_close - next_low)  / ref_close)``
+  - Sell (``side = 1``): ``max(0, (next_high - ref_close) / ref_close)``
+- ``"signed"`` (legacy): signed next-session favorable-extreme ``% move``:
+  - Buy  (``side = 0``): ``(next_low  - ref_close) / ref_close`` (typically ``<= 0``)
+  - Sell (``side = 1``): ``(next_high - ref_close) / ref_close`` (typically ``>= 0``)
 
 All training data is strictly point-in-time (``decision_date < holdout.start`` and
 ``known_date < holdout.start``) and crypto L2 snapshots enforce ``released_at <= asof``.
@@ -307,10 +313,15 @@ def build_context_vector(
 
 @dataclass(frozen=True)
 class MarketTransformerData:
-    """In-memory training / evaluation dataset for Market Transformer."""
+    """In-memory training / evaluation dataset for Market Transformer.
 
-    bars: np.ndarray  # (N, L, BAR_DIM) float32
-    context: np.ndarray  # (N, CTX_DIM) float32
+    When ``window_idx`` is provided, ``bars`` and ``context`` store unique ``(asset, day)``
+    windows once (shape ``(M, L, BAR_DIM)`` and ``(M, CTX_DIM)``) and each sample ``k in [0, N)``
+    references ``bars[window_idx[k]]`` / ``context[window_idx[k]]``.
+    """
+
+    bars: np.ndarray  # (M, L, BAR_DIM) float32 (or float16)
+    context: np.ndarray  # (M, CTX_DIM) float32
     side: np.ndarray  # (N,) int64 (0=buy, 1=sell)
     target: np.ndarray  # (N,) float32 next-session favorable-extreme % move
     decision_dates: np.ndarray  # (N,) datetime64[D]
@@ -320,14 +331,50 @@ class MarketTransformerData:
     next_lows: np.ndarray  # (N,) float64
     next_highs: np.ndarray  # (N,) float64
     atrs: np.ndarray  # (N,) float64
+    window_idx: np.ndarray | None = None  # (N,) int64 index into bars/context
+    target_mode: str = "signed"
 
     def __len__(self) -> int:
         return int(len(self.target))
 
+    def sample_window_idx(self, idx: np.ndarray | None = None) -> np.ndarray:
+        """Return the ``(len(idx),)`` window index array into ``self.bars`` / ``self.context``."""
+        if self.window_idx is not None:
+            return self.window_idx if idx is None else self.window_idx[idx]
+        if idx is None:
+            return np.arange(len(self), dtype=np.int64)
+        return np.asarray(idx, dtype=np.int64)
+
+    def bars_for(self, idx: np.ndarray) -> np.ndarray:
+        """Return bar windows for sample indices ``idx``."""
+        return self.bars[self.sample_window_idx(idx)]
+
+    def context_for(self, idx: np.ndarray) -> np.ndarray:
+        """Return context vectors for sample indices ``idx``."""
+        return self.context[self.sample_window_idx(idx)]
+
     def subset(self, idx: np.ndarray) -> MarketTransformerData:
+        if self.window_idx is None:
+            return MarketTransformerData(
+                bars=self.bars[idx],
+                context=self.context[idx],
+                side=self.side[idx],
+                target=self.target[idx],
+                decision_dates=self.decision_dates[idx],
+                known_dates=self.known_dates[idx],
+                asset_ids=self.asset_ids[idx],
+                ref_closes=self.ref_closes[idx],
+                next_lows=self.next_lows[idx],
+                next_highs=self.next_highs[idx],
+                atrs=self.atrs[idx],
+                window_idx=None,
+                target_mode=self.target_mode,
+            )
+        sub_w = self.window_idx[idx]
+        uniq_w, inv_w = np.unique(sub_w, return_inverse=True)
         return MarketTransformerData(
-            bars=self.bars[idx],
-            context=self.context[idx],
+            bars=self.bars[uniq_w],
+            context=self.context[uniq_w],
             side=self.side[idx],
             target=self.target[idx],
             decision_dates=self.decision_dates[idx],
@@ -337,7 +384,52 @@ class MarketTransformerData:
             next_lows=self.next_lows[idx],
             next_highs=self.next_highs[idx],
             atrs=self.atrs[idx],
+            window_idx=inv_w.astype(np.int64),
+            target_mode=self.target_mode,
         )
+
+
+def _fit_scaler_chunked(
+    arr: np.ndarray,
+    *,
+    indices: np.ndarray | None = None,
+    chunk_size: int = 16384,
+) -> Scaler:
+    """Streaming two-pass ``Scaler`` fit over leading axis without a full float64 copy."""
+    feat_dim = int(arr.shape[-1])
+    n_total = len(arr) if indices is None else len(indices)
+    if n_total == 0:
+        return Scaler(
+            mean=np.zeros(feat_dim, dtype=np.float64),
+            std=np.ones(feat_dim, dtype=np.float64),
+        )
+
+    counts = np.zeros(feat_dim, dtype=np.float64)
+    sums = np.zeros(feat_dim, dtype=np.float64)
+    for start in range(0, n_total, chunk_size):
+        end = min(n_total, start + chunk_size)
+        blk = arr[start:end] if indices is None else arr[indices[start:end]]
+        flat = np.asarray(blk, dtype=np.float64).reshape(-1, feat_dim)
+        fin = np.isfinite(flat)
+        counts += fin.sum(axis=0)
+        sums += np.where(fin, flat, 0.0).sum(axis=0)
+
+    mean = np.divide(sums, counts, out=np.zeros(feat_dim, dtype=np.float64), where=counts > 0)
+    mean = np.nan_to_num(mean, nan=0.0, posinf=0.0, neginf=0.0)
+
+    sq_diffs = np.zeros(feat_dim, dtype=np.float64)
+    for start in range(0, n_total, chunk_size):
+        end = min(n_total, start + chunk_size)
+        blk = arr[start:end] if indices is None else arr[indices[start:end]]
+        flat = np.asarray(blk, dtype=np.float64).reshape(-1, feat_dim)
+        fin = np.isfinite(flat)
+        diff = np.where(fin, flat - mean, 0.0)
+        sq_diffs += (diff * diff).sum(axis=0)
+
+    var = np.divide(sq_diffs, counts, out=np.zeros(feat_dim, dtype=np.float64), where=counts > 0)
+    std = np.sqrt(np.maximum(0.0, var))
+    std = np.where(np.isfinite(std) & (std > 0.0), std, 1.0)
+    return Scaler(mean=mean, std=std)
 
 
 @dataclass(frozen=True)
@@ -348,11 +440,18 @@ class BarContextScaler:
     ctx_scaler: Scaler
 
     @classmethod
-    def fit(cls, bars: np.ndarray, context: np.ndarray) -> BarContextScaler:
-        b = np.asarray(bars, dtype=np.float64)
-        c = np.asarray(context, dtype=np.float64)
-        b_flat = b.reshape(-1, b.shape[-1]) if b.size else np.zeros((0, BAR_DIM))
-        return cls(bar_scaler=Scaler.fit(b_flat), ctx_scaler=Scaler.fit(c))
+    def fit(
+        cls,
+        bars: np.ndarray,
+        context: np.ndarray,
+        *,
+        indices: np.ndarray | None = None,
+        chunk_size: int = 16384,
+    ) -> BarContextScaler:
+        return cls(
+            bar_scaler=_fit_scaler_chunked(bars, indices=indices, chunk_size=chunk_size),
+            ctx_scaler=_fit_scaler_chunked(context, indices=indices, chunk_size=chunk_size),
+        )
 
     def transform(self, bars: np.ndarray, context: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         b = np.asarray(bars, dtype=np.float64)
@@ -360,6 +459,40 @@ class BarContextScaler:
         b_z = self.bar_scaler.transform(b.reshape(-1, orig_shape[-1])).reshape(orig_shape)
         c_z = self.ctx_scaler.transform(np.asarray(context, dtype=np.float64))
         return b_z.astype(np.float32), c_z.astype(np.float32)
+
+    def to_torch_params(
+        self, device: torch.device | str
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Return ``(bar_mean, bar_std, ctx_mean, ctx_std)`` as float32 tensors on ``device``."""
+        bar_mean = torch.as_tensor(self.bar_scaler.mean, dtype=torch.float32, device=device).view(
+            1, 1, -1
+        )
+        bar_std = torch.as_tensor(self.bar_scaler.std, dtype=torch.float32, device=device).view(
+            1, 1, -1
+        )
+        ctx_mean = torch.as_tensor(self.ctx_scaler.mean, dtype=torch.float32, device=device).view(
+            1, -1
+        )
+        ctx_std = torch.as_tensor(self.ctx_scaler.std, dtype=torch.float32, device=device).view(
+            1, -1
+        )
+        return bar_mean, bar_std, ctx_mean, ctx_std
+
+    @staticmethod
+    def scale_batch_torch(
+        bars: torch.Tensor,
+        context: torch.Tensor,
+        bar_mean: torch.Tensor,
+        bar_std: torch.Tensor,
+        ctx_mean: torch.Tensor,
+        ctx_std: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Standardize one mini-batch in float32 on its current device (no CPU dataset copy)."""
+        b = (bars.float() - bar_mean) / bar_std
+        b = torch.nan_to_num(b, nan=0.0, posinf=0.0, neginf=0.0)
+        c = (context.float() - ctx_mean) / ctx_std
+        c = torch.nan_to_num(c, nan=0.0, posinf=0.0, neginf=0.0)
+        return b, c
 
     def save(self, path: Path) -> None:
         with path.open("wb") as f:
@@ -389,11 +522,15 @@ class TorchMarketDataset(Dataset):
         context: np.ndarray,
         side: np.ndarray,
         target: np.ndarray,
+        window_idx: np.ndarray | None = None,
     ) -> None:
         self.bars = torch.as_tensor(bars, dtype=torch.float32)
         self.context = torch.as_tensor(context, dtype=torch.float32)
         self.side = torch.as_tensor(side, dtype=torch.long)
         self.target = torch.as_tensor(target, dtype=torch.float32)
+        self.window_idx = (
+            torch.as_tensor(window_idx, dtype=torch.long) if window_idx is not None else None
+        )
 
     def __len__(self) -> int:
         return int(self.target.shape[0])
@@ -401,7 +538,8 @@ class TorchMarketDataset(Dataset):
     def __getitem__(
         self, idx: int
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        return self.bars[idx], self.context[idx], self.side[idx], self.target[idx]
+        w = int(self.window_idx[idx].item()) if self.window_idx is not None else idx
+        return self.bars[w], self.context[w], self.side[idx], self.target[idx]
 
 
 def build_samples_from_bars(
@@ -411,6 +549,7 @@ def build_samples_from_bars(
     holdout: HoldoutCfg | None = None,
     filter_holdout: bool = True,
     target_clip: float | None = 0.25,
+    target_mode: str = "signed",
     asset_classes: Mapping[int, str] | None = None,
     quote_lookup: Mapping[tuple[int, pd.Timestamp], Mapping[str, Any]] | None = None,
     l2_lookup: Mapping[tuple[int, pd.Timestamp], Mapping[str, Any]] | None = None,
@@ -420,6 +559,9 @@ def build_samples_from_bars(
     Expected columns in ``bars_df``: ``asset_id, date (or ts), open, high, low, close, volume``.
     Optional column: ``asset_class``.
 
+    Unique ``(asset, day)`` bar/context windows are stored once in ``bars`` / ``context`` and
+    paired with buy/sell samples via ``window_idx`` (avoiding 2x 3D tensor duplication).
+
     When ``holdout`` is provided:
     - If ``filter_holdout=True`` (default), rows whose ``decision_date`` or ``known_date`` falls
       in the sealed holdout (``>= holdout.start``) are excluded before returning, and
@@ -427,6 +569,10 @@ def build_samples_from_bars(
     - If ``filter_holdout=False``, ``check_training`` is enforced directly (raising
       ``HoldoutError`` if any holdout row is present).
     """
+    mode = str(target_mode).strip().lower()
+    if mode not in ("favorable", "signed"):
+        raise ValueError(f"invalid target_mode {target_mode!r}; expected 'favorable' or 'signed'")
+
     required = {"asset_id", "open", "high", "low", "close", "volume"}
     missing = required - set(bars_df.columns)
     if missing:
@@ -440,6 +586,7 @@ def build_samples_from_bars(
 
     bars_list: list[np.ndarray] = []
     ctx_list: list[np.ndarray] = []
+    w_idx_list: list[int] = []
     side_list: list[int] = []
     target_list: list[float] = []
     dec_list: list[np.datetime64] = []
@@ -471,11 +618,25 @@ def build_samples_from_bars(
         elif "asset_class" in g.columns and pd.notna(g["asset_class"].iloc[-1]):
             ac = str(g["asset_class"].iloc[-1])
 
+        # Precompute unadjusted split jumps (>45% overnight close jump) across all bars
+        # for equities/ETFs so any jump inside the full lookback_bars window or target bar
+        # is filtered out in O(1) per bar (D-090 / Wave 4).
+        check_splits = ac.lower() in ("equity", "etf")
+        jump_cs: np.ndarray | None = None
+        if check_splits:
+            jumps = np.zeros(n, dtype=np.int64)
+            prev_c_arr = closes[:-1]
+            curr_c_arr = closes[1:]
+            valid_pair = np.isfinite(prev_c_arr) & (prev_c_arr > 0.0) & np.isfinite(curr_c_arr)
+            rel_jump = np.zeros(n - 1, dtype=np.float64)
+            np.divide(curr_c_arr, prev_c_arr, out=rel_jump, where=valid_pair)
+            jumps[1:] = (valid_pair & (np.abs(rel_jump - 1.0) > 0.45)).astype(np.int64)
+            jump_cs = np.cumsum(jumps)
+
         for i in range(lookback_bars - 1, n - 1):
             ref_close = float(closes[i])
             next_low = float(lows[i + 1])
             next_high = float(highs[i + 1])
-            next_close = float(closes[i + 1])
             if not (
                 np.isfinite(ref_close)
                 and ref_close > 0.0
@@ -485,13 +646,12 @@ def build_samples_from_bars(
                 and next_high >= next_low
             ):
                 continue
-            # Filter unadjusted split jumps on equities/ETFs (>45% overnight close jump; D-090).
-            if (
-                ac in ("equity", "etf")
-                and np.isfinite(next_close)
-                and abs(next_close / ref_close - 1.0) > 0.45
-            ):
-                continue
+
+            start = i - lookback_bars + 1
+            if jump_cs is not None:
+                lo_idx = max(1, start)
+                if int(jump_cs[i + 1] - jump_cs[lo_idx - 1]) > 0:
+                    continue
 
             dec_day = days[i]
             known_day = days[i + 1]
@@ -501,7 +661,6 @@ def build_samples_from_bars(
                 ):
                     continue
 
-            start = i - lookback_bars + 1
             prev_c = float(closes[start - 1]) if start > 0 else None
             bar_win = compute_bar_window_features(
                 opens[start : i + 1],
@@ -534,15 +693,28 @@ def build_samples_from_bars(
                 l2=l2_rec,
             )
 
-            buy_move = (next_low - ref_close) / ref_close
-            sell_move = (next_high - ref_close) / ref_close
-            if target_clip is not None:
-                c_lim = float(target_clip)
-                buy_move = float(np.clip(buy_move, -c_lim, c_lim))
-                sell_move = float(np.clip(sell_move, -c_lim, c_lim))
+            if mode == "favorable":
+                buy_move = max(0.0, (ref_close - next_low) / ref_close)
+                sell_move = max(0.0, (next_high - ref_close) / ref_close)
+                if target_clip is not None:
+                    c_lim = float(target_clip)
+                    buy_move = float(np.clip(buy_move, 0.0, c_lim))
+                    sell_move = float(np.clip(sell_move, 0.0, c_lim))
+            else:
+                buy_move = (next_low - ref_close) / ref_close
+                sell_move = (next_high - ref_close) / ref_close
+                if target_clip is not None:
+                    c_lim = float(target_clip)
+                    buy_move = float(np.clip(buy_move, -c_lim, c_lim))
+                    sell_move = float(np.clip(sell_move, -c_lim, c_lim))
+
+            # Store each unique (asset, day) window once and pair with both sides via window_idx.
+            w_id = len(bars_list)
+            bars_list.append(bar_win)
+            ctx_list.append(ctx)
+
             for side_int, move in ((0, buy_move), (1, sell_move)):
-                bars_list.append(bar_win)
-                ctx_list.append(ctx)
+                w_idx_list.append(w_id)
                 side_list.append(side_int)
                 target_list.append(float(move))
                 dec_list.append(dec_day)
@@ -567,6 +739,8 @@ def build_samples_from_bars(
             next_lows=np.zeros((0,), dtype=np.float64),
             next_highs=np.zeros((0,), dtype=np.float64),
             atrs=np.zeros((0,), dtype=np.float64),
+            window_idx=np.zeros((0,), dtype=np.int64),
+            target_mode=mode,
         )
 
     dec_arr = np.array(dec_list, dtype="datetime64[D]")
@@ -587,6 +761,8 @@ def build_samples_from_bars(
         next_lows=np.array(low_list, dtype=np.float64),
         next_highs=np.array(high_list, dtype=np.float64),
         atrs=np.array(atr_list, dtype=np.float64),
+        window_idx=np.array(w_idx_list, dtype=np.int64),
+        target_mode=mode,
     )
 
 

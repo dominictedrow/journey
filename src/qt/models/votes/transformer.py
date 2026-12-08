@@ -83,6 +83,42 @@ def _nanmean_assets(arr: np.ndarray) -> np.ndarray:
     return out.T  # (Fa, W)
 
 
+def precompute_daily_asset_means(
+    panel: VotePanel,
+    *,
+    chunk_days: int = 256,
+) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Precompute daily ``(T, Fa)`` cross-sectional means once to avoid per-batch full-panel I/O.
+
+    Computes separate equity-only and crypto-only means when ``panel`` distinguishes asset classes
+    (sharing the arrays when both masks are identical). Strictly per-day (zero lookahead).
+    """
+    n_t = panel.n_days
+    n_fa = panel.n_asset_features
+    if panel.n_assets == 0 or n_fa == 0:
+        empty = np.empty((n_t, n_fa), dtype=np.float32)
+        return {"equity": (empty, empty), "crypto": (empty, empty)}
+
+    eq_mask = panel.market_asset_mask("equity")
+    cr_mask = panel.market_asset_mask("crypto")
+
+    def _compute(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        raw_m = np.full((n_t, n_fa), np.nan, dtype=np.float32)
+        adj_m = np.full((n_t, n_fa), np.nan, dtype=np.float32)
+        for s0 in range(0, n_t, chunk_days):
+            s1 = min(n_t, s0 + chunk_days)
+            r_blk = np.asarray(panel.raw_asset[s0:s1], dtype=np.float32)[:, mask, :]
+            a_blk = np.asarray(panel.adj_asset[s0:s1], dtype=np.float32)[:, mask, :]
+            raw_m[s0:s1] = _nanmean_assets(r_blk).T
+            adj_m[s0:s1] = _nanmean_assets(a_blk).T
+        return raw_m, adj_m
+
+    eq_pair = _compute(eq_mask)
+    if np.array_equal(eq_mask, cr_mask):
+        return {"equity": eq_pair, "crypto": eq_pair}
+    return {"equity": eq_pair, "crypto": _compute(cr_mask)}
+
+
 class TransformerVoteDataset:
     """Streaming dataset for ``VoteTransformer`` conforming to ``StreamingDataset``.
 
@@ -99,6 +135,8 @@ class TransformerVoteDataset:
         day_indices: Sequence[int] | np.ndarray,
         markets: Sequence[str],
         window_days: int = 64,
+        *,
+        precomputed_asset_means: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
     ) -> None:
         if window_days < 1:
             raise ValueError(f"window_days must be >= 1, got {window_days}")
@@ -128,6 +166,15 @@ class TransformerVoteDataset:
         self.day_indices = day_arr
         self.market_ids = mkt_ids
         self.window_days = int(window_days)
+        self._eq_sessions = panel.equity_session_indices()
+        if panel.n_asset_features > 0:
+            self._asset_means: dict[str, tuple[np.ndarray, np.ndarray]] | None = (
+                precomputed_asset_means
+                if precomputed_asset_means is not None
+                else precompute_daily_asset_means(panel)
+            )
+        else:
+            self._asset_means = None
 
     @property
     def n_num_features(self) -> int:
@@ -143,17 +190,27 @@ class TransformerVoteDataset:
             return self.day_digests[day_idx]
         return _EMPTY_DIGEST
 
-    def _numeric_for_day(self, day_idx: int) -> np.ndarray:
-        """Build ``(N_num, 2, W)`` float32 array of ``(raw, adjusted)`` series."""
+    def _numeric_for_day(self, day_idx: int, market_id: int = 0) -> np.ndarray:
+        """Build ``(N_num, 2, W)`` float32 ``(raw, adjusted)`` series from compact cache."""
         w = self.window_days
+        p = self.panel
+        mkt = "crypto" if market_id == 1 else "equity"
+        use_eq = mkt == "equity" and len(self._eq_sessions) < p.n_days
+
+        def _sl(arr: np.ndarray) -> np.ndarray:
+            if use_eq:
+                return p.slice_window_sessions(arr, day_idx, w, self._eq_sessions)
+            return p.slice_window(arr, day_idx, w)
+
         parts: list[np.ndarray] = []
-        if self.panel.n_market_features > 0:
-            raw_m = self.panel.slice_window(self.panel.raw_market, day_idx, w).T  # (Fm, W)
-            adj_m = self.panel.slice_window(self.panel.adj_market, day_idx, w).T  # (Fm, W)
+        if p.n_market_features > 0:
+            raw_m = _sl(p.raw_market).T  # (Fm, W)
+            adj_m = _sl(p.adj_market).T  # (Fm, W)
             parts.append(np.stack((raw_m, adj_m), axis=1))  # (Fm, 2, W)
-        if self.panel.n_asset_features > 0:
-            raw_a = _nanmean_assets(self.panel.slice_window(self.panel.raw_asset, day_idx, w))
-            adj_a = _nanmean_assets(self.panel.slice_window(self.panel.adj_asset, day_idx, w))
+        if p.n_asset_features > 0 and self._asset_means is not None:
+            raw_mean, adj_mean = self._asset_means[mkt]
+            raw_a = _sl(raw_mean).T  # (Fa, W)
+            adj_a = _sl(adj_mean).T  # (Fa, W)
             parts.append(np.stack((raw_a, adj_a), axis=1))  # (Fa, 2, W)
         return np.concatenate(parts, axis=0).astype(np.float32, copy=False)
 
@@ -167,7 +224,8 @@ class TransformerVoteDataset:
         digests: list[DigestWordTokens] = []
         for i, row_idx in enumerate(idx):
             di = int(self.day_indices[row_idx])
-            x_arr[i] = self._numeric_for_day(di)
+            mi = int(self.market_ids[row_idx])
+            x_arr[i] = self._numeric_for_day(di, mi)
             digests.append(self._digest_for_day(di))
 
         l_max = max((len(d) for d in digests), default=0)

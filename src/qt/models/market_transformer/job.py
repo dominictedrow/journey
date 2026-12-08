@@ -7,8 +7,11 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
+import gc
 import json
 import logging
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -197,6 +200,26 @@ class WalkForwardResult:
     exp009: Exp009Result | None
 
 
+def _make_warmup_cosine_scheduler(
+    opt: torch.optim.Optimizer,
+    total_steps: int,
+    warmup_frac: float = 0.1,
+) -> torch.optim.lr_scheduler.LambdaLR:
+    """Linear warmup over ``warmup_frac`` of total optimizer steps followed by cosine decay."""
+    tot = max(1, int(total_steps))
+    wf = min(0.99, max(0.0, float(warmup_frac)))
+    warmup_steps = int(round(wf * tot))
+
+    def _lr_lambda(step: int) -> float:
+        if warmup_steps > 0 and step < warmup_steps:
+            return float(step + 1) / float(warmup_steps)
+        decay_steps = max(1, tot - warmup_steps)
+        progress = min(1.0, max(0.0, float(step - warmup_steps) / float(decay_steps)))
+        return 0.5 * (1.0 + math.cos(math.pi * progress))
+
+    return torch.optim.lr_scheduler.LambdaLR(opt, _lr_lambda)
+
+
 def _fit_one(
     data: MarketTransformerData,
     fit_idx: np.ndarray,
@@ -214,9 +237,10 @@ def _fit_one(
     torch.manual_seed(seed)
     np.random.seed(seed)
 
-    scaler = BarContextScaler.fit(data.bars[fit_idx], data.context[fit_idx])
-    fit_b, fit_c = scaler.transform(data.bars[fit_idx], data.context[fit_idx])
-    val_b, val_c = scaler.transform(data.bars[val_idx], data.context[val_idx])
+    fit_w = data.sample_window_idx(fit_idx)
+    val_w = data.sample_window_idx(val_idx)
+    uniq_fit_w = np.unique(fit_w)
+    scaler = BarContextScaler.fit(data.bars, data.context, indices=uniq_fit_w)
 
     bs = int(batch_size or mt_cfg.micro_batch)
     fit_s = np.asarray(data.side[fit_idx], dtype=np.int64)
@@ -226,8 +250,9 @@ def _fit_one(
     rng = np.random.default_rng(seed)
 
     dev = torch.device(device)
-    use_autocast = dev.type == "cuda"
-    use_fused = dev.type == "cuda"
+    use_cuda = dev.type == "cuda"
+    use_autocast = use_cuda
+    use_fused = use_cuda
     accum = max(1, int(slot_cfg.accum_steps))
     model = MarketTransformer(
         bar_dim=int(data.bars.shape[-1]),
@@ -247,6 +272,19 @@ def _fit_one(
     patience = int(slot_cfg.patience)
     min_delta = float(slot_cfg.min_delta)
     grad_clip = float(slot_cfg.grad_clip)
+    aux_side_w = float(getattr(mt_cfg, "aux_side_weight", 0.0))
+    warmup_frac = float(getattr(mt_cfg, "warmup_frac", 0.1))
+
+    n_batches_epoch = max(1, (len(fit_s) + bs - 1) // bs)
+    opt_steps_epoch = max(1, (n_batches_epoch + accum - 1) // accum)
+    scheduler = _make_warmup_cosine_scheduler(
+        opt,
+        total_steps=max(1, epochs * opt_steps_epoch),
+        warmup_frac=warmup_frac,
+    )
+
+    bar_mean, bar_std, ctx_mean, ctx_std = scaler.to_torch_params(dev)
+    q_tensor = torch.tensor(mt_cfg.quantiles, dtype=torch.float32, device=dev)
 
     best_val = float("inf")
     best_state: dict[str, torch.Tensor] = {
@@ -254,8 +292,6 @@ def _fit_one(
     }
     stale = 0
     epochs_run = 0
-    import contextlib
-    import gc
 
     cast = (
         (lambda: torch.autocast("cuda", dtype=torch.bfloat16))
@@ -271,53 +307,70 @@ def _fit_one(
         n_steps = (len(order) + bs - 1) // bs
         for step, start in enumerate(range(0, len(order), bs), 1):
             idx = order[start : start + bs]
-            b_tok = torch.from_numpy(fit_b[idx]).to(dev)
-            ctx = torch.from_numpy(fit_c[idx]).to(dev)
-            sd = torch.from_numpy(fit_s[idx]).to(dev)
-            tgt = torch.from_numpy(fit_t[idx]).to(dev)
+            w_idx = fit_w[idx]
+            b_tok = torch.from_numpy(data.bars[w_idx]).to(dev, non_blocking=use_cuda)
+            ctx = torch.from_numpy(data.context[w_idx]).to(dev, non_blocking=use_cuda)
+            b_tok, ctx = BarContextScaler.scale_batch_torch(
+                b_tok, ctx, bar_mean, bar_std, ctx_mean, ctx_std
+            )
+            sd = torch.from_numpy(fit_s[idx]).to(dev, non_blocking=use_cuda)
+            tgt = torch.from_numpy(fit_t[idx]).to(dev, non_blocking=use_cuda)
             with cast():
                 pred_q, side_logits = model(b_tok, ctx, sd)
-                loss, _ = market_transformer_loss(
-                    pred_q.float(),
-                    side_logits.float(),
-                    tgt,
-                    sd,
-                    mt_cfg.quantiles,
-                    aux_side_weight=mt_cfg.aux_side_weight,
-                    non_crossing_weight=non_crossing_weight,
-                )
+                if aux_side_w <= 0.0:
+                    loss = pinball_loss(pred_q.float(), tgt, q_tensor)
+                else:
+                    loss, _ = market_transformer_loss(
+                        pred_q.float(),
+                        side_logits.float(),
+                        tgt,
+                        sd,
+                        q_tensor,
+                        aux_side_weight=aux_side_w,
+                        non_crossing_weight=non_crossing_weight,
+                        return_parts=False,
+                    )
                 loss = loss / accum
             loss.backward()
             if step % accum == 0 or step == n_steps:
                 if grad_clip > 0:
                     torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
                 opt.step()
+                scheduler.step()
                 opt.zero_grad(set_to_none=True)
 
         model.eval()
-        val_sum = 0.0
+        val_sum = torch.zeros((), dtype=torch.float64, device=dev)
         val_n = 0
         with torch.no_grad(), cast():
             for start in range(0, len(val_s), bs):
                 end = min(len(val_s), start + bs)
-                b_tok = torch.from_numpy(val_b[start:end]).to(dev)
-                ctx = torch.from_numpy(val_c[start:end]).to(dev)
-                sd = torch.from_numpy(val_s[start:end]).to(dev)
-                tgt = torch.from_numpy(val_t[start:end]).to(dev)
-                pred_q, side_logits = model(b_tok, ctx, sd)
-                vloss, _ = market_transformer_loss(
-                    pred_q.float(),
-                    side_logits.float(),
-                    tgt,
-                    sd,
-                    mt_cfg.quantiles,
-                    aux_side_weight=mt_cfg.aux_side_weight,
-                    non_crossing_weight=non_crossing_weight,
+                w_idx = val_w[start:end]
+                b_tok = torch.from_numpy(data.bars[w_idx]).to(dev, non_blocking=use_cuda)
+                ctx = torch.from_numpy(data.context[w_idx]).to(dev, non_blocking=use_cuda)
+                b_tok, ctx = BarContextScaler.scale_batch_torch(
+                    b_tok, ctx, bar_mean, bar_std, ctx_mean, ctx_std
                 )
+                sd = torch.from_numpy(val_s[start:end]).to(dev, non_blocking=use_cuda)
+                tgt = torch.from_numpy(val_t[start:end]).to(dev, non_blocking=use_cuda)
+                pred_q, side_logits = model(b_tok, ctx, sd)
+                if aux_side_w <= 0.0:
+                    vloss = pinball_loss(pred_q.float(), tgt, q_tensor)
+                else:
+                    vloss, _ = market_transformer_loss(
+                        pred_q.float(),
+                        side_logits.float(),
+                        tgt,
+                        sd,
+                        q_tensor,
+                        aux_side_weight=aux_side_w,
+                        non_crossing_weight=non_crossing_weight,
+                        return_parts=False,
+                    )
                 n_b = int(tgt.shape[0])
-                val_sum += float(vloss.item()) * n_b
+                val_sum = val_sum + vloss.detach().to(torch.float64) * n_b
                 val_n += n_b
-        val_loss = val_sum / max(1, val_n)
+        val_loss = float(val_sum.item()) / max(1, val_n)
 
         if val_loss < best_val - min_delta:
             best_val = val_loss
@@ -328,9 +381,9 @@ def _fit_one(
             if stale >= patience:
                 break
 
-    if dev.type == "cuda":
+    if use_cuda:
         model.to("cpu")
-        del model, opt
+        del model, opt, scheduler, bar_mean, bar_std, ctx_mean, ctx_std, q_tensor
         gc.collect()
         torch.cuda.empty_cache()
     return best_state, scaler, best_val, epochs_run
@@ -346,9 +399,11 @@ def _predict_batch(
     *,
     device: str = "cpu",
     batch_size: int | None = None,
+    window_idx: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Run batched inference and return ``(pred_quantiles, side_logits)`` numpy arrays."""
+    """Run batched inference with on-device float32 scaling and return numpy arrays."""
     dev = torch.device(device)
+    use_cuda = dev.type == "cuda"
     model = MarketTransformer(
         bar_dim=int(bars.shape[-1]),
         ctx_dim=int(context.shape[-1]),
@@ -358,21 +413,39 @@ def _predict_batch(
     model.load_state_dict(state_dict)
     model.eval()
 
-    b_z, c_z = scaler.transform(bars, context)
+    bar_mean, bar_std, ctx_mean, ctx_std = scaler.to_torch_params(dev)
     bs = int(batch_size or mt_cfg.micro_batch)
     n = len(side)
     q_out = np.empty((n, len(mt_cfg.quantiles)), dtype=np.float32)
     s_out = np.empty((n, 2), dtype=np.float32)
 
-    with torch.no_grad():
+    cast = (
+        (lambda: torch.autocast("cuda", dtype=torch.bfloat16))
+        if use_cuda
+        else contextlib.nullcontext
+    )
+    with torch.no_grad(), cast():
         for start in range(0, n, bs):
             end = min(n, start + bs)
-            bt = torch.as_tensor(b_z[start:end], dtype=torch.float32, device=dev)
-            ct = torch.as_tensor(c_z[start:end], dtype=torch.float32, device=dev)
+            if window_idx is not None:
+                w = window_idx[start:end]
+                bt = torch.from_numpy(bars[w]).to(dev, non_blocking=use_cuda)
+                ct = torch.from_numpy(context[w]).to(dev, non_blocking=use_cuda)
+            else:
+                bt = torch.from_numpy(bars[start:end]).to(dev, non_blocking=use_cuda)
+                ct = torch.from_numpy(context[start:end]).to(dev, non_blocking=use_cuda)
+            bt, ct = BarContextScaler.scale_batch_torch(
+                bt, ct, bar_mean, bar_std, ctx_mean, ctx_std
+            )
             st = torch.as_tensor(side[start:end], dtype=torch.long, device=dev)
             pq, sl = model(bt, ct, st)
-            q_out[start:end] = pq.detach().cpu().numpy()
-            s_out[start:end] = sl.detach().cpu().numpy()
+            q_out[start:end] = pq.float().detach().cpu().numpy()
+            s_out[start:end] = sl.float().detach().cpu().numpy()
+    if use_cuda:
+        model.to("cpu")
+        del model, bar_mean, bar_std, ctx_mean, ctx_std
+        gc.collect()
+        torch.cuda.empty_cache()
     return q_out, s_out
 
 
@@ -415,12 +488,13 @@ def train_fold(
         oof_q, oof_s = _predict_batch(
             best_state,
             scaler,
-            data.bars[test_idx],
-            data.context[test_idx],
+            data.bars,
+            data.context,
             data.side[test_idx],
             mt_cfg,
             device=device,
             batch_size=batch_size,
+            window_idx=data.sample_window_idx(test_idx),
         )
     return FoldFitResult(
         best_state=best_state,
@@ -523,10 +597,16 @@ def fit_walk_forward(
                 mt_cfg.quantiles,
             ).item()
         )
-        side_acc = float((np.argmax(oof_s[idx], axis=1) == data.side[idx]).mean())
+        aux_side_w = float(getattr(mt_cfg, "aux_side_weight", 0.0))
+        side_acc = (
+            float((np.argmax(oof_s[idx], axis=1) == data.side[idx]).mean())
+            if aux_side_w > 0.0
+            else None
+        )
         metrics["oof_pinball_loss"] = pb
         metrics["oof_aux_side_acc"] = side_acc
 
+        target_mode = str(getattr(mt_cfg, "target_mode", data.target_mode))
         pred_limits = np.array(
             [
                 predict_limit_price(
@@ -535,6 +615,7 @@ def fit_walk_forward(
                     oof_q[i],
                     mt_cfg.quantiles,
                     mt_cfg.target_quantile,
+                    target_mode=target_mode,
                 )
                 for i in idx
             ],
@@ -659,6 +740,7 @@ def fit_and_register(
             holdout=settings.config.validation.holdout,
             filter_holdout=True,
             target_clip=mt_cfg.target_clip,
+            target_mode=str(getattr(mt_cfg, "target_mode", "favorable")),
         )
 
     wf = fit_walk_forward(
@@ -731,6 +813,9 @@ def limit_price_for_order(
         art_dir = registry.model_dir(act[0], act[1], root=root)
         cached = _ARTIFACT_CACHE.get(art_dir)
         if cached is None:
+            if _ARTIFACT_CACHE:
+                _ARTIFACT_CACHE.clear()
+                gc.collect()
             cached = load_artifacts(art_dir)
             _ARTIFACT_CACHE[art_dir] = cached
         model, scaler, mt_cfg = cached
@@ -796,6 +881,7 @@ def limit_price_for_order(
             pred_q[0],
             mt_cfg.quantiles,
             mt_cfg.target_quantile,
+            target_mode=str(getattr(mt_cfg, "target_mode", "favorable")),
         )
         return float(price) if np.isfinite(price) and price > 0.0 else None
     except Exception:

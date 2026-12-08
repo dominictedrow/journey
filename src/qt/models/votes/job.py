@@ -17,6 +17,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import gc
 import hashlib
 import json
 import logging
@@ -59,8 +60,9 @@ from qt.models.votes import VoteRunner, register_vote_runner
 from qt.models.votes.cnn1 import (
     Cnn1VoteDataset,
     VoteCnn1,
-    build_cross_section_table,
+    build_market_cross_section_tables,
     compute_correlation_row_order,
+    train_cnn1_seeds,
 )
 from qt.models.votes.cnn2 import (
     CNN2_NUM_CHANNELS,
@@ -74,6 +76,7 @@ from qt.models.votes.cnn2 import (
 from qt.models.votes.data import (
     VotePanel,
     VoteTargets,
+    build_mlp_cross_section_tables,
     build_vote_panel_from_db,
     load_market_cash_targets,
     open_vote_panel,
@@ -90,6 +93,7 @@ from qt.models.votes.transformer import (
     DigestWordTokens,
     TransformerVoteDataset,
     VoteTransformer,
+    precompute_daily_asset_means,
 )
 from qt.validation.holdout import in_holdout
 from qt.validation.splits import build_oof, walk_forward
@@ -409,26 +413,45 @@ def _prepare_fold(
 
     if slot == "mlp":
         assert isinstance(cfg, VoteMlpCfg)
-        ds = MlpVoteDataset(panel, day_indices, markets, window_days=cfg.window_days)
+        input_mode = str(getattr(cfg, "input_mode", "cross_section"))
+        sep_heads = bool(getattr(cfg, "separate_market_heads", False))
+        cs_tables = aux.get("mlp_cs_tables")
+        if input_mode == "cross_section" and cs_tables is None:
+            cs_tables = build_mlp_cross_section_tables(panel)
+            aux["mlp_cs_tables"] = cs_tables
+        ds = MlpVoteDataset(
+            panel,
+            day_indices,
+            markets,
+            window_days=cfg.window_days,
+            input_mode=input_mode,
+            return_dict=sep_heads,
+            cs_tables=cs_tables,
+        )
         in_dim = ds.in_dim
         return _FoldArtifacts(
             dataset=ds,
             build_model=lambda: VoteMlp(in_dim, cfg, dropout=dropout),
-            meta_extra={"in_dim": in_dim, "window_days": cfg.window_days},
+            meta_extra={
+                "in_dim": in_dim,
+                "window_days": cfg.window_days,
+                "input_mode": input_mode,
+                "separate_market_heads": sep_heads,
+            },
         )
 
     if slot == "cnn1":
         assert isinstance(cfg, VoteCnn1Cfg)
         row_perm: np.ndarray | None = None
-        cs_table = aux.get("cnn1_cs_table")
-        if cfg.row_mode == "cross_section" and cs_table is None:
-            cs_table = build_cross_section_table(panel)
-            aux["cnn1_cs_table"] = cs_table
+        cs_tables = aux.get("cnn1_cs_tables")
+        if cfg.row_mode == "cross_section" and cs_tables is None:
+            cs_tables = build_market_cross_section_tables(panel)
+            aux["cnn1_cs_tables"] = cs_tables
         if cfg.row_order == "correlation":
             if cfg.row_mode == "full":
                 row_perm = compute_correlation_row_order(panel, day_indices[fit_row_indices])
-            elif cs_table is not None:
-                cs_mat = cs_table[0][np.unique(day_indices[fit_row_indices])]
+            elif cs_tables is not None:
+                cs_mat = cs_tables["equity"][0][np.unique(day_indices[fit_row_indices])]
                 cs_clean = np.nan_to_num(cs_mat, nan=0.0)
                 n_c = cs_clean.shape[1]
                 if n_c <= 2:
@@ -449,7 +472,7 @@ def _prepare_fold(
             custom_row_perm=row_perm,
             return_dict=True,
             row_mode=cfg.row_mode,
-            cs_table=cs_table,
+            cs_tables=cs_tables,
         )
         return _FoldArtifacts(
             dataset=ds,
@@ -460,6 +483,8 @@ def _prepare_fold(
                 "row_order": cfg.row_order,
                 "row_mode": cfg.row_mode,
                 "has_row_perm": row_perm is not None,
+                "class_weight_mode": str(getattr(cfg, "class_weight_mode", "none")),
+                "directional_loss_weight": float(getattr(cfg, "directional_loss_weight", 0.0)),
             },
             row_perm=row_perm,
         )
@@ -468,17 +493,34 @@ def _prepare_fold(
         assert isinstance(cfg, VotePolymarketCfg)
         poly_features: np.ndarray = aux["poly_features"]
         buckets: list[str] = aux["buckets"]
+        input_mode = str(getattr(cfg, "input_mode", "cross_section"))
+        sep_heads = bool(getattr(cfg, "separate_market_heads", False))
+        cs_tables = aux.get("mlp_cs_tables")
+        if input_mode == "cross_section" and cs_tables is None:
+            cs_tables = build_mlp_cross_section_tables(panel)
+            aux["mlp_cs_tables"] = cs_tables
         ds = PolymarketVoteDataset(
-            panel, poly_features, day_indices, markets, window_days=cfg.window_days
+            panel,
+            poly_features,
+            day_indices,
+            markets,
+            window_days=cfg.window_days,
+            input_mode=input_mode,
+            return_dict=sep_heads,
+            cs_tables=cs_tables,
         )
         in_dim = ds.in_dim
+        poly_dim = ds.poly_dim
         return _FoldArtifacts(
             dataset=ds,
-            build_model=lambda: VotePolymarket(in_dim, cfg, dropout=dropout),
+            build_model=lambda: VotePolymarket(in_dim, cfg, dropout=dropout, poly_dim=poly_dim),
             meta_extra={
                 "in_dim": in_dim,
+                "poly_dim": poly_dim,
                 "window_days": cfg.window_days,
                 "buckets": buckets,
+                "input_mode": input_mode,
+                "separate_market_heads": sep_heads,
             },
         )
 
@@ -493,8 +535,17 @@ def _prepare_fold(
         day_digests = _build_transformer_day_digests(
             raw_digests, kw_to_id, events, n_sentiment_bins
         )
+        asset_means = aux.get("transformer_asset_means")
+        if asset_means is None and panel.n_asset_features > 0:
+            asset_means = precompute_daily_asset_means(panel)
+            aux["transformer_asset_means"] = asset_means
         ds = TransformerVoteDataset(
-            panel, day_digests, day_indices, markets, window_days=cfg.window_days
+            panel,
+            day_digests,
+            day_indices,
+            markets,
+            window_days=cfg.window_days,
+            precomputed_asset_means=asset_means,
         )
         n_num = ds.n_num_features
         n_events = len(events)
@@ -671,6 +722,42 @@ def fit_slot(
     ckpt_dir = resolved_panel_dir.parent / "vote_ckpt" / f"{slot}_{ckpt_key}"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
+    def _train_seeds(
+        art: _FoldArtifacts,
+        inner_sp: Any,
+        base_seed: int,
+    ) -> list[FittedStreaming]:
+        if slot == "cnn1":
+            cw_mode = str(getattr(cfg, "class_weight_mode", "none"))
+            dir_w = float(getattr(cfg, "directional_loss_weight", 0.0))
+            if cw_mode != "none" or dir_w > 0.0:
+                return train_cnn1_seeds(
+                    art.build_model,
+                    art.dataset,
+                    targets.y,
+                    inner_sp,
+                    ms,
+                    plan,
+                    base_seed=base_seed,
+                    batch_size=micro_batch,
+                    use_scaler=use_scaler,
+                    class_weight_mode=cw_mode,
+                    directional_loss_weight=dir_w,
+                    resources_cfg=res_cfg,
+                )
+        return train_streaming_seeds(
+            art.build_model,
+            art.dataset,
+            targets.y,
+            inner_sp,
+            ms,
+            plan,
+            base_seed=base_seed,
+            batch_size=micro_batch,
+            use_scaler=use_scaler,
+            resources_cfg=res_cfg,
+        )
+
     for fold_pos, fold in enumerate(folds, 1):
         fold_ckpt = ckpt_dir / f"fold_{fold.id:03d}.npy"
         preds: np.ndarray | None = None
@@ -702,19 +789,13 @@ def fit_slot(
                 ms.dropout,
                 aux,
             )
-            fits = train_streaming_seeds(
-                fold_art.build_model,
-                fold_art.dataset,
-                targets.y,
-                inner,
-                ms,
-                plan,
-                base_seed=fold.id * ms.seeds,
-                batch_size=micro_batch,
-                use_scaler=use_scaler,
-                resources_cfg=res_cfg,
-            )
+            fits = _train_seeds(fold_art, inner, base_seed=fold.id * ms.seeds)
             preds = predict_streaming_ensemble(fits, fold_art.dataset, fold.test_idx, micro_batch)
+            # Free fold models & dataset references promptly so weights don't accumulate in RAM.
+            del fits, fold_art
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
             tmp_ckpt = fold_ckpt.with_name(fold_ckpt.name + f".tmp{os.getpid()}.npy")
             np.save(tmp_ckpt, preds)
             tmp_ckpt.replace(fold_ckpt)
@@ -771,18 +852,7 @@ def fit_slot(
         ms.dropout,
         aux,
     )
-    final_fits = train_streaming_seeds(
-        final_art.build_model,
-        final_art.dataset,
-        targets.y,
-        final_inner,
-        ms,
-        plan,
-        base_seed=0,
-        batch_size=micro_batch,
-        use_scaler=use_scaler,
-        resources_cfg=res_cfg,
-    )
+    final_fits = _train_seeds(final_art, final_inner, base_seed=0)
 
     conf = {
         "slot": slot,
@@ -796,6 +866,11 @@ def fit_slot(
 
     for k, fit in enumerate(final_fits):
         fit.save(out_dir / f"seed_{k}")
+    n_final_seeds = len(final_fits)
+    del final_fits
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     if final_art.row_perm is not None:
         _atomic_save_npy(out_dir / "row_perm.npy", final_art.row_perm)
@@ -808,7 +883,7 @@ def fit_slot(
         "slot": slot,
         "model": model_name,
         "version": version,
-        "n_seeds": len(final_fits),
+        "n_seeds": n_final_seeds,
         "use_scaler": use_scaler,
         "micro_batch": micro_batch,
         "dropout": float(ms.dropout),
@@ -844,7 +919,10 @@ def _build_model_from_meta(slot: str, meta: dict[str, Any]) -> nn.Module:
         return VoteCnn1(int(meta["in_channels"]), VoteCnn1Cfg.model_validate(raw_cfg), dropout=0.0)
     if slot == "polymarket":
         return VotePolymarket(
-            int(meta["in_dim"]), VotePolymarketCfg.model_validate(raw_cfg), dropout=0.0
+            int(meta["in_dim"]),
+            VotePolymarketCfg.model_validate(raw_cfg),
+            dropout=0.0,
+            poly_dim=meta.get("poly_dim"),
         )
     if slot == "transformer":
         return VoteTransformer(
@@ -924,7 +1002,14 @@ def score_slot(
 
     dataset: StreamingDataset
     if slot == "mlp":
-        dataset = MlpVoteDataset(panel, day_indices, markets, window_days=window_days)
+        dataset = MlpVoteDataset(
+            panel,
+            day_indices,
+            markets,
+            window_days=window_days,
+            input_mode=str(meta.get("input_mode", "full")),
+            return_dict=bool(meta.get("separate_market_heads", False)),
+        )
     elif slot == "cnn1":
         row_perm = (
             np.load(model_path / "row_perm.npy") if meta.get("has_row_perm") else None
@@ -947,7 +1032,13 @@ def score_slot(
             conn, panel, buckets, start_idx=start_idx, end_idx=day_idx
         )
         dataset = PolymarketVoteDataset(
-            panel, poly_features, day_indices, markets, window_days=window_days
+            panel,
+            poly_features,
+            day_indices,
+            markets,
+            window_days=window_days,
+            input_mode=str(meta.get("input_mode", "full")),
+            return_dict=bool(meta.get("separate_market_heads", False)),
         )
     elif slot == "transformer":
         kw_to_id = json.loads((model_path / "keyword_vocab.json").read_text(encoding="utf-8"))

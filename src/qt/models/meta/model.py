@@ -13,6 +13,8 @@ Architecture (D-084):
 
 from __future__ import annotations
 
+import math
+
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -37,22 +39,27 @@ class MetaEncoderBlock(nn.Module):
         heads: int,
         activation: str = "relu",
         dropout: float = 0.1,
+        n_layers: int = 1,
     ) -> None:
         super().__init__()
         if d % heads != 0:
             raise ValueError(f"d ({d}) must be divisible by heads ({heads})")
+        if n_layers < 1:
+            raise ValueError(f"n_layers must be >= 1, got {n_layers}")
         self.d = int(d)
         self.heads = int(heads)
         self.d_head = self.d // self.heads
         self.dropout = float(dropout)
+        self.n_layers = int(n_layers)
 
-        # Attention projections keep PyTorch default init (D-084 Q6).
+        # Attention projections keep PyTorch default init; out_proj is scaled by
+        # 1 / sqrt(2 * n_layers) for stable deep-residual gradients (Wave 4).
         self.norm1 = nn.LayerNorm(self.d)
         self.qkv = nn.Linear(self.d, 3 * self.d)
         self.out_proj = nn.Linear(self.d, self.d)
         self.attn_drop = nn.Dropout(self.dropout)
 
-        # 4d ReLU/GELU FFN with Kaiming-normal init (D-084 Q6).
+        # 4d ReLU/GELU FFN with Kaiming-normal init (D-084 Q6) + residual scaling on fc2.
         self.norm2 = nn.LayerNorm(self.d)
         self.fc1 = nn.Linear(self.d, 4 * self.d)
         self.act = _make_activation(activation)
@@ -67,6 +74,10 @@ class MetaEncoderBlock(nn.Module):
         nn.init.zeros_(self.fc1.bias)
         nn.init.kaiming_normal_(self.fc2.weight, mode="fan_in", nonlinearity="relu")
         nn.init.zeros_(self.fc2.bias)
+        resid_scale = 1.0 / math.sqrt(2.0 * self.n_layers)
+        with torch.no_grad():
+            self.out_proj.weight.mul_(resid_scale)
+            self.fc2.weight.mul_(resid_scale)
 
     def forward(
         self,
@@ -144,6 +155,7 @@ class MetaLearner(nn.Module):
                     heads=cfg.heads,
                     activation=cfg.activation,
                     dropout=self.dropout,
+                    n_layers=cfg.layers,
                 )
                 for _ in range(cfg.layers)
             ]
