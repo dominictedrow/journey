@@ -6,6 +6,7 @@ limits and sell stops round UP.
 """
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, ROUND_UP, Decimal, InvalidOperation
@@ -13,6 +14,8 @@ from decimal import ROUND_DOWN, ROUND_UP, Decimal, InvalidOperation
 from qt.common.config import ExecutionCfg
 from qt.rules.reasons import Reason
 from qt.rules.types import ProposedOrder
+
+log = logging.getLogger(__name__)
 
 URGENT: frozenset[Reason] = frozenset({
     Reason.STOP_HARD, Reason.STOP_TRAIL, Reason.RISK_BREAKER_DD10,
@@ -120,6 +123,7 @@ def price_order(o: ProposedOrder, *, symbol: str, asset_class: str, prior_close:
             try:
                 override = _valid_override(limit_price_fn())
             except Exception:
+                log.warning("limit_price_fn_failed", extra={"symbol": symbol}, exc_info=True)
                 override = None
         raw = (override if override is not None
                else entry_limit(o.side, prior_close, atr, cfg.entry_limit_atr))
@@ -128,6 +132,8 @@ def price_order(o: ProposedOrder, *, symbol: str, asset_class: str, prior_close:
         return Reject(Reason.BLOCK_SANITY, f"limit {limit} too far from last {last}")
     step = min_trade_increment if asset_class == "crypto" else None
     qty = qty_for(notional, limit, cfg.qty_decimals, step)
+    if asset_class != "crypto" and qty >= 1:
+        qty = qty.to_integral_value(rounding=ROUND_DOWN)
     if o.side == "sell" and held_qty is not None and (o.target_weight <= 1e-12 or qty >= held_qty):
         qty = held_qty
     if qty <= 0:

@@ -11,7 +11,9 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
 import uuid
+from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
 
@@ -25,6 +27,36 @@ from qt.go_live.state import halt_status, record_halt, record_resume
 log = logging.getLogger("qt.go_live.kill")
 
 
+def _is_crypto_position(pos: dict[str, Any]) -> bool:
+    """Detect crypto positions via Alpaca's asset_class or legacy slash symbol fallback."""
+    if str(pos.get("asset_class") or "").lower() == "crypto":
+        return True
+    return "/" in str(pos.get("symbol") or "")
+
+
+def _await_cancel_all(
+    broker: Broker,
+    *,
+    tries: int,
+    pause: float,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bool:
+    """Wait (bounded) for canceled orders to leave open_orders() so locked qty is released."""
+    remaining: list[dict[str, Any]] = []
+    attempts = max(1, tries)
+    for attempt in range(attempts):
+        remaining = broker.open_orders()
+        if not remaining:
+            return True
+        if attempt + 1 < attempts:
+            sleep(pause)
+    log.warning(
+        "kill_switch_cancel_not_settled",
+        extra={"remaining_open_orders": len(remaining)},
+    )
+    return False
+
+
 def trigger_kill_switch(
     conn: psycopg.Connection,
     settings: Settings,
@@ -34,9 +66,11 @@ def trigger_kill_switch(
     cancel_open: bool | None = None,
     flatten: bool | None = None,
     run_id: str | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     """Persist HALT immediately, then optionally cancel open orders and flatten positions."""
     ks = settings.config.go_live.kill_switch
+    ec = settings.config.execution
     do_cancel = ks.default_cancel_open if cancel_open is None else cancel_open
     do_flatten = ks.default_flatten if flatten is None else flatten
 
@@ -53,6 +87,7 @@ def trigger_kill_switch(
 
     canceled = 0
     flattened = 0
+    failed_symbols: list[str] = []
     errors: list[str] = []
 
     if broker is not None and do_cancel:
@@ -63,14 +98,33 @@ def trigger_kill_switch(
             log.exception("kill_switch_cancel_failed")
 
     if broker is not None and do_flatten:
+        if do_cancel and canceled > 0:
+            try:
+                _await_cancel_all(
+                    broker,
+                    tries=ec.cancel_wait_tries,
+                    pause=ec.cancel_wait_pause_sec,
+                    sleep=sleep,
+                )
+            except Exception as e:
+                errors.append(f"cancel settlement check failed: {e}")
+                log.exception("kill_switch_cancel_wait_failed")
+
         try:
-            for pos in broker.positions():
+            positions = broker.positions()
+        except Exception as e:
+            errors.append(f"flatten positions() failed: {e}")
+            log.exception("kill_switch_positions_failed")
+            positions = []
+
+        for pos in positions:
+            sym = str(pos.get("symbol", "<unknown>"))
+            try:
                 qty_raw = Decimal(str(pos.get("qty", "0")))
                 if qty_raw == 0:
                     continue
                 side = "sell" if qty_raw > 0 else "buy"
-                sym = str(pos["symbol"])
-                tif = "gtc" if "/" in sym else "day"
+                tif = "gtc" if _is_crypto_position(pos) else "day"
                 cid = f"qt-kill-{uuid.uuid4().hex[:12]}"
                 broker.submit(
                     symbol=sym,
@@ -81,9 +135,10 @@ def trigger_kill_switch(
                     client_order_id=cid,
                 )
                 flattened += 1
-        except Exception as e:
-            errors.append(f"flatten failed: {e}")
-            log.exception("kill_switch_flatten_failed")
+            except Exception as e:
+                failed_symbols.append(sym)
+                errors.append(f"flatten {sym} failed: {e}")
+                log.exception("kill_switch_flatten_position_failed", extra={"symbol": sym})
 
     if canceled or flattened:
         eid = record_halt(
@@ -96,18 +151,19 @@ def trigger_kill_switch(
         )
         conn.commit()
 
-    alerts.alert(
-        "critical",
-        "kill_switch",
-        "Kill switch HALTED trading",
-        f"profile={settings.profile} reason={reason} canceled={canceled} flattened={flattened}",
+    alert_body = (
+        f"profile={settings.profile} reason={reason} canceled={canceled} flattened={flattened}"
     )
+    if failed_symbols:
+        alert_body += f" failed_symbols={','.join(failed_symbols)}"
+    alerts.alert("critical", "kill_switch", "Kill switch HALTED trading", alert_body)
     return {
         "halted": True,
         "event_id": eid,
         "reason": reason,
         "canceled_orders": canceled,
         "flattened_positions": flattened,
+        "failed_symbols": failed_symbols,
         "errors": errors,
     }
 
@@ -176,6 +232,11 @@ def main(argv: list[str] | None = None) -> int:
             f"HALTED trading (event_id={res['event_id']}, canceled={res['canceled_orders']}, "
             f"flattened={res['flattened_positions']}, reason={res['reason']!r})"
         )
+        if res["failed_symbols"]:
+            print(
+                f"FAILED to flatten symbols: {', '.join(res['failed_symbols'])}",
+                file=sys.stderr,
+            )
         return 0 if not res["errors"] else 1
 
 

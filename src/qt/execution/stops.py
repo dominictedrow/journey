@@ -136,6 +136,17 @@ def rearm_plan(
             unprotected.append(aid)
             continue
         crypto = pos.asset_class == "crypto"
+        if not crypto:
+            whole = Decimal(int(math.floor(q)))
+            if whole < 1:
+                log.warning(
+                    "equity_stop_skipped_subshare",
+                    extra={"symbol": sym, "qty": str(q)},
+                )
+                cancels += [str(o["id"]) for o in mine]
+                unprotected.append(aid)
+                continue
+            q = whole
         inc = (increments or {}).get(aid)
         if crypto and inc is None:
             cancels += [str(o["id"]) for o in mine]

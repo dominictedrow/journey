@@ -12,6 +12,8 @@ Conventions (all modules follow them):
 
 from __future__ import annotations
 
+import logging
+import math
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import StrEnum
@@ -20,6 +22,8 @@ from typing import Protocol
 import pandas as pd
 
 from qt.rules.reasons import Reason
+
+log = logging.getLogger(__name__)
 
 
 class Mode(StrEnum):
@@ -91,6 +95,29 @@ class Position:
     low_c_runs: int = 0  # consecutive runs with c below the tier's signal-exit / hysteresis bar
 
 
+def _safe_price(pos: Position, prices: pd.Series) -> float:
+    """Finite mark price for ``pos``: ``prices[pos.asset_id]``, else ``pos.entry_price``, else 0."""
+    raw = prices.get(pos.asset_id, float("nan"))
+    try:
+        px = float(raw)
+    except (TypeError, ValueError):
+        px = float("nan")
+    if math.isfinite(px):
+        return px
+    ep = float(pos.entry_price)
+    if math.isfinite(ep):
+        log.warning(
+            "non_finite_mark_price",
+            extra={"asset_id": pos.asset_id, "ticker": pos.ticker, "fallback": ep},
+        )
+        return ep
+    log.warning(
+        "non_finite_mark_and_entry_price",
+        extra={"asset_id": pos.asset_id, "ticker": pos.ticker, "fallback": 0.0},
+    )
+    return 0.0
+
+
 @dataclass(frozen=True)
 class Book:
     cash: float  # dollars
@@ -98,14 +125,20 @@ class Book:
     peak_nav: float = 0.0
     prev_nav: float = 0.0  # NAV at the previous cycle (daily-loss breaker)
 
+    def position_value(self, pos: Position, prices: pd.Series) -> float:
+        """Market value of ``pos`` using a finite price (falling back to entry_price, then 0.0)."""
+        return pos.qty * _safe_price(pos, prices)
+
     def nav(self, prices: pd.Series) -> float:
-        return self.cash + sum(p.qty * float(prices[a]) for a, p in self.positions.items())
+        return self.cash + sum(self.position_value(p, prices) for p in self.positions.values())
 
     def weights(self, prices: pd.Series) -> pd.Series:
         """Current weight per held asset_id (fraction of NAV)."""
-        nav = self.nav(prices)
-        return pd.Series({a: p.qty * float(prices[a]) / nav for a, p in self.positions.items()},
-                         dtype=float)  # fmt: skip
+        mvs = {a: self.position_value(p, prices) for a, p in self.positions.items()}
+        nav = self.cash + sum(mvs.values())
+        if not math.isfinite(nav) or nav <= 0:
+            return pd.Series({a: 0.0 for a in mvs}, dtype=float)
+        return pd.Series({a: mv / nav for a, mv in mvs.items()}, dtype=float)
 
 
 @dataclass(frozen=True)
