@@ -30,6 +30,7 @@ from qt.execution.broker import BrokerReject
 from qt.execution.pricing import Reject, marketable_limit, price_order, round_price
 from qt.execution.reconcile import norm, reconcile
 from qt.execution.stops import rearm_plan
+from qt.go_live.state import is_halted
 from qt.models import slots
 from qt.rules import baseline
 from qt.rules.engine import run_cycle
@@ -258,6 +259,9 @@ def _submit(conn, broker, *, asset_id: int, proposed_id: int | None, kind: str, 
     """Submit and record in ``orders``. A 4xx reject is recorded and returns None (no retry);
     5xx/timeouts were already retried by HttpClient and the by-client-id lookup."""
     cid = order["client_order_id"]
+    if is_halted(conn):
+        log.warning("execution_skipped_halted", extra={"cid": cid, "kind": kind})
+        return None
     try:
         o = broker.submit(**order)
     except BrokerReject as e:

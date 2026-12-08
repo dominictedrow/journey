@@ -11,9 +11,10 @@ Quantities and prices are sent as strings built from Decimal, never floats.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal, Protocol, runtime_checkable
 from urllib.parse import quote
 
 from qt.collect.http import HttpClient, HttpError
@@ -38,6 +39,48 @@ def _ts(s: str) -> datetime:
     # Alpaca sends nanosecond fractions; fromisoformat takes at most 6 digits
     s = re.sub(r"(\.\d{6})\d+", r"\1", s.replace("Z", "+00:00"))
     return datetime.fromisoformat(s).astimezone(UTC)
+
+
+@runtime_checkable
+class Broker(Protocol):
+    """Broker-agnostic execution interface (D-091).
+
+    Paper mode always uses :class:`PaperBroker` (Alpaca paper). Live mode dispatches to any
+    registered adapter implementing this protocol via :func:`make_broker`.
+    """
+
+    def verify_mode(self, expected: Literal["paper", "live"]) -> dict[str, Any]: ...
+    def account(self) -> dict[str, Any]: ...
+    def positions(self) -> list[dict[str, Any]]: ...
+    def asset(self, symbol: str) -> dict[str, Any]: ...
+    def open_orders(self) -> list[dict[str, Any]]: ...
+    def orders(self, after: datetime | None, status: str = "all") -> list[dict[str, Any]]: ...
+    def order_by_client_id(self, cid: str) -> dict[str, Any] | None: ...
+    def submit(
+        self, *, symbol: str, side: str, qty: Decimal, type: str, tif: str,
+        limit_price: Decimal | None = None, stop_price: Decimal | None = None,
+        client_order_id: str,
+    ) -> dict[str, Any]: ...
+    def cancel(self, order_id: str) -> None: ...
+    def cancel_all(self) -> int: ...
+    def cancel_all_for(self, symbol: str) -> int: ...
+    def fills(self, after: datetime, page_token: str | None = None) -> list[dict[str, Any]]: ...
+    def latest_quotes(self, symbols: list[str]) -> dict[str, dict[str, Any]]: ...
+
+
+LiveBrokerFactory = Callable[[Settings, HttpClient], Broker]
+_LIVE_BROKERS: dict[str, LiveBrokerFactory] = {}
+
+
+def register_live_broker(name: str, factory: LiveBrokerFactory) -> None:
+    """Register a live brokerage adapter by name (e.g. ``'ibkr'``, ``'tradier'``)."""
+    if not name or name == "unconfigured":
+        raise ValueError(f"invalid live broker adapter name: {name!r}")
+    _LIVE_BROKERS[name] = factory
+
+
+def registered_live_brokers() -> tuple[str, ...]:
+    return tuple(sorted(_LIVE_BROKERS))
 
 
 class PaperBroker:
@@ -74,6 +117,11 @@ class PaperBroker:
     # ------------------------------------------------------------ account
     def account(self) -> dict[str, Any]:
         return self._get(self._t("/v2/account"))
+
+    def verify_mode(self, expected: Literal["paper", "live"]) -> dict[str, Any]:
+        if expected != "paper":
+            raise RuntimeError("PaperBroker cannot be used for live trading")
+        return self.verify_paper()
 
     def verify_paper(self) -> dict[str, Any]:
         acct = self.account()
@@ -142,6 +190,13 @@ class PaperBroker:
         except HttpError as e:
             if e.status not in (404, 422):
                 raise
+
+    def cancel_all(self) -> int:
+        n = 0
+        for o in self.open_orders():
+            self.cancel(str(o["id"]))
+            n += 1
+        return n
 
     def cancel_all_for(self, symbol: str) -> int:
         n = 0

@@ -33,7 +33,7 @@ from pydantic import (
 
 from qt.common.paths import CONFIG_DIR, ENV_FILE, visible_files
 
-PROFILES = ("dev", "paper", "backtest")
+PROFILES = ("dev", "paper", "backtest", "live")
 DEFAULT_PROFILE = "dev"
 
 # Paper trading only (CLAUDE.md hard rule). Not configurable on purpose.
@@ -1740,6 +1740,50 @@ class ModelsCfg(_Strict):
         return self
 
 
+# ---------------------------------------------------------------- go_live.yaml
+class GoLiveTargetsCfg(_Strict):
+    hands_off_annual_return: float = Field(gt=0)
+    aggressive_two_month_return: float = Field(gt=0)
+
+
+class GoLiveGateCfg(_Strict):
+    min_paper_days: int = Field(ge=1)
+    min_trading_days: int = Field(ge=1)
+    max_dd_ratio: float = Field(gt=0)
+    default_backtest_worst_dd: float = Field(gt=0, le=1)
+    max_ic_se: float = Field(ge=0)
+    min_cum_return: float
+    min_mean_weekly_return: float
+    trailing_weeks: int = Field(ge=1)
+    min_positive_week_frac: float = Field(ge=0, le=1)
+    benchmark_symbol: str = Field(min_length=1)
+    down_market_alpha_strong_bps: float = Field(ge=0)
+    report_dir: str = Field(min_length=1)
+
+
+class GoLiveKillSwitchCfg(_Strict):
+    default_cancel_open: bool = True
+    default_flatten: bool = False
+
+
+class GoLiveCfg(_Strict):
+    enabled: bool = False
+    broker: str = Field(min_length=1)
+    initial_capital_usd: PositiveFloat
+    max_capital_usd: PositiveFloat
+    ramp_schedule: list[dict[str, Any]] = []
+    targets: GoLiveTargetsCfg
+    gate: GoLiveGateCfg
+    kill_switch: GoLiveKillSwitchCfg
+
+    @model_validator(mode="after")
+    def _cap_bounds(self) -> GoLiveCfg:
+        if self.max_capital_usd < self.initial_capital_usd:
+            raise ValueError("go_live.max_capital_usd must be >= initial_capital_usd")
+        return self
+
+
+    # ---------------------------------------------------------------- root
 class Config(_Strict):
     db: DbCfg
     app: AppCfg
@@ -1756,6 +1800,7 @@ class Config(_Strict):
     rules: RulesCfg
     execution: ExecutionCfg
     models: ModelsCfg
+    go_live: GoLiveCfg
 
 
 # ---------------------------------------------------------------- secrets
@@ -1773,6 +1818,9 @@ class Secrets(_Strict):
     sosovalue_api_key: SecretStr | None = None
     finnhub_api_key: SecretStr | None = None
     sec_edgar_user_agent: SecretStr | None = None  # contains Dom's contact email: keep secret
+    live_broker_api_key: SecretStr | None = None
+    live_broker_api_secret: SecretStr | None = None
+    live_broker_base_url: SecretStr | None = None
 
     def has(self, name: str) -> bool:
         """True if the secret field ``name`` is set to a non-empty value."""
@@ -1808,6 +1856,9 @@ def _secrets_from_env() -> Secrets:
         "sosovalue_api_key": get("SOSOVALUE_API_KEY"),
         "finnhub_api_key": get("FINNHUB_API_KEY"),
         "sec_edgar_user_agent": get("SEC_EDGAR_USER_AGENT"),
+        "live_broker_api_key": get("LIVE_BROKER_API_KEY"),
+        "live_broker_api_secret": get("LIVE_BROKER_API_SECRET"),
+        "live_broker_base_url": get("LIVE_BROKER_BASE_URL"),
     }
     try:
         return Secrets(**raw)
