@@ -30,5 +30,9 @@ def pick(gpu: int | None, compile_mode: str, cuda: bool, mps: bool, n_cuda: int 
 def detect(gpu: int | None, compile_mode: str) -> DevicePlan:
     import torch
 
+    if torch.cuda.is_available():
+        torch.set_float32_matmul_precision("high")
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
     return pick(gpu, compile_mode, torch.cuda.is_available(), torch.backends.mps.is_available(),
                 torch.cuda.device_count())  # fmt: skip

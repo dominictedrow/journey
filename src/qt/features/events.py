@@ -17,21 +17,72 @@ an :class:`EventInputs`. Everything is cut at T inside the feature:
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from qt.common.config import MarketCfg
 from qt.features import registry
-from qt.features.inputs import ET, members_at
+from qt.features.inputs import ET
 from qt.features.market import MarketState
 
 G_EVENTS = "event_clock"
 FOMC = "fomc_calendar"
 CPI = "cpi_calendar"
 EARNINGS = "earnings_calendar"
+
+_EMPTY_MEMBERS: frozenset[int] = frozenset()
+
+
+def _build_membership_index(
+    membership: pd.DataFrame | None,
+) -> tuple[np.ndarray, list[frozenset[int]]]:
+    """Pre-index membership snapshots by sorted ``released_at`` ns for O(log K) PIT lookup."""
+    if membership is None or membership.empty:
+        return np.empty(0, dtype=np.int64), []
+    rel_ns = pd.to_datetime(membership["released_at"], utc=True).dt.as_unit("ns").astype("int64")
+    snap_ns = pd.to_datetime(membership["snapshot_at"], utc=True).dt.as_unit("ns").astype("int64")
+    aids = membership["asset_id"].to_numpy()
+    order = np.argsort(rel_ns.to_numpy(), kind="mergesort")
+    r_arr = rel_ns.to_numpy()[order]
+    s_arr = snap_ns.to_numpy()[order]
+    a_arr = aids[order]
+
+    by_snap: dict[int, set[int]] = {}
+    max_snap = np.iinfo(np.int64).min
+    out_ns: list[int] = []
+    out_sets: list[frozenset[int]] = []
+    n = len(r_arr)
+    i = 0
+    while i < n:
+        cur_rel = int(r_arr[i])
+        while i < n and int(r_arr[i]) == cur_rel:
+            sn = int(s_arr[i])
+            if sn > max_snap:
+                max_snap = sn
+            bucket = by_snap.setdefault(sn, set())
+            aid = a_arr[i]
+            if pd.notna(aid):
+                bucket.add(int(aid))
+            i += 1
+        snap_set = frozenset(by_snap[max_snap])
+        if not out_sets or snap_set != out_sets[-1]:
+            out_ns.append(cur_rel)
+            out_sets.append(snap_set)
+    return np.asarray(out_ns, dtype=np.int64), out_sets
+
+
+def _to_ordinal(d: Any) -> int:
+    if d is None or pd.isna(d):
+        return -1
+    if isinstance(d, datetime):
+        return d.date().toordinal()
+    if isinstance(d, date):
+        return d.toordinal()
+    return pd.Timestamp(d).date().toordinal()
 
 
 @dataclass
@@ -40,6 +91,78 @@ class EventInputs:
     cpi: pd.DataFrame
     earnings: pd.DataFrame | None = None  # inputs.load_earnings rows
     membership: pd.DataFrame | None = None  # inputs.load_membership rows
+    _mem_rel_ns: np.ndarray = field(init=False, repr=False)
+    _mem_sets: list[frozenset[int]] = field(init=False, repr=False)
+    _earn_rel_ns: np.ndarray = field(init=False, repr=False)
+    _earn_aid: np.ndarray = field(init=False, repr=False)
+    _earn_qkey: np.ndarray = field(init=False, repr=False)
+    _earn_rep_ord: np.ndarray = field(init=False, repr=False)
+    _earn_cursor: int = field(default=0, init=False, repr=False)
+    _earn_last_ns: int = field(default=-1, init=False, repr=False)
+    _earn_latest: dict[tuple[int, Any], int] = field(default_factory=dict, init=False, repr=False)
+    _earn_by_day: dict[int, dict[int, int]] = field(default_factory=dict, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._mem_rel_ns, self._mem_sets = _build_membership_index(self.membership)
+        if self.earnings is None or self.earnings.empty:
+            self._earn_rel_ns = np.empty(0, dtype=np.int64)
+            self._earn_aid = np.empty(0, dtype=np.int64)
+            self._earn_qkey = np.empty(0, dtype=object)
+            self._earn_rep_ord = np.empty(0, dtype=np.int64)
+            return
+        rel_ns = (
+            pd.to_datetime(self.earnings["released_at"], utc=True)
+            .dt.as_unit("ns")
+            .astype("int64")
+            .to_numpy()
+        )
+        order = np.argsort(rel_ns, kind="mergesort")
+        self._earn_rel_ns = rel_ns[order]
+        self._earn_aid = self.earnings["asset_id"].to_numpy(dtype=np.int64)[order]
+        self._earn_qkey = self.earnings["quarter_key"].to_numpy()[order]
+        raw_rep = self.earnings["report_date"].to_numpy()[order]
+        self._earn_rep_ord = np.fromiter((_to_ordinal(d) for d in raw_rep), dtype=np.int64,
+                                         count=len(raw_rep))  # fmt: skip
+
+    def members_at_ns(self, asof_ns: int) -> frozenset[int]:
+        i = int(np.searchsorted(self._mem_rel_ns, asof_ns, side="right")) - 1
+        return self._mem_sets[i] if i >= 0 else _EMPTY_MEMBERS
+
+    def earnings_by_day(self, asof_ns: int) -> dict[int, dict[int, int]]:
+        """Return ``{report_date_ordinal: {asset_id: count}}`` as known at ``asof_ns``."""
+        if asof_ns < self._earn_last_ns:
+            self._earn_cursor = 0
+            self._earn_latest.clear()
+            self._earn_by_day.clear()
+        end = int(np.searchsorted(self._earn_rel_ns, asof_ns, side="right"))
+        if end > self._earn_cursor:
+            latest = self._earn_latest
+            by_day = self._earn_by_day
+            aids = self._earn_aid
+            qkeys = self._earn_qkey
+            reps = self._earn_rep_ord
+            for i in range(self._earn_cursor, end):
+                aid = int(aids[i])
+                key = (aid, qkeys[i])
+                new_ord = int(reps[i])
+                old_ord = latest.get(key)
+                if old_ord is not None and old_ord >= 0:
+                    day_map = by_day.get(old_ord)
+                    if day_map is not None:
+                        cnt = day_map.get(aid, 0) - 1
+                        if cnt <= 0:
+                            day_map.pop(aid, None)
+                            if not day_map:
+                                by_day.pop(old_ord, None)
+                        else:
+                            day_map[aid] = cnt
+                latest[key] = new_ord
+                if new_ord >= 0:
+                    day_map = by_day.setdefault(new_ord, {})
+                    day_map[aid] = day_map.get(aid, 0) + 1
+            self._earn_cursor = end
+        self._earn_last_ns = asof_ns
+        return self._earn_by_day
 
 
 def schedule_at(df: pd.DataFrame | None, asof: pd.Timestamp) -> list[date]:
@@ -82,33 +205,40 @@ def earnings_weeks(m: MarketState) -> dict[str, float]:
     ev = m.events
     if ev is None or ev.earnings is None or ev.membership is None or ev.earnings.empty:
         return out
-    members = members_at(ev.membership, m.asof)
+    members = ev.members_at_ns(m.asof_ns)
     if not members:
         return out
     c = m.cfg.events
     today = m.asof.tz_convert(ET).date()
     horizon = today + timedelta(days=c.earnings_visible_days)
-    e = ev.earnings[ev.earnings["released_at"] <= m.asof]
-    e = e.sort_values("released_at", kind="stable").groupby(["asset_id", "quarter_key"]).last()
-    e = e.reset_index()
-    e = e[e["asset_id"].isin(members) & (e["report_date"] <= horizon)]
     nxt = m.sessions[m.sessions > np.datetime64(today, "D")]
     if not len(nxt):
         return out
+    by_day = ev.earnings_by_day(m.asof_ns)
     anchor = _week_start(nxt[0])
+    mon_ord = anchor.toordinal()
+    horizon_ord = horizon.toordinal()
     n = len(members)
     w = 0
-    while anchor + timedelta(weeks=w) <= horizon:
-        mon = anchor + timedelta(weeks=w)
-        sun = mon + timedelta(days=6)
-        share = e.loc[(e["report_date"] >= mon) & (e["report_date"] <= sun), "asset_id"].nunique()
-        share /= n
+    while mon_ord <= horizon_ord:
+        end_ord = min(mon_ord + 6, horizon_ord)
+        reporting: set[int] = set()
+        for d_ord in range(mon_ord, end_ord + 1):
+            day_map = by_day.get(d_ord)
+            if day_map is not None:
+                for aid in day_map:
+                    if aid in members:
+                        reporting.add(aid)
+        share = len(reporting) / n
         if w == 0:
             out["share"] = float(share)
         if share >= c.earnings_heavy_share:
-            first = int(np.searchsorted(nxt, np.datetime64(mon, "D"), side="left"))
+            first = int(
+                np.searchsorted(nxt, np.datetime64(date.fromordinal(mon_ord), "D"), side="left")
+            )
             out["sessions"] = float(first)
             break
+        mon_ord += 7
         w += 1
     return out
 

@@ -29,6 +29,7 @@ MARKET_NAME = "market_cash"  # market-level vote labels: market_labels symbols v
 CLASSES = ("equity", "etf", "crypto")
 COLS = ("decision_at", "asset_id", "label_name", "version", "label", "meta_target",
         "excess_ret", "sigma", "known_at", "run_id")  # fmt: skip
+DEFAULT_CHUNK_SIZE = 200
 
 
 def params(settings: Settings, label_name: str = LABEL_NAME) -> dict:
@@ -94,6 +95,25 @@ def _adjusted(b: pd.DataFrame, acts: pd.DataFrame | None, now: datetime, setting
     return a[["date", "adj_close", "released_at"]].reset_index(drop=True)
 
 
+def _map_chunk_actions(
+    raw_acts: pd.DataFrame,
+    tickers_hist: pd.DataFrame,
+    all_assets: pd.DataFrame,
+    manual_acts: pd.DataFrame,
+    chunk_bars: pd.DataFrame,
+) -> dict[int, pd.DataFrame]:
+    """Map pre-loaded corporate actions to the assets present in ``chunk_bars``."""
+    out = inputs.map_actions_to_assets(raw_acts, tickers_hist, all_assets, chunk_bars).assign(
+        manual=False
+    )
+    if not manual_acts.empty:
+        chunk_ids = set(chunk_bars["asset_id"].unique())
+        extra = manual_acts[manual_acts["asset_id"].isin(chunk_ids)]
+        if not extra.empty:
+            out = pd.concat([out, extra], ignore_index=True)
+    return {int(a): g for a, g in out.groupby("asset_id")} if not out.empty else {}
+
+
 def adjusted_series(conn: psycopg.Connection, settings: Settings, now: datetime,
                     tickers: set[str] | None = None):  # fmt: skip
     """``(assets, series, bench)``: the labelled assets (indexed by asset_id), each one's adjusted
@@ -111,9 +131,11 @@ def adjusted_series(conn: psycopg.Connection, settings: Settings, now: datetime,
     excl = inputs.bar_exclusions(conn, settings.config.collect.identity_overrides)
     bars = inputs.load_bars(conn, now, f.bars, asset_ids=ids, exclude=excl)
     acts = inputs.mapped_corp_actions(conn, now, bars, f.adjust.manual)
-    acts = {int(a): g for a, g in acts.groupby("asset_id")} if not acts.empty else {}
-    series = {int(a): _adjusted(g, acts.get(int(a)), now, settings)
+    acts_map = {int(a): g for a, g in acts.groupby("asset_id")} if not acts.empty else {}
+    del acts
+    series = {int(a): _adjusted(g, acts_map.get(int(a)), now, settings)
               for a, g in bars.groupby("asset_id") if int(a) in assets.index}  # fmt: skip
+    del bars, acts_map
 
     def bench(cls: str, ticker: str) -> pd.Series | None:
         sym = benchmark_for(cls, ticker, lc)
@@ -128,46 +150,136 @@ def adjusted_series(conn: psycopg.Connection, settings: Settings, now: datetime,
     return assets, series, bench
 
 
+def _flush_stage(cur: psycopg.Cursor) -> int:
+    cur.execute(
+        f"INSERT INTO labels ({', '.join(COLS)}) SELECT {', '.join(COLS)} "
+        "FROM _labels_stage ON CONFLICT DO NOTHING"
+    )
+    n = cur.rowcount
+    cur.execute("TRUNCATE _labels_stage")
+    return max(n, 0)
+
+
 def build(conn: psycopg.Connection, settings: Settings, since: date, until: date,
-          run_id: str | None = None, now: datetime | None = None) -> int:  # fmt: skip
-    """Write label rows with decision dates (ET) in [since, until]. Returns rows written."""
+          run_id: str | None = None, now: datetime | None = None,
+          chunk_size: int = DEFAULT_CHUNK_SIZE) -> int:  # fmt: skip
+    """Write label rows with decision dates (ET) in [since, until]. Returns rows written.
+
+    Streams bars and label computation in chunks of ``chunk_size`` assets and flushes
+    ``_labels_stage`` per chunk so peak RAM stays bounded regardless of universe size.
+    """
+    if chunk_size < 1:
+        raise ValueError(f"chunk_size must be >= 1, got {chunk_size}")
     now = now or datetime.now(UTC)
-    f = settings.config.features
+    f, lc = settings.config.features, settings.config.labels
     sync_registry(conn, settings)
     sync_registry(conn, settings, MARKET_NAME)
-    assets, series, bench = adjusted_series(conn, settings, now)
+
+    all_assets = inputs.load_assets(conn)
+    assets = all_assets[all_assets["asset_class"].isin(CLASSES)].set_index("asset_id")
     by_ticker = {t: int(a) for a, t in assets["ticker"].items()}
+    excl = inputs.bar_exclusions(conn, settings.config.collect.identity_overrides)
+
+    # Pre-load compact corporate-action metadata once; map per asset chunk below.
+    raw_acts = inputs.load_corp_actions(conn, now)
+    tickers_hist = inputs.with_name_changes(inputs.ticker_history(conn), raw_acts, all_assets)
+    manual_acts = inputs.manual_actions(f.adjust.manual, all_assets)
+    if not manual_acts.empty:
+        manual_acts = manual_acts[manual_acts["released_at"] <= pd.Timestamp(now)]
+
+    # Pre-load only benchmark and market_labels series (a handful of assets).
+    bench_syms = set(lc.benchmark.values()) | {lc.crypto_alt_benchmark}
+    market_syms = set(lc.market_labels.values())
+    special_ids = sorted(
+        {
+            by_ticker[s]
+            for t in (bench_syms | market_syms)
+            for s in (t, f"{t}/USD")
+            if s in by_ticker
+        }
+    )
+    special_series: dict[int, pd.DataFrame] = {}
+    if special_ids:
+        sp_bars = inputs.load_bars(conn, now, f.bars, asset_ids=special_ids, exclude=excl)
+        if not sp_bars.empty:
+            sp_acts = _map_chunk_actions(raw_acts, tickers_hist, all_assets, manual_acts, sp_bars)
+            for a, g in sp_bars.groupby("asset_id"):
+                aid = int(a)
+                if aid in assets.index:
+                    special_series[aid] = _adjusted(g, sp_acts.get(aid), now, settings)
+            del sp_acts
+        del sp_bars
+    bench_close: dict[int, pd.Series] = {
+        aid: s.set_index("date")["adj_close"] for aid, s in special_series.items()
+    }
+
+    def bench(cls: str, ticker: str) -> pd.Series | None:
+        sym = benchmark_for(cls, ticker, lc)
+        if sym is None:
+            return None
+        aid = by_ticker.get(sym, by_ticker.get(f"{sym}/USD"))
+        s = bench_close.get(aid) if aid is not None else None
+        if s is None:
+            raise RuntimeError(f"benchmark {sym} has no bars")
+        return s
 
     lo, hi = decision_time(since, f.build.run_et), decision_time(until, f.build.run_et)
-    v = settings.config.labels.version
+    v = lc.version
     written = 0
+    all_aids = [int(a) for a in assets.index]
+
     with conn.cursor() as cur:
         cur.execute("CREATE TEMP TABLE IF NOT EXISTS _labels_stage (LIKE labels "
                     "INCLUDING DEFAULTS) ON COMMIT PRESERVE ROWS")  # fmt: skip
         cur.execute("TRUNCATE _labels_stage")
+
+        for start in range(0, len(all_aids), chunk_size):
+            chunk_ids = all_aids[start : start + chunk_size]
+            chunk_bars = inputs.load_bars(conn, now, f.bars, asset_ids=chunk_ids, exclude=excl)
+            if chunk_bars.empty:
+                continue
+            chunk_acts = _map_chunk_actions(
+                raw_acts, tickers_hist, all_assets, manual_acts, chunk_bars
+            )
+            with cur.copy(f"COPY _labels_stage ({', '.join(COLS)}) FROM STDIN") as cp:
+                for a, g in chunk_bars.groupby("asset_id"):
+                    aid = int(a)
+                    if aid not in assets.index:
+                        continue
+                    s = _adjusted(g, chunk_acts.get(aid), now, settings)
+                    row_meta = assets.loc[aid]
+                    rows = asset_rows(
+                        s,
+                        bench(row_meta["asset_class"], row_meta["ticker"]),
+                        row_meta["asset_class"],
+                        pd.notna(row_meta["listed_until"]),
+                        settings,
+                    )
+                    rows = rows[(rows["decision_at"] >= lo) & (rows["decision_at"] <= hi)]
+                    for r in rows.itertuples(index=False):
+                        cp.write_row((r.decision_at, aid, LABEL_NAME, v, r.label, r.meta_target,
+                                      r.excess_ret, r.sigma, r.known_at, run_id))  # fmt: skip
+            written += _flush_stage(cur)
+            del chunk_bars, chunk_acts
+
+        # market_cash: the market_labels symbols vs cash, in their configured class
         with cur.copy(f"COPY _labels_stage ({', '.join(COLS)}) FROM STDIN") as cp:
-            for aid, s in series.items():
-                a = assets.loc[aid]
-                rows = asset_rows(s, bench(a["asset_class"], a["ticker"]), a["asset_class"],
-                                  pd.notna(a["listed_until"]), settings)  # fmt: skip
-                rows = rows[(rows["decision_at"] >= lo) & (rows["decision_at"] <= hi)]
-                for r in rows.itertuples(index=False):
-                    cp.write_row((r.decision_at, aid, LABEL_NAME, v, r.label, r.meta_target,
-                                  r.excess_ret, r.sigma, r.known_at, run_id))  # fmt: skip
-            # market_cash: the market_labels symbols vs cash, in their configured class
-            for cls, sym in settings.config.labels.market_labels.items():
+            for cls, sym in lc.market_labels.items():
                 aid = by_ticker.get(sym, by_ticker.get(f"{sym}/USD"))
-                if aid not in series:
+                if aid not in special_series:
                     continue
-                rows = asset_rows(series[aid], None, cls, pd.notna(assets.loc[aid, "listed_until"]),
-                                  settings)  # fmt: skip
+                rows = asset_rows(
+                    special_series[aid],
+                    None,
+                    cls,
+                    pd.notna(assets.loc[aid, "listed_until"]),
+                    settings,
+                )
                 rows = rows[(rows["decision_at"] >= lo) & (rows["decision_at"] <= hi)]
                 for r in rows.itertuples(index=False):
                     cp.write_row((r.decision_at, aid, MARKET_NAME, v, r.label, r.meta_target,
                                   r.excess_ret, r.sigma, r.known_at, run_id))  # fmt: skip
-        cur.execute(f"INSERT INTO labels ({', '.join(COLS)}) SELECT {', '.join(COLS)} "
-                    "FROM _labels_stage ON CONFLICT DO NOTHING")  # fmt: skip
-        written = cur.rowcount
+        written += _flush_stage(cur)
     conn.commit()
     return written
 

@@ -300,24 +300,32 @@ class PeriodicEncodingTransform:
             return empty
 
         u = self._scale_to_unit(rows, params)
-        encoded = self.encode_array(u)
+        u_clipped = np.where(np.isfinite(u), np.clip(u, 0.0, 1.0), np.nan)
+        n = len(rows)
+        n_channels = 2 * self.n_freqs
+        values = np.empty(n * n_channels, dtype=float)
         base_names = rows["feature_name"].astype(str)
+        name_parts: list[pd.Series] = []
 
-        frames: list[pd.DataFrame] = []
         for k in range(1, self.n_freqs + 1):
-            sin_df = rows.copy()
-            sin_df["feature_name"] = base_names + f"__sin_k{k}"
-            sin_df["value"] = encoded[:, 2 * (k - 1)]
-            sin_df["feature_version"] = version
-            frames.append(sin_df)
+            angle = u_clipped * (np.pi * k)
+            ch_sin = 2 * (k - 1)
+            values[ch_sin * n : (ch_sin + 1) * n] = np.sin(angle)
+            values[(ch_sin + 1) * n : (ch_sin + 2) * n] = np.cos(angle)
+            name_parts.append(base_names + f"__sin_k{k}")
+            name_parts.append(base_names + f"__cos_k{k}")
 
-            cos_df = rows.copy()
-            cos_df["feature_name"] = base_names + f"__cos_k{k}"
-            cos_df["value"] = encoded[:, 2 * (k - 1) + 1]
-            cos_df["feature_version"] = version
-            frames.append(cos_df)
-
-        return pd.concat(frames, ignore_index=True)
+        data: dict[str, Any] = {}
+        for col in rows.columns:
+            if col == "feature_name":
+                data[col] = pd.concat(name_parts, ignore_index=True)
+            elif col == "value":
+                data[col] = values
+            elif col == "feature_version":
+                data[col] = np.full(n * n_channels, version)
+            else:
+                data[col] = pd.concat([rows[col]] * n_channels, ignore_index=True)
+        return pd.DataFrame(data)
 
 
 # ---------------------------------------------------------------------------
@@ -859,21 +867,67 @@ class OhlcChartImageTransform:
             )
 
         # Fallback for single/arbitrary feature long-form series: fit scale from |diff|.
-        diffs_asset: list[Any] = []
-        diffs_val: list[float] = []
+        diff_assets: list[np.ndarray] = []
+        diff_vals: list[np.ndarray] = []
         for (asset, _feat), grp in train.groupby(["asset_id", "feature_name"], sort=False):
             ordered = grp.sort_values("asof", kind="mergesort")
             vals = ordered["value"].to_numpy(dtype=float)
             if len(vals) >= 2:
                 d = np.abs(np.diff(vals))
-                for dv in d:
-                    if np.isfinite(dv) and dv > 0.0:
-                        diffs_asset.append(asset)
-                        diffs_val.append(float(dv))
+                pos_d = d[np.isfinite(d) & (d > 0.0)]
+                if len(pos_d) > 0:
+                    diff_vals.append(pos_d)
+                    diff_assets.append(np.full(len(pos_d), asset, dtype=object))
+        if not diff_vals:
+            return self._fit_vol_caps(
+                np.empty(0, dtype=object),
+                np.empty(0, dtype=float),
+            )
         return self._fit_vol_caps(
-            np.asarray(diffs_asset, dtype=object),
-            np.asarray(diffs_val, dtype=float),
+            np.concatenate(diff_assets),
+            np.concatenate(diff_vals),
         )
+
+    def _stream_ohlcv_body_means(
+        self,
+        ohlcv: pd.DataFrame,
+        params: OhlcChartImageParams,
+    ) -> dict[tuple[Any, Any], float]:
+        """Stream per-asset OHLCV rendering and return only channel-1 body means."""
+        summaries: dict[tuple[Any, Any], float] = {}
+        if ohlcv.empty:
+            return summaries
+
+        has_vol = "volume" in ohlcv.columns
+        for asset, grp in ohlcv.groupby("asset_id", sort=False):
+            ordered = grp.sort_values("asof", kind="mergesort")
+            asofs = ordered["asof"].to_numpy()
+            opens = ordered["open"].to_numpy(dtype=float)
+            highs = ordered["high"].to_numpy(dtype=float)
+            lows = ordered["low"].to_numpy(dtype=float)
+            closes = ordered["close"].to_numpy(dtype=float)
+            volumes = (
+                ordered["volume"].to_numpy(dtype=float)
+                if has_vol
+                else np.zeros(len(ordered), dtype=float)
+            )
+            vol_cap = params.vol_cap_by_asset.get(asset, params.global_vol_cap)
+
+            for i in range(len(ordered)):
+                start = max(0, i - params.window + 1)
+                img = _render_ohlcv_window(
+                    opens[start : i + 1],
+                    highs[start : i + 1],
+                    lows[start : i + 1],
+                    closes[start : i + 1],
+                    volumes[start : i + 1],
+                    window=params.window,
+                    height=params.height,
+                    vol_cap=vol_cap,
+                    eps=params.eps,
+                )
+                summaries[(asofs[i], asset)] = float(img[1].mean())
+        return summaries
 
     def apply(self, rows: pd.DataFrame, params: OhlcChartImageParams) -> pd.Series:
         out = np.full(len(rows), np.nan, dtype=float)
@@ -893,8 +947,8 @@ class OhlcChartImageTransform:
             for col in self._OHLC_NAMES:
                 if col not in wide.columns:
                     wide[col] = np.nan
-            images = self.transform_ohlcv(wide, params)
-            summaries = {key: float(img[1].mean()) for key, img in images.items()}
+            summaries = self._stream_ohlcv_body_means(wide, params)
+            del wide
             asofs = rows["asof"].to_numpy()
             assets = rows["asset_id"].to_numpy()
             for i in range(len(rows)):

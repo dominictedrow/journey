@@ -6,9 +6,14 @@ from __future__ import annotations
 import numpy as np
 from sklearn.isotonic import IsotonicRegression
 
+TEMP_MIN = 1e-2
+TEMP_MAX = 1e2
+_LOG_T_MIN = float(np.log(TEMP_MIN))
+_LOG_T_MAX = float(np.log(TEMP_MAX))
+
 
 def fit_temperature(logits: np.ndarray, y: np.ndarray, max_iter: int = 100) -> float:
-    """The T > 0 minimizing NLL of softmax(logits / T) on (logits, y class index)."""
+    """The T in [1e-2, 1e2] minimizing NLL of softmax(logits / T) on (logits, y class index)."""
     import torch
 
     z = torch.as_tensor(np.asarray(logits, dtype=np.float64))
@@ -18,12 +23,16 @@ def fit_temperature(logits: np.ndarray, y: np.ndarray, max_iter: int = 100) -> f
 
     def closure():
         opt.zero_grad()
-        loss = torch.nn.functional.cross_entropy(z / log_t.exp(), t)
+        temp = log_t.clamp(_LOG_T_MIN, _LOG_T_MAX).exp()
+        loss = torch.nn.functional.cross_entropy(z / temp, t)
         loss.backward()
         return loss
 
     opt.step(closure)
-    return float(log_t.detach().exp())
+    val = float(log_t.detach().clamp(_LOG_T_MIN, _LOG_T_MAX).exp())
+    if not np.isfinite(val):
+        return 1.0
+    return float(np.clip(val, TEMP_MIN, TEMP_MAX))
 
 
 def apply_temperature(logits: np.ndarray, temp: float) -> np.ndarray:

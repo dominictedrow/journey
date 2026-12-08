@@ -49,7 +49,7 @@ from qt.features import catalog as catalog_mod
 from qt.features import cross_section, fundamentals, inputs, market, normalize, price, registry
 from qt.features import regime as regime_mod
 from qt.features.crypto import CryptoInputs
-from qt.features.events import EventInputs
+from qt.features.events import EventInputs, _build_membership_index
 from qt.features.inputs import ET
 from qt.features.regime import hmm
 
@@ -57,6 +57,40 @@ log = logging.getLogger("qt.features.build")
 
 NS_INF = np.iinfo(np.int64).max
 SECTOR_NONE = None
+
+
+class _MembershipIndex:
+    """Sorted ``released_at`` index over ``index_membership`` for O(log K) PIT lookups."""
+
+    __slots__ = ("_rel_ns", "_sets")
+
+    def __init__(self, rel_ns: np.ndarray, sets: list[frozenset[int]]) -> None:
+        self._rel_ns = rel_ns
+        self._sets = sets
+
+    @classmethod
+    def from_frame(cls, membership: pd.DataFrame | None) -> _MembershipIndex:
+        return cls(*_build_membership_index(membership))
+
+    def at_ns(self, asof_ns: int) -> frozenset[int]:
+        i = int(np.searchsorted(self._rel_ns, asof_ns, side="right")) - 1
+        return self._sets[i] if i >= 0 else frozenset()
+
+    def union_between(self, start_ns: int, end_ns: int) -> set[int]:
+        """All asset_ids that are members at any decision time in ``[start_ns, end_ns]``."""
+        if not len(self._rel_ns):
+            return set()
+        lo = max(int(np.searchsorted(self._rel_ns, start_ns, side="right")) - 1, 0)
+        hi = int(np.searchsorted(self._rel_ns, end_ns, side="right"))
+        if hi == 0:
+            return set()
+        # If start_ns is before the first release, start from index 0.
+        if self._rel_ns[0] > start_ns:
+            lo = 0
+        out: set[int] = set()
+        for s in self._sets[lo:hi]:
+            out.update(s)
+        return out
 
 
 # ---------------------------------------------------------------- inputs
@@ -89,20 +123,132 @@ def _is_fred(name: str) -> bool:
         and "^" not in name and "=" not in name  # fmt: skip
 
 
+def lookback_since(since: date, cfg: FeaturesCfg, sessions: np.ndarray) -> date | None:
+    """Earliest bar date needed for full feature warmup on a bounded ``since..until`` build.
+
+    Covers ``normalize.z_window`` warm-up sessions before ``since`` PLUS the longest per-asset /
+    breadth / market rolling window before warm-up, and ``fundamentals.split_guard_years``.
+    Returns ``None`` when ``since`` is close enough to the start of the calendar to need full
+    history.
+    """
+    max_asset_win = max(
+        max(cfg.price.returns),
+        cfg.price.momentum.long,
+        max(cfg.price.rvol),
+        max(cfg.price.max_dd),
+        cfg.price.sma.slow,
+        max(cfg.price.beta),
+        cfg.price.ou.window,
+        cfg.price.hurst.window,
+        cfg.price.macd.slow * cfg.price.macd.trunc_spans,
+    )
+    max_market_win = max(
+        cfg.market.z_window,
+        cfg.build.breadth.sma,
+        cfg.build.breadth.hl,
+        cfg.regime.stress.z_window,
+    )
+    needed_sessions = cfg.normalize.z_window + max(max_asset_win, max_market_win) + 15
+    s_before = sessions[sessions < np.datetime64(since, "D")]
+    if len(s_before) < needed_sessions:
+        return None
+    by_sess = pd.Timestamp(s_before[-needed_sessions]).date()
+    by_split = since - timedelta(days=int(math.ceil(cfg.fundamentals.split_guard_years * 366)) + 30)
+    return min(by_sess, by_split)
+
+
+def _context_and_market_tickers(cfg: FeaturesCfg) -> set[str]:
+    tks = set(cfg.market.tickers.values()) | {t for pair in cfg.market.ratios for t in pair}
+    tks.update(cfg.price.bench.values())
+    tks.update(v for v in cfg.price.corr.series.values() if not _is_fred(v))
+    return tks
+
+
+def _hmm_tickers(cfg: FeaturesCfg) -> set[str]:
+    tk = cfg.market.tickers
+    return {tk["spy"], tk["vix"], tk["vix3m"]}
+
+
 def load_inputs(
-    conn: psycopg.Connection, settings: Settings, until: datetime, cat: catalog_mod.Catalog
+    conn: psycopg.Connection,
+    settings: Settings,
+    until: datetime,
+    cat: catalog_mod.Catalog,
+    *,
+    since: date | None = None,
+    warm: date | None = None,
 ) -> BuildInputs:
     f = settings.config.features
     t0 = time.monotonic()
     assets = inputs.load_assets(conn)
+    membership = inputs.load_membership(conn, until, f.cross_section.index_code)
     excl = inputs.bar_exclusions(conn, settings.config.collect.identity_overrides)
-    bars = inputs.load_bars(conn, until, f.bars, exclude=excl)
+
+    bar_since_date = lookback_since(since, f, _sessions()) if since is not None else None
+    if since is not None:
+        mem_idx = _MembershipIndex.from_frame(membership)
+        t_until_ns = int(pd.Timestamp(until).tz_convert(UTC).as_unit("ns").value)
+        t_warm_ns = int(decision_time(warm or since, f.build.run_et).as_unit("ns").value)
+        t_since_ns = int(decision_time(since, f.build.run_et).as_unit("ns").value)
+        warm_eq = mem_idx.union_between(t_warm_ns, t_until_ns)
+        since_eq = mem_idx.union_between(t_since_ns, t_until_ns)
+
+        non_eq_classes = set(f.build.asset_classes) - {"equity"}
+        ctx_tks = _context_and_market_tickers(f)
+        needed_mask = (
+            assets["asset_id"].isin(warm_eq)
+            | assets["asset_class"].isin(non_eq_classes)
+            | assets["ticker"].isin(ctx_tks)
+        )
+        needed_ids = assets.loc[needed_mask, "asset_id"].astype(int).tolist()
+        hmm_ids = set(
+            assets.loc[assets["ticker"].isin(_hmm_tickers(f)), "asset_id"].astype(int).tolist()
+        )
+
+        if bar_since_date is not None:
+            bar_since_dt = datetime(
+                bar_since_date.year, bar_since_date.month, bar_since_date.day, tzinfo=UTC
+            )
+            non_hmm_ids = [a for a in needed_ids if a not in hmm_ids]
+            parts = []
+            if hmm_ids:
+                parts.append(
+                    inputs.load_bars(conn, until, f.bars, asset_ids=sorted(hmm_ids), exclude=excl)
+                )
+            if non_hmm_ids:
+                parts.append(
+                    inputs.load_bars(
+                        conn, until, f.bars, asset_ids=non_hmm_ids, since=bar_since_dt, exclude=excl
+                    )
+                )
+            bars = (
+                pd.concat(parts, ignore_index=True)
+                if parts
+                else inputs.load_bars(conn, until, f.bars, asset_ids=[], exclude=excl)
+            )
+        else:
+            bars = inputs.load_bars(conn, until, f.bars, asset_ids=needed_ids, exclude=excl)
+
+        eq_mask = (
+            (assets["asset_class"] == "equity")
+            & assets["cik"].notna()
+            & assets["asset_id"].isin(since_eq)
+        )
+        eq_ids = assets.loc[eq_mask, "asset_id"].astype(int).tolist()
+    else:
+        bars = inputs.load_bars(conn, until, f.bars, exclude=excl)
+        eq = assets[(assets["asset_class"] == "equity") & assets["cik"].notna()]["asset_id"]
+        eq_ids = eq.astype(int).tolist()
+
     actions = inputs.mapped_corp_actions(conn, until, bars, f.adjust.manual)
     earnings = inputs.load_earnings(conn, until, bars)
-    eq = assets[(assets["asset_class"] == "equity") & assets["cik"].notna()]["asset_id"]
-    facts = inputs.load_fundamentals(conn, until, fundamentals.tags_used(f.fundamentals),
-                                     asset_ids=eq.astype(int).tolist())  # fmt: skip
-    membership = inputs.load_membership(conn, until, f.cross_section.index_code)
+    facts = (
+        inputs.load_fundamentals(
+            conn, until, fundamentals.tags_used(f.fundamentals), asset_ids=eq_ids
+        )
+        if eq_ids
+        else inputs_empty_facts()
+    )
     macro = inputs.load_macro(conn, macro_series(cat, f), until, f.market.macro_fixes)
     syms = f.market.crypto.symbols
     cx = CryptoInputs(
@@ -121,6 +267,7 @@ def load_inputs(
     )  # fmt: skip
     log.info("build_inputs_loaded", extra={"bars": len(bars), "facts": len(facts),
                                            "macro": len(macro),
+                                           "lookback_since": str(bar_since_date),
                                            "secs": round(time.monotonic() - t0, 1)})  # fmt: skip
     return out
 
@@ -151,6 +298,40 @@ class Prepared:
         self.cls = a["asset_class"].to_dict()
         self.sector = a["gics_sector"].where(a["gics_sector"].notna(), None).to_dict()
         self.ticker = a["ticker"].to_dict()
+        self._by_ticker: dict[str, list[int]] = {}
+        for aid, tk in self.ticker.items():
+            self._by_ticker.setdefault(tk, []).append(int(aid))
+        self._last_bar: dict[int, date] = {
+            aid: g["date"].max() for aid, g in self.bars.items() if not g.empty
+        }
+
+    def asset_for_ticker(self, ticker: str) -> int | None:
+        """The asset currently (or most recently) trading as ``ticker``."""
+        ids = self._by_ticker.get(ticker)
+        if not ids:
+            return None
+        best_aid: int | None = None
+        best_d: date | None = None
+        for aid in ids:
+            d = self._last_bar.get(aid)
+            if d is not None and (best_d is None or d > best_d):
+                best_d = d
+                best_aid = aid
+        return best_aid
+
+    def release(self, aid: int) -> None:
+        """Free per-asset raw frames once transformed into ``AssetGrid``."""
+        self.bars.pop(aid, None)
+        self.actions.pop(aid, None)
+        self.earn.pop(aid, None)
+        self.facts.pop(aid, None)
+
+    def clear(self) -> None:
+        """Free all remaining per-asset raw frames."""
+        self.bars.clear()
+        self.actions.clear()
+        self.earn.clear()
+        self.facts.clear()
 
     def frame(self, aid: int, cfg: FeaturesCfg, ctx=None, sessions=None,
               with_facts: bool = False) -> price.PriceFrame | None:  # fmt: skip
@@ -198,7 +379,7 @@ def context_series(prep: Prepared, cfg: FeaturesCfg, sessions) -> dict[str, dict
                                    "released_at": m["released_at"]})  # fmt: skip
                 cache[name] = price.CtxSeries(fr.dropna(subset=["value"]), kind="diff")
             else:
-                aid = asset_for_ticker(prep.inp, name)
+                aid = prep.asset_for_ticker(name)
                 fr = prep.close_frame(aid, cfg, sessions) if aid is not None else \
                     pd.DataFrame(columns=["date", "value", "released_at"])  # fmt: skip
                 cache[name] = price.CtxSeries(fr)
@@ -235,11 +416,13 @@ def _suffix_min(a: np.ndarray) -> np.ndarray:
     return np.minimum.accumulate(a[::-1], axis=0)[::-1]
 
 
-def resolve(values: pd.DataFrame, ready: pd.DataFrame, t: np.ndarray) -> np.ndarray:
+def resolve(
+    values: pd.DataFrame, ready: pd.DataFrame, t: np.ndarray, *, dtype=np.float64
+) -> np.ndarray:
     """Per decision time and column: the newest row whose ready time is <= T (NaN if none)."""
     v = values.to_numpy(dtype=float)
     r = _suffix_min(ready.to_numpy(dtype="int64"))
-    out = np.full((len(t), v.shape[1]), np.nan)
+    out = np.full((len(t), v.shape[1]), np.nan, dtype=dtype)
     for j in range(v.shape[1]):
         i = np.searchsorted(r[:, j], t, side="right") - 1
         ok = i >= 0
@@ -264,7 +447,7 @@ class AssetGrid:
     asset_id: int
     asset_class: str
     keys: list[tuple[str, int]]
-    vals: np.ndarray  # float64 [n_active, n_keys]
+    vals: np.ndarray  # float32 [n_active, n_keys]
     active: np.ndarray  # bool [n_t]
     pos: np.ndarray  # int [n_t]: row of vals for an active grid time
 
@@ -289,7 +472,7 @@ def asset_grid(frame: price.PriceFrame, aid: int, cls: str, cat: catalog_mod.Cat
     act = active_mask(frame, grid, cfg.build.max_bar_age_days)
     if cls != "crypto":
         act &= grid.session
-    vals = resolve(values, ready, grid.t[act])
+    vals = resolve(values, ready, grid.t[act], dtype=np.float32)
     return AssetGrid(aid, cls, keys, vals, act, np.cumsum(act) - 1)
 
 
@@ -297,6 +480,7 @@ def asset_grid(frame: price.PriceFrame, aid: int, cls: str, cat: catalog_mod.Cat
 def breadth_inputs(
     closes: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]],
     membership: pd.DataFrame, sessions: np.ndarray, cfg: FeaturesCfg,
+    *, mem_idx: _MembershipIndex | None = None,
 ) -> pd.DataFrame:  # fmt: skip
     """``market.breadth_table`` over the index members (membership as of each session's T)."""
     if not closes:
@@ -307,14 +491,18 @@ def breadth_inputs(
     idx = c.index.to_numpy(dtype="datetime64[D]")
     idx = idx[np.isin(idx, sessions)]
     c, r = c.loc[idx], r.reindex(idx)
-    mem = pd.DataFrame(False, index=c.index, columns=c.columns)
-    snaps = membership.sort_values("released_at")
-    for d in c.index:
-        t = decision_time(pd.Timestamp(d).date(), cfg.build.run_et)
-        ids = inputs.members_at(snaps, t.to_pydatetime())
-        cols = [a for a in ids if a in mem.columns]
-        if cols:
-            mem.loc[d, cols] = True
+    if mem_idx is None:
+        mem_idx = _MembershipIndex.from_frame(membership)
+    col_to_j = {int(a): j for j, a in enumerate(c.columns)}
+    mem_arr = np.zeros((len(c.index), len(c.columns)), dtype=bool)
+    for row_i, d in enumerate(c.index):
+        t_ns = int(decision_time(pd.Timestamp(d).date(), cfg.build.run_et).as_unit("ns").value)
+        ids = mem_idx.at_ns(t_ns)
+        for a in ids:
+            j = col_to_j.get(a)
+            if j is not None:
+                mem_arr[row_i, j] = True
+    mem = pd.DataFrame(mem_arr, index=c.index, columns=c.columns, copy=False)
     b = cfg.build.breadth
     return market.breadth_table(c, r, mem, sma=b.sma, hl=b.hl)
 
@@ -349,7 +537,7 @@ def ensure_fits(
     sessions = _sessions()
     ms = inputs.MacroState(inp.macro)
     prep = Prepared(inp)
-    prices = market_prices(prep, f, sessions)
+    prices = market.index_prices(market_prices(prep, f, sessions))
     end = pd.Timestamp(until).tz_convert(ET).date()
     new: list[dict] = []
     prev: hmm.HmmFit | None = None
@@ -435,7 +623,7 @@ def market_prices(prep: Prepared, cfg: FeaturesCfg, sessions) -> dict[str, pd.Da
     tks = set(cfg.market.tickers.values()) | {t for pair in cfg.market.ratios for t in pair}
     out = {}
     for tk in sorted(tks):
-        aid = asset_for_ticker(prep.inp, tk)
+        aid = prep.asset_for_ticker(tk)
         if aid is None:
             log.warning("market_ticker_missing", extra={"ticker": tk})
             continue
@@ -625,10 +813,6 @@ def build(
     if selected is not None:
         log.info("build_selection", extra={"keys": len(selected), "of": len(cat.keys()),
                                            "regime_rows": "skipped"})  # fmt: skip
-    t_until = decision_time(until, f.build.run_et)
-    if inp is None:
-        inp = load_inputs(conn, settings, t_until.to_pydatetime(), cat)
-        inp.fits = load_fits(conn, f.regime.version, t_until.to_pydatetime())
     sessions = _sessions()
     res = BuildResult(since, until)
 
@@ -639,32 +823,70 @@ def build(
     grid = Grid.build(since, until, f.build.run_et, cal)
     wgrid = Grid.build(warm, until, f.build.run_et, cal)
 
-    # -- assets
+    t_until = decision_time(until, f.build.run_et)
+    owned_inp = inp is None
+    if inp is None:
+        inp = load_inputs(
+            conn, settings, t_until.to_pydatetime(), cat, since=since, warm=warm
+        )
+        inp.fits = load_fits(conn, f.regime.version, t_until.to_pydatetime())
+
+    # -- assets & pre-indexed market prices
+    mem_idx = _MembershipIndex.from_frame(inp.membership)
+    since_members = mem_idx.union_between(int(grid.t[0]), int(grid.t[-1]))
+    warm_members = mem_idx.union_between(int(wgrid.t[0]), int(wgrid.t[-1]))
+
     prep = Prepared(inp)
     ctx = context_series(prep, f, sessions)
+    prices = market.index_prices(market_prices(prep, f, sessions))
+    if owned_inp:
+        # Release duplicate top-level frames once Prepared owns the per-asset slices.
+        inp.bars = inp.bars.iloc[0:0]
+        inp.actions = inp.actions.iloc[0:0]
+        inp.facts = inp.facts.iloc[0:0]
+
     grids: list[AssetGrid] = []
     closes: dict[int, tuple] = {}
     t0 = time.monotonic()
-    spx = set(inp.membership["asset_id"].dropna().astype(int))
     for aid, cls in prep.cls.items():
         aid = int(aid)
         if cls not in f.build.asset_classes or aid not in prep.bars:
+            prep.release(aid)
             continue
-        frame = prep.frame(aid, f, ctx=ctx[cls], sessions=sessions,
-                           with_facts=(cls == "equity"))  # fmt: skip
-        if frame is None:
-            continue
-        if cls == "equity" and aid in spx:
-            closes[aid] = (frame.dates, frame.close, frame.ready_ns)
-        g = asset_grid(frame, aid, cls, cat, grid, f)
-        if g.active.any():
-            grids.append(g)
+        if cls == "equity":
+            in_since = aid in since_members
+            in_warm = aid in warm_members
+            if not in_since and not in_warm:
+                prep.release(aid)
+                continue
+            if not in_since:
+                frame = prep.frame(aid, f, sessions=sessions, with_facts=False)
+                if frame is not None:
+                    closes[aid] = (frame.dates, frame.close, frame.ready_ns)
+                prep.release(aid)
+                continue
+            frame = prep.frame(aid, f, ctx=ctx[cls], sessions=sessions, with_facts=True)
+            if frame is not None:
+                if in_warm:
+                    closes[aid] = (frame.dates, frame.close, frame.ready_ns)
+                g = asset_grid(frame, aid, cls, cat, grid, f)
+                if g.active.any():
+                    grids.append(g)
+            prep.release(aid)
+        else:
+            frame = prep.frame(aid, f, ctx=ctx[cls], sessions=sessions, with_facts=False)
+            if frame is not None:
+                g = asset_grid(frame, aid, cls, cat, grid, f)
+                if g.active.any():
+                    grids.append(g)
+            prep.release(aid)
+    prep.clear()
     log.info("build_assets_done", extra={"assets": len(grids),
                                          "secs": round(time.monotonic() - t0, 1)})  # fmt: skip
 
     # -- market inputs
-    prices = market_prices(prep, f, sessions)
-    breadth = breadth_inputs(closes, inp.membership, sessions, f)
+    breadth = breadth_inputs(closes, inp.membership, sessions, f, mem_idx=mem_idx)
+    closes.clear()
     events = EventInputs(fomc=inp.fomc, cpi=inp.cpi, earnings=inp.earnings,
                          membership=inp.membership)  # fmt: skip
     hin = hmm.HmmInputs(inp.fits, f.market, f.regime.hmm)
@@ -680,9 +902,24 @@ def build(
     groups = {s.key: s.group for s in cat.all()}
     w = Writer(conn, run_id, f.build.write_batch_rows,
                f.build.compress if compress is None else compress, groups, selected)  # fmt: skip
+
+    # Preallocate reusable 2D numpy panel slice for cross-sectional equity features.
+    eq_grids = [g for g in grids if g.asset_class == "equity"]
+    other_grids = [g for g in grids if g.asset_class != "equity"]
+    uniform_eq = bool(eq_grids) and all(g.keys == eq_grids[0].keys for g in eq_grids)
+    if uniform_eq:
+        eq_col_names = [k[0] for k in eq_grids[0].keys]
+        panel_buf = np.empty((len(eq_grids), len(eq_col_names)), dtype=np.float64)
+        panel_aids = np.empty(len(eq_grids), dtype=np.int64)
+    else:
+        eq_col_names = []
+        panel_buf = np.empty((0, 0), dtype=np.float64)
+        panel_aids = np.empty(0, dtype=np.int64)
+
     last_month = None
     for wi, d in enumerate(wgrid.days):
-        t = pd.Timestamp(int(wgrid.t[wi]), tz=UTC)
+        t_ns = int(wgrid.t[wi])
+        t = pd.Timestamp(t_ns, tz=UTC)
         session = bool(wgrid.session[wi])
         ms.advance(t)
         m = market.MarketState(asof=t, macro=ms, prices=prices, sessions=sessions, cfg=f.market,
@@ -693,7 +930,7 @@ def build(
         if session:
             for k in hist:
                 hist[k].append(mv.get(k, math.nan))
-        gi = by_t.get(int(wgrid.t[wi]))
+        gi = by_t.get(t_ns)
         if gi is None:
             continue  # warm-up
         iso = t.isoformat()
@@ -710,24 +947,50 @@ def build(
                 w.add_regime(regime_mod.regime_row(m, f.market, f.regime))
                 res.regime_rows += 1
         # -- assets at T
-        members = inputs.members_at(inp.membership, t.to_pydatetime()) if session else set()
-        panel_rows = {}
-        for g in grids:
-            if not g.active[gi]:
-                continue
-            if g.asset_class == "equity" and g.asset_id not in members:
-                continue
-            row = g.row(gi)
-            w.add(iso, g.asset_id, g.keys, row)
-            if g.asset_class == "equity":
-                panel_rows[g.asset_id] = dict(zip((k[0] for k in g.keys), row, strict=True))
-        if session and panel_rows and cat.xs:
-            vals = pd.DataFrame.from_dict(panel_rows, orient="index").astype(float)
-            panel = cross_section.Panel(vals, sectors, f.cross_section)
-            xs = cross_section.compute(panel, cat.xs)
-            xkeys = list(xs.columns)
-            for aid, r in zip(xs.index, xs.to_numpy(), strict=True):
-                w.add(iso, int(aid), xkeys, r)
+        members = mem_idx.at_ns(t_ns) if session else frozenset()
+        if uniform_eq:
+            n_eq = 0
+            if session and members:
+                for g in eq_grids:
+                    if g.active[gi] and g.asset_id in members:
+                        row = g.row(gi)
+                        w.add(iso, g.asset_id, g.keys, row)
+                        panel_aids[n_eq] = g.asset_id
+                        panel_buf[n_eq] = row
+                        n_eq += 1
+            for g in other_grids:
+                if g.active[gi]:
+                    w.add(iso, g.asset_id, g.keys, g.row(gi))
+            if session and n_eq and cat.xs:
+                vals = pd.DataFrame(
+                    panel_buf[:n_eq],
+                    index=pd.Index(panel_aids[:n_eq]),
+                    columns=eq_col_names,
+                    copy=False,
+                )
+                panel = cross_section.Panel(vals, sectors, f.cross_section)
+                xs = cross_section.compute(panel, cat.xs)
+                xkeys = list(xs.columns)
+                for aid, r in zip(xs.index, xs.to_numpy(), strict=True):
+                    w.add(iso, int(aid), xkeys, r)
+        else:
+            panel_rows = {}
+            for g in grids:
+                if not g.active[gi]:
+                    continue
+                if g.asset_class == "equity" and g.asset_id not in members:
+                    continue
+                row = g.row(gi)
+                w.add(iso, g.asset_id, g.keys, row)
+                if g.asset_class == "equity":
+                    panel_rows[g.asset_id] = dict(zip((k[0] for k in g.keys), row, strict=True))
+            if session and panel_rows and cat.xs:
+                vals = pd.DataFrame.from_dict(panel_rows, orient="index").astype(float)
+                panel = cross_section.Panel(vals, sectors, f.cross_section)
+                xs = cross_section.compute(panel, cat.xs)
+                xkeys = list(xs.columns)
+                for aid, r in zip(xs.index, xs.to_numpy(), strict=True):
+                    w.add(iso, int(aid), xkeys, r)
     w.flush()
     res.rows_offered, res.rows_written = w.offered, w.written
     res.nan_rate = w.nan_rate()

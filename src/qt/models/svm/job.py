@@ -97,7 +97,9 @@ def fit(conn: psycopg.Connection, settings: Settings, asof: datetime,
     holdout = settings.config.validation.holdout
     df = labeled(conn, settings, asof)
     decision = pd.to_datetime(df["released_at"], utc=True).dt.tz_convert(ET).dt.date
-    df = df[(decision < holdout.start).to_numpy()].reset_index(drop=True)  # D-063
+    known = pd.to_datetime(df["known_at"], utc=True).dt.tz_convert(ET).dt.date
+    pre_holdout = ((decision < holdout.start) & (known < holdout.start)).to_numpy()
+    df = df[pre_holdout].reset_index(drop=True)  # D-063
     y = df["label"].to_numpy(dtype=np.float32)
     if len(df) == 0 or y.min() == y.max():
         raise RuntimeError(f"svm fit at {asof}: {len(df)} labeled rows, need both classes")

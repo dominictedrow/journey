@@ -234,7 +234,94 @@ def test_no_interpolation_when_ticks_missing() -> None:
     assert (df["poly_tariffs_trade_available"] == 0.0).all()
     assert df["poly_tariffs_trade_prob"].isna().all()
     assert (df["poly_tariffs_trade_dp_1d"] == 0.0).all()
+    assert (df["poly_tariffs_trade_log_vol"] == 0.0).all()
     assert list(df.columns) == feature_names(["tariffs_trade"])
+
+
+def test_volume_usd_mutation_does_not_change_selection_or_log_vol() -> None:
+    """Mutable scrape-time volume_usd must never affect contract selection or poly_*_log_vol."""
+    markets_a = pd.DataFrame(
+        [
+            {
+                "market_id": "m_a",
+                "bucket": "fed_policy",
+                "yes_token_id": "tok_a",
+                "created_at": _day(-5),
+                "end_date": _day(20),
+                "resolved_at": None,
+                "volume_usd": 10_000.0,
+            },
+            {
+                "market_id": "m_b",
+                "bucket": "fed_policy",
+                "yes_token_id": "tok_b",
+                "created_at": _day(-3),
+                "end_date": _day(20),  # same end_date -> tie broken by (created_at, market_id)
+                "resolved_at": None,
+                "volume_usd": 99_000_000.0,
+            },
+        ]
+    )
+    markets_b = markets_a.copy()
+    markets_b.loc[markets_b["market_id"] == "m_a", "volume_usd"] = 500_000_000.0
+    markets_b.loc[markets_b["market_id"] == "m_b", "volume_usd"] = 1.0
+
+    ticks = pd.DataFrame(
+        [
+            {"yes_token_id": "tok_a", "ts": _day(0), "prob": 0.30, "released_at": _day(0)},
+            {"yes_token_id": "tok_a", "ts": _day(1), "prob": 0.35, "released_at": _day(1)},
+            {"yes_token_id": "tok_b", "ts": _day(0), "prob": 0.70, "released_at": _day(0)},
+            {"yes_token_id": "tok_b", "ts": _day(1), "prob": 0.75, "released_at": _day(1)},
+        ]
+    )
+    asofs = [_day(0), _day(1)]
+    df_a = build_bucket_features(markets_a, ticks, asofs, ["fed_policy"])
+    df_b = build_bucket_features(markets_b, ticks, asofs, ["fed_policy"])
+    pd.testing.assert_frame_equal(df_a, df_b)
+    # Deterministic tie-break picks m_a (earlier created_at) and log_vol = log1p(pit_tick_count)
+    assert np.isclose(df_a["poly_fed_policy_prob"].iloc[0], 0.30)
+    assert np.isclose(df_a["poly_fed_policy_prob"].iloc[1], 0.35)
+    assert np.isclose(df_a["poly_fed_policy_log_vol"].iloc[0], np.log1p(1.0))
+    assert np.isclose(df_a["poly_fed_policy_log_vol"].iloc[1], np.log1p(2.0))
+
+
+def test_future_ticks_do_not_leak_into_log_vol() -> None:
+    """Ticks with ts > asof or released_at > asof must not affect poly_*_log_vol at asof."""
+    markets = pd.DataFrame(
+        [
+            {
+                "market_id": "m1",
+                "bucket": "fiscal_shutdown",
+                "yes_token_id": "tok1",
+                "created_at": _day(-5),
+                "end_date": _day(30),
+                "resolved_at": None,
+                "volume_usd": 50_000.0,
+            }
+        ]
+    )
+    base_ticks = pd.DataFrame(
+        [
+            {"yes_token_id": "tok1", "ts": _day(0), "prob": 0.40, "released_at": _day(0)},
+        ]
+    )
+    future_ticks = pd.concat(
+        [
+            base_ticks,
+            pd.DataFrame(
+                [
+                    {"yes_token_id": "tok1", "ts": _day(1), "prob": 0.50, "released_at": _day(1)},
+                    {"yes_token_id": "tok1", "ts": _day(2), "prob": 0.60, "released_at": _day(0)},
+                    {"yes_token_id": "tok1", "ts": _day(0), "prob": 0.70, "released_at": _day(2)},
+                ]
+            ),
+        ],
+        ignore_index=True,
+    )
+    df_base = build_bucket_features(markets, base_ticks, [_day(0)], ["fiscal_shutdown"])
+    df_fut = build_bucket_features(markets, future_ticks, [_day(0)], ["fiscal_shutdown"])
+    pd.testing.assert_frame_equal(df_base, df_fut)
+    assert np.isclose(df_base["poly_fiscal_shutdown_log_vol"].iloc[0], np.log1p(1.0))
 
 
 # ---------------------------------------------------------------- DB / Migration 016 tests
