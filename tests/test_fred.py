@@ -191,8 +191,17 @@ def test_fred_one_series_failing_is_isolated(env):
     kw, fake = env
     fake.fail.add("BADSER")
     out = run_collector(FredCollector(series=["BADSER", "CPIAUCSL"]), **kw)
-    assert out.status == "failed" and "BADSER" in out.error
+    assert out.status == "ok", out.error
+    assert "BADSER" in out.result.cursor["failed"]
     assert len(_rows(kw, "CPIAUCSL")) == 4  # the healthy series still landed
+
+
+@pytest.mark.db
+def test_fred_all_series_failing_exceeds_budget(env):
+    kw, fake = env
+    fake.fail.update({"BADSER", "CPIAUCSL"})
+    out = run_collector(FredCollector(series=["BADSER", "CPIAUCSL"]), **kw)
+    assert out.status == "failed" and "BADSER" in out.error
 
 
 @pytest.mark.db

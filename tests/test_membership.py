@@ -225,19 +225,24 @@ def test_membership_collect_end_to_end(env):
     assert assets["SPX:OLD:2015-12-31"][1] == fake.ids["OLD"]
     cc = (tmp / "cc.md").read_text()
     assert "Only in fja05680 (0)" in cc and "Only in Wikipedia (1): CA" in cc
+    assert out.result.cursor["fja_backfilled"] is True
 
-    # next week, same constituents: nothing is stored again (D-031); asset rows are stable
+    # next week, same constituents: nothing is stored again (D-031); fja CSV is NOT re-downloaded
+    calls_after_first = len(router.calls)
     out = run_collector(MembershipCollector(clock=lambda: t0 + timedelta(days=7),
                                             alpaca=lambda ctx: fake), **kw)  # fmt: skip
     assert out.status == "ok" and out.result.rows == {"index_membership": 0}
     assert out.result.cursor["snapshot_unchanged"] is True
+    assert not any("fja05680" in u for u in router.calls[calls_after_first:])
     with kw["connect"]() as cx:
         assert cx.execute("SELECT count(*) FROM assets").fetchone()[0] == 6
 
-    # the week after, CA leaves the index: the changed snapshot is stored
+    # the week after, CA leaves the index: only [wiki_now] is inserted; fja CSV still not fetched
+    calls_after_second = len(router.calls)
     wiki_key = kw["settings"].config.collect.membership.wikipedia_url.replace("%26", "&")
     router.routes[wiki_key] = wiki_html(["AAA", "META", "NEW1"])
     out = run_collector(MembershipCollector(clock=lambda: t0 + timedelta(days=14),
                                             alpaca=lambda ctx: fake), **kw)  # fmt: skip
     assert out.status == "ok" and out.result.rows == {"index_membership": 3}
     assert out.result.cursor["snapshot_unchanged"] is False
+    assert not any("fja05680" in u for u in router.calls[calls_after_second:])

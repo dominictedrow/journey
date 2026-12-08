@@ -1,13 +1,15 @@
+from contextlib import contextmanager
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 
 from qt.db import backup
 from qt.db.conn import connect
 
-pytestmark = [pytest.mark.db, pytest.mark.slow]
 
-
+@pytest.mark.db
+@pytest.mark.slow
 def test_backup_roundtrip(settings, db, backup_db_name, tmp_path):
     with connect(settings, "primary", db) as c:
         aid = c.execute(
@@ -49,6 +51,8 @@ def test_backup_roundtrip(settings, db, backup_db_name, tmp_path):
         assert hts == {"raw_prices", "features", "predictions", "labels"}
 
 
+@pytest.mark.db
+@pytest.mark.slow
 def test_rows_written_during_the_dump_are_not_a_mismatch(settings, db, backup_db_name, tmp_path,
                                                          monkeypatch):  # fmt: skip
     """A write that commits while pg_dump runs (S22: the 8-K backfill) is in neither side."""
@@ -66,6 +70,8 @@ def test_rows_written_during_the_dump_are_not_a_mismatch(settings, db, backup_db
     assert res.row_counts["assets"] == 0
 
 
+@pytest.mark.db
+@pytest.mark.slow
 def test_refuses_same_cluster(settings, db, tmp_path, monkeypatch):
     # Point "backup" at the primary port: the system_identifier guard must stop the drop.
     same = settings.config.db.model_copy(update={"backup_port": settings.config.db.port})
@@ -88,3 +94,32 @@ def test_prune_ignores_appledouble(tmp_path):
     (tmp_path / "._qt_20261101.dump").write_bytes(b"x")
     doomed = backup.prune(tmp_path, keep=2)
     assert [p.name for p in doomed] == ["qt_20261101.dump"]
+
+
+@pytest.mark.parametrize("push_enabled", [False, True])
+def test_backup_ok_push_is_gated(settings, tmp_path, monkeypatch, push_enabled):
+    pushed: list[tuple[object, ...]] = []
+    alerts_cfg = settings.config.app.alerts.model_copy(update={"backup_ok_push": push_enabled})
+    app_cfg = settings.config.app.model_copy(update={"alerts": alerts_cfg})
+    cfg = settings.config.model_copy(update={"app": app_cfg})
+    patched_settings = type(settings)(settings.profile, cfg, settings.secrets, settings.config_hash)
+
+    fake_res = backup.BackupResult(
+        dump_file=tmp_path / "qt_20261125.dump",
+        dump_bytes=2_500_000,
+        row_counts={"assets": 10},
+    )
+
+    @contextmanager
+    def fake_run_context(stage, s, connect):
+        yield SimpleNamespace(run_id="20261125T2100Z-backup-abcd", status="ok", note=None)
+
+    monkeypatch.setattr("qt.common.runs.run_context", fake_run_context)
+    monkeypatch.setattr(backup, "run_backup", lambda s: fake_res)
+    monkeypatch.setattr(backup, "_record", lambda *a, **k: None)
+    monkeypatch.setattr(backup.alerts, "alert", lambda *a, **k: pushed.append(a) or True)
+
+    assert backup.backup_job(patched_settings, connect=lambda: None) is True
+    assert len(pushed) == (1 if push_enabled else 0)
+    if push_enabled:
+        assert pushed[0][0] == "info" and pushed[0][1] == "backup_ok"

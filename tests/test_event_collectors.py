@@ -157,6 +157,34 @@ def test_corp_actions_backfill_then_window(env):
     ]
 
 
+@pytest.mark.db
+def test_corp_actions_batch_error_isolation(env):
+    kw, _ = env
+    kw = _with(kw, corp_actions={"symbols_per_request": 1})
+
+    class FlakyCA(FakeCA):
+        def __init__(self, fail_syms):
+            super().__init__()
+            self.fail_syms = fail_syms
+
+        def corporate_actions(self, symbols, start, end, limit):
+            if set(symbols) & self.fail_syms:
+                raise RuntimeError("alpaca batch blip")
+            return super().corporate_actions(symbols, start, end, limit)
+
+    # 1 of 2 batches fails: AAA succeeds and is marked done; SPY is NOT marked done.
+    col = CorpActionsCollector(clock=lambda: NOW, alpaca=lambda ctx: FlakyCA({"SPY"}))
+    out = run_collector(col, **kw)
+    assert out.status == "ok", out.error
+    assert out.result.cursor["symbols_done"] == ["AAA"]
+    assert out.result.cursor["failed_batches"] == 1
+
+    # All batches failing -> collector fails.
+    col_all = CorpActionsCollector(clock=lambda: NOW, alpaca=lambda ctx: FlakyCA({"AAA", "SPY"}))
+    out_all = run_collector(col_all, **kw)
+    assert out_all.status == "failed" and "corporate actions batches failed" in out_all.error
+
+
 # ---------------------------------------------------------------- Congress
 def bill(num, title, intro, latest, ctype="HR"):
     return {
@@ -331,6 +359,35 @@ def test_earnings_live_backfill_and_moved_date(env):
         "WHERE external_id = 'AAA:Dec/2026' ORDER BY released_at, 1",
     )
     assert [r[0] for r in moved] == ["2026-12-01", "2026-12-02"]  # both observations kept
+
+
+@pytest.mark.db
+def test_earnings_live_day_isolation_and_all_fail(env):
+    kw, h = env
+    kw = _with(
+        kw, earnings={"backfill_start": "2026-11-25", "backfill_budget": 1, "lookahead_days": 7}
+    )
+    days = {
+        "2026-12-01": [
+            {"symbol": "AAA", "time": "time-pre-market", "fiscalQuarterEnding": "Dec/2026"}
+        ]
+    }
+
+    def flaky(req):
+        if req.url.params["date"] == "2026-11-25":
+            return httpx.Response(500)
+        return nasdaq(days)(req)
+
+    h.routes[("api.nasdaq.com", "/api/calendar/earnings")] = flaky
+    out = run_collector(EarningsCollector(clock=lambda: NOW), **kw)
+    assert out.status == "ok", out.error
+    assert out.result.cursor["live_failed"] == 1
+    assert _q(kw, "SELECT count(*) FROM raw_events WHERE source = 'nasdaq'") == [(1,)]
+
+    # All live days failing -> collector fails.
+    h.routes[("api.nasdaq.com", "/api/calendar/earnings")] = lambda req: httpx.Response(500)
+    out_fail = run_collector(EarningsCollector(clock=lambda: NOW), **kw)
+    assert out_fail.status == "failed" and "live earnings days failed" in out_fail.error
 
 
 # ---------------------------------------------------------------- EDGAR

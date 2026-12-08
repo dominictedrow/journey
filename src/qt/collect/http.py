@@ -27,7 +27,7 @@ from qt.common.config import HttpCfg
 
 log = logging.getLogger("qt.collect.http")
 
-RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504, 520, 521, 522, 524})
 
 
 class HttpError(RuntimeError):

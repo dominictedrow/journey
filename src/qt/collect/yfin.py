@@ -29,7 +29,7 @@ import psycopg
 
 from qt.collect import pit
 from qt.collect.bars import PRICE_COLS
-from qt.collect.base import CollectResult, RunCtx, insert_rows
+from qt.collect.base import CollectResult, RunCtx, exceeds_failure_budget, insert_rows
 from qt.common.calendar import ET
 from qt.common.config import YfTicker
 from qt.common.paths import repo_path
@@ -43,12 +43,41 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _yf_fetch(ticker: str, start: date) -> Any:
+YF_TIMEOUT_S = 30
+YF_RETRIES = 3
+
+
+def _yf_fetch(
+    ticker: str,
+    start: date,
+    *,
+    retries: int = YF_RETRIES,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Any:
     import yfinance as yf
 
-    return yf.Ticker(ticker).history(
-        start=start.isoformat(), interval="1d", auto_adjust=False, actions=False
-    )
+    last_err: Exception | None = None
+    for attempt in range(1, retries + 1):
+        try:
+            return yf.Ticker(ticker).history(
+                start=start.isoformat(),
+                interval="1d",
+                auto_adjust=False,
+                actions=False,
+                timeout=YF_TIMEOUT_S,
+            )
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+            if attempt == retries:
+                raise
+            delay = float(2 ** (attempt - 1))
+            log.warning(
+                "yfinance_fetch_retry",
+                extra={"ticker": ticker, "attempt": attempt, "delay_s": delay, "error": str(e)},
+            )
+            sleep(delay)
+    assert last_err is not None
+    raise last_err
 
 
 def asset_id(conn: psycopg.Connection, ticker: str, t: YfTicker) -> int:
@@ -104,6 +133,23 @@ def cache_raw(cache_dir: str, ticker: str, df: Any, now: datetime) -> None:
         df.to_csv(fh)
 
 
+def prune_cache(cache_dir: str, retention_days: int, now: datetime) -> int:
+    """Remove cached ``.csv.gz`` files older than ``retention_days``. Best-effort."""
+    root = repo_path(cache_dir)
+    if not root.exists():
+        return 0
+    cutoff = (now - timedelta(days=retention_days)).timestamp()
+    removed = 0
+    for p in root.rglob("*.csv.gz"):
+        try:
+            if p.stat().st_mtime < cutoff:
+                p.unlink()
+                removed += 1
+        except OSError:
+            log.warning("yfinance_cache_prune_failed", extra={"path": str(p)})
+    return removed
+
+
 class YfinanceCollector:
     name = "yfinance"
     required_secrets: tuple[str, ...] = ()
@@ -120,7 +166,7 @@ class YfinanceCollector:
     def collect(self, ctx: RunCtx, *, since: datetime | None, until: datetime) -> CollectResult:
         cfg = ctx.settings.config.collect.yfinance
         now = self.clock()
-        res = CollectResult(cursor=dict(ctx.cursor))
+        res = CollectResult(cursor=ctx.cursor)
         failed: dict[str, str] = {}
         for i, (ticker, t) in enumerate(cfg.tickers.items()):
             if i:
@@ -148,6 +194,14 @@ class YfinanceCollector:
                 ctx.conn.rollback()
                 failed[ticker] = f"{type(e).__name__}: {e}"
                 log.warning("yfinance_failed", extra={"ticker": ticker, "error": failed[ticker]})
+        if self.cache:
+            prune_cache(cfg.cache_dir, ctx.settings.config.app.logging.retention_days, now)
         if failed:
-            raise RuntimeError(f"{len(failed)} yfinance tickers failed: {failed}")
+            res.cursor["failed"] = failed
+            if exceeds_failure_budget(len(failed), len(cfg.tickers)):
+                raise RuntimeError(
+                    f"{len(failed)}/{len(cfg.tickers)} yfinance tickers failed: {failed}"
+                )
+        else:
+            res.cursor.pop("failed", None)
         return res

@@ -95,19 +95,39 @@ class EarningsCollector:
         if not universe:
             raise RuntimeError("no universe tickers: run membership first")
 
-        def run(days: list[date], backfill: bool) -> None:
-            for d in days:
-                rows = earnings_rows(d, self._day(ctx, d), universe, now, backfill, pit_cfg)
+        live_days = weekdays(today, today + timedelta(days=cfg.lookahead_days))
+        live_failed: dict[str, str] = {}
+        for d in live_days:
+            try:
+                rows = earnings_rows(d, self._day(ctx, d), universe, now, False, pit_cfg)
                 res.add("raw_events", insert_rows(ctx.conn, "raw_events", EVENT_COLS, rows))
                 ctx.conn.commit()
-                if backfill:
-                    cursor["backfill_next"] = (d + timedelta(days=1)).isoformat()
+            except Exception as e:  # noqa: BLE001  (one bad day never stops the live slice)
+                ctx.conn.rollback()
+                err = f"{type(e).__name__}: {e}"
+                live_failed[d.isoformat()] = err
+                log.warning("earnings_live_day_failed", extra={"date": d.isoformat(), "error": err})
+        if live_days and (
+            len(live_failed) == len(live_days)
+            or len(live_failed) > max(5, len(live_days) // 20)
+        ):
+            raise RuntimeError(
+                f"{len(live_failed)}/{len(live_days)} live earnings days failed: "
+                f"{dict(list(live_failed.items())[:5])}"
+            )
+        if live_failed:
+            cursor["live_failed"] = len(live_failed)
+        else:
+            cursor.pop("live_failed", None)
 
-        run(weekdays(today, today + timedelta(days=cfg.lookahead_days)), backfill=False)
         nxt = date.fromisoformat(cursor.get("backfill_next", cfg.backfill_start))
         todo = weekdays(nxt, today - timedelta(days=1))[: cfg.backfill_budget]
         try:
-            run(todo, backfill=True)
+            for d in todo:
+                rows = earnings_rows(d, self._day(ctx, d), universe, now, True, pit_cfg)
+                res.add("raw_events", insert_rows(ctx.conn, "raw_events", EVENT_COLS, rows))
+                ctx.conn.commit()
+                cursor["backfill_next"] = (d + timedelta(days=1)).isoformat()
         except Exception as e:  # noqa: BLE001  keep the progress made; the next run resumes
             ctx.conn.rollback()
             cursor["backfill_error"] = f"{type(e).__name__}: {e}"[:300]

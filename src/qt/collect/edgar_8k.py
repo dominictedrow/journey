@@ -33,6 +33,7 @@ from qt.collect.news.feeds import canonical_url, url_hash
 log = logging.getLogger("qt.collect.edgar_8k")
 
 SOURCE = "edgar_8k"
+FLUSH_BATCH = 50
 COLS = [
     "url", "url_hash", "source", "published_at", "released_at", "title", "body", "tickers",
     "word_count", "extract_status", "guid",
@@ -49,8 +50,14 @@ def visible_text(html: bytes | str) -> str:
     anything styled ``display:none`` are dropped (doc 08 §6.6: hidden text never reaches a model).
     Bytes are parsed as served, so the page's own charset wins (SEC pages are often cp1252).
     Not trafilatura: it is tuned for news pages and drops the tables of a press release."""
+    if isinstance(html, str):
+        cleaned: bytes | str = html.replace("\x00", "")
+    elif not html.startswith((b"\xff\xfe", b"\xfe\xff")):
+        cleaned = html.replace(b"\x00", b"")
+    else:
+        cleaned = html
     try:
-        root = lxml.html.fromstring(html)
+        root = lxml.html.fromstring(cleaned)
     except (ValueError, lxml.etree.ParserError):
         return ""
     hidden = [
@@ -63,7 +70,7 @@ def visible_text(html: bytes | str) -> str:
         if el.getparent() is not None:  # an ancestor may already be gone
             el.drop_tree()
     # ponytail: one line of text, no paragraph breaks; keep block breaks if the LLM wants them
-    return " ".join(" ".join(root.itertext()).split())
+    return " ".join(" ".join(root.itertext()).split()).replace("\x00", "")
 
 
 def exhibits(index_html: bytes | str, type_pattern: re.Pattern) -> list[str]:
@@ -145,8 +152,10 @@ class Edgar8kCollector(EdgarFactsCollector):
                     ([url_hash(u) for u in urls.values()],))}  # fmt: skip
                 todo = [f for f in found if url_hash(urls[f["acc"]]) not in have]
                 pending += max(0, len(todo) - budget)
-                new = []
-                for f in todo[:budget]:
+                batch_todo = todo[:budget]
+                budget -= len(batch_todo)
+                new: list[tuple] = []
+                for f in batch_todo:
                     try:
                         new.append(self._row(ctx, cik10, sub.get("name") or cik10, tickers, f,
                                              urls[f["acc"]], exhibit, min_words))  # fmt: skip
@@ -154,11 +163,15 @@ class Edgar8kCollector(EdgarFactsCollector):
                         failed_docs += 1
                         log.warning("edgar_8k_doc_failed",
                                     extra={"acc": f["acc"], "error": repr(e)})  # fmt: skip
-                budget -= len(todo[:budget])
-                stats = insert_rows(ctx.conn, "articles", COLS, new)
-                res.add("articles", stats)
-                stored += stats.inserted
-                ctx.conn.commit()
+                    if len(new) >= FLUSH_BATCH:
+                        ins, errs = self._flush_batch(ctx, cik10, new, res)
+                        stored += ins
+                        failed_docs += errs
+                        new.clear()
+                if new:
+                    ins, errs = self._flush_batch(ctx, cik10, new, res)
+                    stored += ins
+                    failed_docs += errs
             except Exception as e:  # noqa: BLE001  (one filer failing never stops the rest)
                 ctx.conn.rollback()
                 failed[cik10] = f"{type(e).__name__}: {e}"
@@ -169,6 +182,38 @@ class Edgar8kCollector(EdgarFactsCollector):
             raise RuntimeError(f"{len(failed)} EDGAR filers failed: "
                                f"{dict(list(failed.items())[:10])}")  # fmt: skip
         return res
+
+    @staticmethod
+    def _flush_batch(
+        ctx: RunCtx, cik10: str, batch: list[tuple], res: CollectResult
+    ) -> tuple[int, int]:
+        """Insert and commit a batch of filings, falling back to per-filing on error."""
+        try:
+            stats = insert_rows(ctx.conn, "articles", COLS, batch)
+            ctx.conn.commit()
+            res.add("articles", stats)
+            return stats.inserted, 0
+        except Exception as e:  # noqa: BLE001
+            ctx.conn.rollback()
+            log.warning(
+                "edgar_8k_batch_insert_failed",
+                extra={"cik": cik10, "size": len(batch), "error": repr(e)},
+            )
+            inserted, failed_docs = 0, 0
+            for row in batch:
+                try:
+                    stats = insert_rows(ctx.conn, "articles", COLS, [row])
+                    ctx.conn.commit()
+                    res.add("articles", stats)
+                    inserted += stats.inserted
+                except Exception as row_err:  # noqa: BLE001
+                    ctx.conn.rollback()
+                    failed_docs += 1
+                    log.warning(
+                        "edgar_8k_row_insert_failed",
+                        extra={"cik": cik10, "acc": row[10], "error": repr(row_err)},
+                    )
+            return inserted, failed_docs
 
     def _row(self, ctx: RunCtx, cik10: str, company: str, tickers: list[str], f: dict,
              url: str, exhibit: re.Pattern, min_words: int) -> tuple:  # fmt: skip
@@ -183,6 +228,6 @@ class Edgar8kCollector(EdgarFactsCollector):
         body = "\n\n".join(p for p in parts if p) or None
         n = len(body.split()) if body else 0
         status = "failed" if not body else ("ok" if n >= min_words else "short")
-        title = f"{company} 8-K items {f['items']}".strip()
+        title = f"{company} 8-K items {f['items']}".replace("\x00", "").strip()
         return (url, url_hash(url), SOURCE, f["accepted"], f["accepted"], title, body,
                 list(tickers), n, status, f["acc"])  # fmt: skip

@@ -44,3 +44,8 @@ def test_no_console_handler_under_pythonw(settings, tmp_path, monkeypatch):
     assert not any(type(h) is logging.StreamHandler for h in qt_handlers)
     logging.getLogger("qt.test").info("still_logs")
     assert "still_logs" in next(tmp_path.glob("qt_*.jsonl")).read_text()
+
+
+def test_yfinance_logger_quieted_to_warning(settings, tmp_path):
+    qtlog.setup(settings, log_dir=tmp_path, console=False)
+    assert logging.getLogger("yfinance").level == logging.WARNING

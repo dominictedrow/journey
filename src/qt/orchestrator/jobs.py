@@ -44,7 +44,9 @@ from qt.common.reports import write_daily_summary
 log = logging.getLogger("qt.orchestrator")
 
 JOB_COLLECTORS: dict[str, Callable[[], list[Collector]]] = {
-    "news_loop": lambda: [NewsCollector(), FedRssCollector(), CryptoL2Collector()],
+    "news_loop": lambda: [NewsCollector()],
+    "fed_rss": lambda: [FedRssCollector()],
+    "crypto_l2": lambda: [CryptoL2Collector()],
     "stock_daily": lambda: [
         AlpacaAssetsCollector(), BarsEquityCollector(), SuccessorBarsCollector(),
         CorpActionsCollector(),
@@ -187,7 +189,9 @@ class JobRunner:
         p = subprocess.run([sys.executable, "-m", module, *args], cwd=REPO_ROOT,
                            env=env, timeout=timeout, capture_output=True, text=True)  # fmt: skip
         if p.returncode != 0:
-            raise RuntimeError(f"{job} failed ({p.returncode}): {p.stderr[-2000:]}")
+            err = RuntimeError(f"{job} failed ({p.returncode}): {p.stderr[-2000:]}")
+            err._qt_run_logged = True  # type: ignore[attr-defined]  # child ran run_context()
+            raise err
         log.info("job_done", extra={"job": job, "out": p.stdout[-500:]})
         return "ok"
 
@@ -236,8 +240,16 @@ def _hb_log(run_dir: Path, d: date) -> Path:
     return run_dir / f"heartbeat_{d:%Y%m%d}.jsonl"
 
 
-def heartbeat(run_dir: Path, now: datetime | None = None) -> Path:
-    """Write ``heartbeat.json`` (atomic replace) and append to the ET-day heartbeat log."""
+def heartbeat(
+    run_dir: Path,
+    now: datetime | None = None,
+    retention_days: int | None = None,
+) -> Path:
+    """Write ``heartbeat.json`` (atomic replace) and append to the ET-day heartbeat log.
+
+    When ``retention_days`` is set, prunes ``heartbeat_YYYYMMDD.jsonl`` files older than that
+    on rollover (when today's log file is first created), best-effort.
+    """
     now = now or datetime.now(UTC)
     run_dir.mkdir(parents=True, exist_ok=True)
     rec = {"ts": now.astimezone(UTC).isoformat(), "pid": os.getpid()}
@@ -245,9 +257,32 @@ def heartbeat(run_dir: Path, now: datetime | None = None) -> Path:
     tmp = p.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(rec), encoding="utf-8")
     tmp.replace(p)
-    with _hb_log(run_dir, now.astimezone(ET).date()).open("a", encoding="utf-8") as f:
+    today = now.astimezone(ET).date()
+    day_log = _hb_log(run_dir, today)
+    rollover = not day_log.exists()
+    with day_log.open("a", encoding="utf-8") as f:
         f.write(json.dumps(rec) + "\n")
+    if rollover and retention_days is not None:
+        prune_heartbeats(run_dir, today, retention_days)
     return p
+
+
+def prune_heartbeats(run_dir: Path, today: date, retention_days: int) -> int:
+    """Delete ``heartbeat_YYYYMMDD.jsonl`` files older than ``retention_days`` (best-effort)."""
+    cutoff = today - timedelta(days=retention_days)
+    removed = 0
+    for path in run_dir.glob("heartbeat_*.jsonl"):
+        try:
+            d = datetime.strptime(path.stem[len("heartbeat_") :], "%Y%m%d").date()
+        except ValueError:
+            continue
+        if d < cutoff:
+            try:
+                path.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                log.warning("heartbeat_prune_failed", extra={"path": str(path)})
+    return removed
 
 
 def heartbeat_gaps(run_dir: Path, d: date, max_gap_min: int) -> list[tuple[str, str, int]]:

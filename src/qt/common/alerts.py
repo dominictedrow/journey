@@ -1,10 +1,11 @@
 """Push alerts via ntfy (D-016).
 
 Every failure alerts (the root-logger ``AlertHandler`` at ERROR+ routes here) and every trade event
-alerts (Phase 6 calls :func:`alert` with ``info``). Identical ``(event, title)`` alerts inside the
-coalesce window fold into one "xN" follow-up, so a crash loop can't send hundreds of
-pushes but no failure goes unreported. Delivery never raises into the caller; if the push
-fails it falls back to an OS notification and is recorded with ``delivered=false``.
+alerts (Phase 6 calls :func:`alert` with ``info``). Repeated alerts with the same ``event`` key
+inside the coalesce window are suppressed and folded into the next rollover (or an "xN" follow-up
+on flush/expiry), so a crash loop can't send hundreds of pushes but no failure goes unreported.
+Delivery never raises into the caller; if the push fails it falls back to an OS notification and is
+recorded with ``delivered=false``.
 """
 
 from __future__ import annotations
@@ -51,7 +52,7 @@ class Alerter:
     os_notify: Callable[[str, str], bool] | None = None
     sink: Sink | None = None  # e.g. alerts_log writer
     clock: Callable[[], float] = time.monotonic
-    _seen: dict[tuple[str, str], _Pending] = field(default_factory=dict)
+    _seen: dict[str, _Pending] = field(default_factory=dict)
     _lock: threading.RLock = field(default_factory=threading.RLock)
 
     # ------------------------------------------------------------ public
@@ -66,40 +67,49 @@ class Alerter:
     def flush(self) -> None:
         """Send "xN" follow-ups for every coalesced key, regardless of window. Call at exit."""
         with self._lock:
-            keys = [k for k, p in self._seen.items() if p.count]
-            for k in keys:
-                self._send_followup(k)
+            pending_items = [
+                self._followup_item(k, p) for k, p in self._seen.items() if p.count
+            ]
             self._seen.clear()
+        for severity, event, title, body in pending_items:
+            self._deliver(severity, event, title, body)
 
     # ------------------------------------------------------------ internals
     def _alert(self, severity: Severity, event: str, title: str, body: str) -> bool:
         if severity not in SEVERITIES:
             severity = "critical"
         now = self.clock()
-        key = (event, title)
+        key = event
+        deliver_title = title
         with self._lock:
-            self._flush_expired(now, skip=key)
+            expired = self._pop_expired(now, skip=key)
             pending = self._seen.get(key)
             if pending and now - pending.first_sent < self.cfg.coalesce_window_s:
                 pending.count += 1
-                return False
-            if pending and pending.count:
-                self._send_followup(key)
-            self._seen[key] = _Pending(severity, title, body, first_sent=now)
-        return self._deliver(severity, event, title, body)
+                should_deliver = False
+            else:
+                if pending and pending.count:
+                    deliver_title = f"{title} (+{pending.count} suppressed)"
+                self._seen[key] = _Pending(severity, title, body, first_sent=now)
+                should_deliver = True
+        for exp_sev, exp_event, exp_title, exp_body in expired:
+            self._deliver(exp_sev, exp_event, exp_title, exp_body)
+        if not should_deliver:
+            return False
+        return self._deliver(severity, event, deliver_title, body)
 
-    def _flush_expired(self, now: float, skip: tuple[str, str]) -> None:
+    def _pop_expired(self, now: float, skip: str) -> list[tuple[Severity, str, str, str]]:
+        out: list[tuple[Severity, str, str, str]] = []
         for k, p in list(self._seen.items()):
             if k != skip and now - p.first_sent >= self.cfg.coalesce_window_s:
                 if p.count:
-                    self._send_followup(k)
+                    out.append(self._followup_item(k, p))
                 del self._seen[k]
+        return out
 
-    def _send_followup(self, key: tuple[str, str]) -> None:
-        p = self._seen[key]
+    def _followup_item(self, event: str, p: _Pending) -> tuple[Severity, str, str, str]:
         mins = max(1, round(self.cfg.coalesce_window_s / 60))
-        self._deliver(p.severity, key[0], f"{p.title} (x{p.count} more in last {mins} min)", p.body)
-        p.count = 0
+        return (p.severity, event, f"{p.title} (x{p.count} more in last {mins} min)", p.body)
 
     def _deliver(self, severity: Severity, event: str, title: str, body: str) -> bool:
         delivered = False
@@ -161,6 +171,7 @@ def os_notify(title: str, body: str) -> bool:
                 timeout=15,
                 check=False,
                 capture_output=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             return True
     except Exception as e:  # noqa: BLE001
@@ -194,6 +205,12 @@ class AlertHandler(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         if record.name.startswith("qt.alerts") or getattr(self._guard, "busy", False):
             return
+        if (
+            self.alerter.cfg.qt_only_loggers
+            and not (record.name == "qt" or record.name.startswith("qt."))
+            and record.levelno < logging.CRITICAL
+        ):
+            return
         if is_muted(record, self.mute):
             return
         self._guard.busy = True
@@ -210,7 +227,9 @@ class AlertHandler(logging.Handler):
             run_id = getattr(record, "run_id", None)
             if run_id:
                 body += f"\n\nrun_id={run_id}"
-            self.alerter.alert("critical", f"{record.name}:{first[:120]}", title, body)
+            exc_cls = record.exc_info[0] if record.exc_info else None
+            exc_name = exc_cls.__name__ if exc_cls is not None else str(record.msg)[:80]
+            self.alerter.alert("critical", f"{record.name}:{stage}:{exc_name}", title, body)
         finally:
             self._guard.busy = False
 

@@ -23,7 +23,7 @@ from datetime import UTC, date, datetime
 from typing import Any
 
 from qt.collect import pit
-from qt.collect.base import CollectResult, RunCtx, insert_rows
+from qt.collect.base import CollectResult, RunCtx, exceeds_failure_budget, insert_rows
 from qt.collect.crypto_structure import METRIC_COLS
 from qt.common.calendar import ET
 
@@ -77,7 +77,7 @@ class SosovalueCollector:
         assert key is not None
         hdr = {"x-soso-api-key": key.get_secret_value()}
         now = self.clock()
-        cursor = dict(ctx.cursor)
+        cursor = ctx.cursor
         res = CollectResult(cursor=cursor)
         limit = cfg.daily_limit if cursor.get("backfilled") else cfg.history_limit
         failed: dict[str, str] = {}
@@ -103,6 +103,12 @@ class SosovalueCollector:
                     "sosovalue_failed", extra={"subject": subject, "error": failed[subject]}
                 )
         if failed:
-            raise RuntimeError(f"{len(failed)} SoSoValue series failed: {failed}")
-        cursor["backfilled"] = True
+            cursor["failed"] = failed
+            if exceeds_failure_budget(len(failed), len(cfg.symbols)):
+                raise RuntimeError(
+                    f"{len(failed)}/{len(cfg.symbols)} SoSoValue series failed: {failed}"
+                )
+        else:
+            cursor.pop("failed", None)
+            cursor["backfilled"] = True
         return res

@@ -25,6 +25,9 @@ from qt.collect.http import HttpError
 
 log = logging.getLogger("qt.collect.polymarket")
 
+TICK_COLS = ("yes_token_id", "ts", "prob", "volume", "released_at")
+FLUSH_MARKETS = 50
+
 
 def compile_buckets(buckets: dict[str, list[str]]) -> list[tuple[str, list[re.Pattern[str]]]]:
     """Compile bucket regex rules in config order (first matching bucket wins)."""
@@ -226,8 +229,13 @@ class PolymarketCollector:
         history_start = _parse_ts(cfg.history_start) or datetime(2024, 1, 1, tzinfo=UTC)
         res = CollectResult()
 
-        # Already-synced closed token ids (skip redundant full-history fetches on daily runs).
-        synced_closed = set(ctx.cursor.get("synced_closed_tokens", []))
+        # Already-synced token ids from raw_polymarket_ticks (avoids unbounded cursor JSONB).
+        synced_tokens = {
+            r[0]
+            for r in ctx.conn.execute(
+                "SELECT DISTINCT yes_token_id FROM raw_polymarket_ticks"
+            ).fetchall()
+        }
 
         matched: dict[str, dict[str, Any]] = {}
         for closed_flag, max_pages in (
@@ -268,15 +276,27 @@ class PolymarketCollector:
 
         markets_list = list(matched.values())
         n_markets = upsert_markets(ctx.conn, markets_list)
+        ctx.conn.commit()
         res.rows["polymarket_markets"] = n_markets
+        res.rows.setdefault("raw_polymarket_ticks", 0)
 
         # Fetch daily CLOB probability history for every open market and any unsynced closed market.
-        new_synced_closed = set(synced_closed)
         tick_rows: list[tuple[str, datetime, float, float | None, datetime]] = []
+        markets_in_batch = 0
+
+        def _flush_ticks() -> None:
+            nonlocal markets_in_batch
+            if tick_rows:
+                stats = insert_rows(ctx.conn, "raw_polymarket_ticks", TICK_COLS, tick_rows)
+                ctx.conn.commit()
+                res.add("raw_polymarket_ticks", stats)
+                tick_rows.clear()
+            markets_in_batch = 0
+
         for m in markets_list:
             tok = m["yes_token_id"]
             is_closed = m["resolved_at"] is not None
-            if is_closed and tok in synced_closed:
+            if is_closed and tok in synced_tokens:
                 continue
             try:
                 payload = ctx.http.get(
@@ -296,23 +316,23 @@ class PolymarketCollector:
             if not isinstance(payload, dict):
                 continue
             pts = parse_price_history(tok, payload, until=until, volume_usd=m["volume_usd"])
+            if not pts:
+                continue
             tick_rows.extend(pts)
+            markets_in_batch += 1
             if is_closed:
-                new_synced_closed.add(tok)
+                synced_tokens.add(tok)
+            if markets_in_batch >= FLUSH_MARKETS:
+                _flush_ticks()
 
-        if tick_rows:
-            stats = insert_rows(
-                ctx.conn,
-                "raw_polymarket_ticks",
-                ("yes_token_id", "ts", "prob", "volume", "released_at"),
-                tick_rows,
-            )
-            res.add("raw_polymarket_ticks", stats)
-        else:
-            res.rows["raw_polymarket_ticks"] = 0
+        _flush_ticks()
 
         res.cursor = {
-            "synced_closed_tokens": sorted(new_synced_closed),
             "last_until": until.isoformat(),
+            "synced_closed_count": sum(
+                1
+                for m in markets_list
+                if m["resolved_at"] is not None and m["yes_token_id"] in synced_tokens
+            ),
         }
         return res

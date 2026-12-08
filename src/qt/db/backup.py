@@ -6,7 +6,7 @@
 3. Exact ``count(*)`` per table on both sides; any mismatch is an ERROR (-> critical push).
    The primary is counted in the same exported snapshot that pg_dump dumps.
 4. Keep the newest ``keep_dumps`` dump files.
-5. ``backup_log`` row on the primary + an info push on success.
+5. ``backup_log`` row on the primary (+ optional info push when ``alerts.backup_ok_push`` is true).
 
 The backup server must be a *different* Postgres cluster from the primary (checked via
 ``pg_control_system().system_identifier``) before anything is dropped.
@@ -214,13 +214,14 @@ def backup_job(settings: Settings, connect) -> bool:
             _record(settings, run.run_id, res, None)
             total = sum(res.row_counts.values())
             log.info("backup_ok", extra={"tables": len(res.row_counts), "rows": total})
-            alerts.alert(
-                "info",
-                "backup_ok",
-                "QT backup OK",
-                f"{res.dump_file.name} ({res.dump_bytes / 1e6:.1f} MB), "
-                f"{len(res.row_counts)} tables / {total:,} rows match.",
-            )
+            if settings.config.app.alerts.backup_ok_push:
+                alerts.alert(
+                    "info",
+                    "backup_ok",
+                    "QT backup OK",
+                    f"{res.dump_file.name} ({res.dump_bytes / 1e6:.1f} MB), "
+                    f"{len(res.row_counts)} tables / {total:,} rows match.",
+                )
     except Exception:
         return False
     return True

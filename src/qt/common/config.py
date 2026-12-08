@@ -98,6 +98,8 @@ class AlertsCfg(_Strict):
     timeout_s: float = Field(gt=0)
     priority: AlertPriorityCfg
     os_fallback: bool
+    backup_ok_push: bool = False
+    qt_only_loggers: bool = True
     mute: tuple[AlertMuteCfg, ...] = ()
 
 
@@ -517,6 +519,7 @@ class ScheduleCfg(_Strict):
     heartbeat_gap_min: int = Field(ge=1)
     freshness_check_min: int = Field(ge=1)
     misfire_grace_s: int = Field(ge=1)
+    replan_misfire_grace_s: int = Field(default=21600, ge=60)
     run_dir: str
 
     @field_validator("crypto_utc", "congress_et", "earnings_et", "replan_et", "summary_et")

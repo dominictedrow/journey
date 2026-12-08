@@ -15,6 +15,9 @@ import argparse
 import logging
 import signal
 import sys
+import time
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -123,14 +126,28 @@ def build_scheduler(
     run_dir = repo_path(sc.run_dir)
     crypto = parse_hhmm(sc.crypto_utc)
 
-    def add(func, trigger, job_id, args=(), first=None):
-        kw = {"next_run_time": first} if first is not None else {}
+    def add(func, trigger, job_id, args=(), first=None, **extra):
+        kw: dict[str, Any] = {"next_run_time": first} if first is not None else {}
+        kw.update(extra)
         sched.add_job(func, trigger, args=list(args), id=job_id, name=job_id,
                       replace_existing=True, **kw)  # fmt: skip
 
     add(runner.run_job, IntervalTrigger(minutes=sc.news_every_min), "news_loop",
         ["news_loop"], first=now)  # fmt: skip
-    add(heartbeat, IntervalTrigger(minutes=sc.heartbeat_min), "heartbeat", [run_dir], first=now)
+    add(runner.run_job, IntervalTrigger(minutes=sc.news_every_min), "fed_rss",
+        ["fed_rss"], first=now)  # fmt: skip
+    l2 = settings.config.collect.crypto_l2
+    if l2.enabled:
+        add(runner.run_job, IntervalTrigger(minutes=l2.every_min), "crypto_l2",
+            ["crypto_l2"], first=now)  # fmt: skip
+    add(
+        heartbeat,
+        IntervalTrigger(minutes=sc.heartbeat_min),
+        "heartbeat",
+        [run_dir],
+        first=now,
+        kwargs={"retention_days": settings.config.app.logging.retention_days},
+    )
     add(runner.check_freshness, IntervalTrigger(minutes=sc.freshness_check_min), "freshness",
         first=now + timedelta(minutes=sc.freshness_check_min))  # fmt: skip
     add(runner.run_job, CronTrigger(hour=crypto.hour, minute=crypto.minute, timezone=UTC),
@@ -141,7 +158,14 @@ def build_scheduler(
         ["weekly"])  # fmt: skip
     add(runner.backup, _cron_et(settings.config.backup.evening_time_et), "backup")
     add(runner.daily_summary, _cron_et(sc.summary_et), "daily_summary")
-    add(plan_stock_daily, _cron_et(sc.replan_et), "stock_daily_replan", [sched, runner, cal])
+    add(
+        plan_stock_daily,
+        _cron_et(sc.replan_et),
+        "stock_daily_replan",
+        [sched, runner, cal],
+        kwargs={"catch_up": True},
+        misfire_grace_time=sc.replan_misfire_grace_s,
+    )
     fb, hm = settings.config.features.build, settings.config.features.regime.hmm
     add(runner.features_daily, _cron_et(fb.run_et), "features_daily")
     add(runner.labels_daily, _cron_et(settings.config.labels.daily_et), "labels_daily")
@@ -163,7 +187,13 @@ def build_scheduler(
     add(runner.crypto_watchdog,
         IntervalTrigger(minutes=settings.config.execution.crypto_watchdog_min),
         "exec_crypto_watch")  # fmt: skip
-    add(plan_exec_sweep, _cron_et(sc.replan_et), "exec_sweep_replan", [sched, runner, cal])
+    add(
+        plan_exec_sweep,
+        _cron_et(sc.replan_et),
+        "exec_sweep_replan",
+        [sched, runner, cal],
+        misfire_grace_time=sc.replan_misfire_grace_s,
+    )
     plan_exec_sweep(sched, runner, cal, now=now)
     wk = settings.config.execution.report.weekly
     add(runner.slippage_weekly, _cron_et(wk.time_et, day_of_week=wk.day), "slippage_weekly")
@@ -175,14 +205,86 @@ def build_scheduler(
 def _on_event(event: Any) -> None:
     job = getattr(event, "job_id", "?")
     if event.code == EVENT_JOB_ERROR:
-        log.error("job_error: %s: %r", job, event.exception, exc_info=event.exception)
+        exc = event.exception
+        if getattr(exc, "_qt_run_logged", False):
+            log.warning("job_error: %s: %r", job, exc, extra={"job": job})
+        else:
+            log.error(
+                "job_error: %s: %s\n%r",
+                job,
+                type(exc).__name__,
+                exc,
+                exc_info=exc,
+                extra={"job": job},
+            )
     elif event.code == EVENT_JOB_MISSED:
-        log.error("job_missed: %s (scheduled %s)", job, event.scheduled_run_time)
+        sched_at = getattr(event, "scheduled_run_time", None)
+        log.error(
+            "job_missed: %s\nscheduled=%s",
+            job,
+            sched_at,
+            extra={"job": job, "scheduled_run_time": str(sched_at)},
+        )
     else:
-        log.error("job_overlap: %s still running; this run was skipped", job)
+        log.error(
+            "job_overlap: %s still running; this run was skipped",
+            job,
+            extra={"job": job},
+        )
 
 
-def main(argv: list[str] | None = None) -> int:
+def _pooled_connect(
+    pool: Any,
+    *,
+    retries: int = 3,
+    backoff_s: float = 0.5,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Callable[[], AbstractContextManager[Any]]:
+    """Wrap ``pool.connection()`` with short backoff retry for transient connect hiccups."""
+    import psycopg
+    from psycopg_pool import PoolTimeout
+
+    transient = (psycopg.OperationalError, PoolTimeout)
+
+    @contextmanager
+    def _acquire() -> Iterator[Any]:
+        attempt = 0
+        while True:
+            cm = pool.connection()
+            try:
+                conn = cm.__enter__()
+                break
+            except transient as e:
+                attempt += 1
+                if attempt > retries:
+                    raise
+                delay = backoff_s * (2 ** (attempt - 1))
+                log.warning(
+                    "db_connect_retry",
+                    extra={
+                        "attempt": attempt,
+                        "max_retries": retries,
+                        "delay_s": delay,
+                        "err": str(e),
+                    },
+                )
+                sleep(delay)
+        try:
+            yield conn
+        except BaseException:
+            if not cm.__exit__(*sys.exc_info()):
+                raise
+        else:
+            cm.__exit__(None, None, None)
+
+    return _acquire
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    connect: Callable[[], Any] | None = None,
+) -> int:
     from qt.collect.http import HttpClient
     from qt.common import alerts, config
     from qt.common import logging as qtlog
@@ -192,29 +294,36 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--profile", choices=config.PROFILES, default=None,
                     help="config profile (default: QT_PROFILE env, then the default profile)")
     settings = config.load(profile=ap.parse_args(argv).profile)
-    connect = lambda: dbconn.connect(settings)  # noqa: E731
-    qtlog.setup(settings, connect=connect)
-    if settings.profile != "paper":
-        log.warning("scheduler_not_paper_profile", extra={"profile": settings.profile})
-    cal = TradingCalendar(settings.config.calendar)
-    http = HttpClient(settings.config.collect.http)
-    runner = JobRunner(settings, connect, http, cal)
-    sched = build_scheduler(settings, runner, cal)
-
-    def stop(signum: int, _frame: Any) -> None:
-        log.info("scheduler_stopping", extra={"signal": signum})
-        sched.shutdown(wait=False)
-
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGINT, stop)
-    log.info("scheduler_started", extra={"jobs": sorted(j.id for j in sched.get_jobs())})
+    pool = None
+    if connect is None:
+        pool = dbconn.make_pool(settings)
+        connect = _pooled_connect(pool)
+    http: HttpClient | None = None
     try:
+        qtlog.setup(settings, connect=connect)
+        if settings.profile != "paper":
+            log.warning("scheduler_not_paper_profile", extra={"profile": settings.profile})
+        cal = TradingCalendar(settings.config.calendar)
+        http = HttpClient(settings.config.collect.http)
+        runner = JobRunner(settings, connect, http, cal)
+        sched = build_scheduler(settings, runner, cal)
+
+        def stop(signum: int, _frame: Any) -> None:
+            log.info("scheduler_stopping", extra={"signal": signum})
+            sched.shutdown(wait=False)
+
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+        log.info("scheduler_started", extra={"jobs": sorted(j.id for j in sched.get_jobs())})
         sched.start()
     finally:
-        http.close()
+        if http is not None:
+            http.close()
         a = alerts.get()
         if a is not None:
             a.flush()
+        if pool is not None:
+            pool.close()
     return 0
 
 
