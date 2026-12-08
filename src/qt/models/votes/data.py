@@ -176,7 +176,9 @@ class VotePanel:
             weekdays = pd.DatetimeIndex(self.dates).day_of_week.to_numpy()
             wknd = np.flatnonzero(weekdays >= 5)
             if len(wknd) > 0:
-                sample_wknd = wknd[: min(len(wknd), 32)]
+                sample_wknd = wknd[
+                    np.linspace(0, len(wknd) - 1, min(len(wknd), 32), dtype=int)
+                ]
                 wknd_slice = np.asarray(self.adj_asset[sample_wknd], dtype=np.float32)
                 active_on_wknd = np.any(np.isfinite(wknd_slice), axis=(0, 2))
                 if np.any(active_on_wknd) and not np.all(active_on_wknd):

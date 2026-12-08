@@ -123,6 +123,15 @@ def _is_fred(name: str) -> bool:
         and "^" not in name and "=" not in name  # fmt: skip
 
 
+def _breadth_warm_date(since: date, cfg: FeaturesCfg, sessions: np.ndarray) -> date:
+    """Earliest session whose SPX members are needed to warm ``breadth_adl_chg{n_c}``."""
+    s_before = sessions[sessions < np.datetime64(since, "D")]
+    need = cfg.normalize.z_window + cfg.market.chg_window
+    if len(s_before) >= need:
+        return pd.Timestamp(s_before[-need]).date()
+    return pd.Timestamp(sessions[0]).date()
+
+
 def lookback_since(since: date, cfg: FeaturesCfg, sessions: np.ndarray) -> date | None:
     """Earliest bar date needed for full feature warmup on a bounded ``since..until`` build.
 
@@ -138,12 +147,14 @@ def lookback_since(since: date, cfg: FeaturesCfg, sessions: np.ndarray) -> date 
         max(cfg.price.max_dd),
         cfg.price.sma.slow,
         max(cfg.price.beta),
+        cfg.price.corr.window,
         cfg.price.ou.window,
         cfg.price.hurst.window,
-        cfg.price.macd.slow * cfg.price.macd.trunc_spans,
+        (cfg.price.macd.slow + cfg.price.macd.signal) * cfg.price.macd.trunc_spans,
     )
     max_market_win = max(
         cfg.market.z_window,
+        cfg.market.gold_resid.fit_window,
         cfg.build.breadth.sma,
         cfg.build.breadth.hl,
         cfg.regime.stress.z_window,
@@ -184,11 +195,15 @@ def load_inputs(
     membership = inputs.load_membership(conn, until, f.cross_section.index_code)
     excl = inputs.bar_exclusions(conn, settings.config.collect.identity_overrides)
 
-    bar_since_date = lookback_since(since, f, _sessions()) if since is not None else None
+    sessions = _sessions()
+    bar_since_date = lookback_since(since, f, sessions) if since is not None else None
     if since is not None:
         mem_idx = _MembershipIndex.from_frame(membership)
         t_until_ns = int(pd.Timestamp(until).tz_convert(UTC).as_unit("ns").value)
-        t_warm_ns = int(decision_time(warm or since, f.build.run_et).as_unit("ns").value)
+        breadth_warm = _breadth_warm_date(since, f, sessions)
+        if warm is not None and warm < breadth_warm:
+            breadth_warm = warm
+        t_warm_ns = int(decision_time(breadth_warm, f.build.run_et).as_unit("ns").value)
         t_since_ns = int(decision_time(since, f.build.run_et).as_unit("ns").value)
         warm_eq = mem_idx.union_between(t_warm_ns, t_until_ns)
         since_eq = mem_idx.union_between(t_since_ns, t_until_ns)
@@ -820,6 +835,7 @@ def build(
     s_before = sessions[sessions < np.datetime64(since, "D")]
     warm = pd.Timestamp(s_before[-f.normalize.z_window]).date() if len(s_before) >= \
         f.normalize.z_window else since  # fmt: skip
+    breadth_warm = _breadth_warm_date(since, f, sessions)
     grid = Grid.build(since, until, f.build.run_et, cal)
     wgrid = Grid.build(warm, until, f.build.run_et, cal)
 
@@ -827,14 +843,15 @@ def build(
     owned_inp = inp is None
     if inp is None:
         inp = load_inputs(
-            conn, settings, t_until.to_pydatetime(), cat, since=since, warm=warm
+            conn, settings, t_until.to_pydatetime(), cat, since=since, warm=breadth_warm
         )
         inp.fits = load_fits(conn, f.regime.version, t_until.to_pydatetime())
 
     # -- assets & pre-indexed market prices
     mem_idx = _MembershipIndex.from_frame(inp.membership)
     since_members = mem_idx.union_between(int(grid.t[0]), int(grid.t[-1]))
-    warm_members = mem_idx.union_between(int(wgrid.t[0]), int(wgrid.t[-1]))
+    t_breadth_warm_ns = int(decision_time(breadth_warm, f.build.run_et).as_unit("ns").value)
+    warm_members = mem_idx.union_between(t_breadth_warm_ns, int(wgrid.t[-1]))
 
     prep = Prepared(inp)
     ctx = context_series(prep, f, sessions)

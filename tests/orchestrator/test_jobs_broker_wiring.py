@@ -98,3 +98,65 @@ def test_job_runner_exec_propagates_live_switch_guard_error() -> None:
     with pytest.raises(LiveSwitchError, match="go_live.enabled is false"):
         runner.exec("exec_place")
     assert runner._broker is None
+
+
+def test_job_runner_exec_live_rechecks_live_status_when_broker_cached(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from qt.execution import cycle
+    from qt.go_live import state as go_live_state
+
+    s_paper = config.load(profile="paper")
+    s_live = replace(
+        s_paper,
+        profile="live",
+        config=s_paper.config.model_copy(
+            update={"go_live": s_paper.config.go_live.model_copy(update={"enabled": True})}
+        ),
+    )
+    cal = TradingCalendar(s_live.config.calendar)
+    sentinel_broker = object()
+    live_enabled = [True]
+    make_broker_calls = 0
+    live_status_calls = 0
+    dispatched: list[object] = []
+
+    @contextmanager
+    def fake_connect():
+        yield object()
+
+    def fake_make_broker(settings, http, conn=None):
+        nonlocal make_broker_calls
+        make_broker_calls += 1
+        return sentinel_broker
+
+    def fake_live_status(conn):
+        nonlocal live_status_calls
+        live_status_calls += 1
+        return SimpleNamespace(enabled=live_enabled[0])
+
+    monkeypatch.setattr(go_live_switch, "make_broker", fake_make_broker)
+    monkeypatch.setattr(go_live_state, "live_status", fake_live_status)
+    monkeypatch.setattr(
+        cycle, "exec_place", lambda st, cn, b, now: dispatched.append(b) or "ok"
+    )
+
+    runner = JobRunner(s_live, connect=fake_connect, http=None, cal=cal)  # type: ignore[arg-type]
+    # 1st call: creates and caches broker via make_broker
+    assert runner.exec("exec_place") == "ok"
+    assert make_broker_calls == 1
+    assert runner._broker is sentinel_broker
+
+    # 2nd call: broker cached, live_status re-checked and still enabled
+    assert runner.exec("exec_place") == "ok"
+    assert make_broker_calls == 1
+    assert live_status_calls == 1
+    assert len(dispatched) == 2
+
+    # 3rd call: live switch disabled in DB -> clears cached broker and raises LiveSwitchError
+    live_enabled[0] = False
+    with pytest.raises(LiveSwitchError, match="live_enabled"):
+        runner.exec("exec_place")
+    assert live_status_calls == 2
+    assert runner._broker is None
+    assert len(dispatched) == 2

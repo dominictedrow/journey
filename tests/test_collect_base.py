@@ -170,7 +170,11 @@ def test_exceeds_failure_budget():
     assert exceeds_failure_budget(1, 0) is True
     assert exceeds_failure_budget(1, 1) is True
     assert exceeds_failure_budget(2, 2) is True
-    assert exceeds_failure_budget(1, 2) is False
+    assert exceeds_failure_budget(1, 2) is True
+    assert exceeds_failure_budget(2, 3) is True
+    assert exceeds_failure_budget(1, 4) is False
+    assert exceeds_failure_budget(2, 4) is True
+    assert exceeds_failure_budget(5, 6) is True
     assert exceeds_failure_budget(5, 100) is False
     assert exceeds_failure_budget(6, 100) is True
     assert exceeds_failure_budget(10, 200) is False

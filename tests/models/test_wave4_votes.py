@@ -577,3 +577,118 @@ def test_panel_export_open_preserves_asset_classes(tmp_path: Path) -> None:
     assert reopened.asset_classes == ["equity", "equity", "equity", "crypto", "crypto"]
     del reopened
     gc.collect()
+
+
+# ------------------------------------------------ Regression fixes: pre-Wave-4 & late-start crypto
+def test_build_model_from_meta_pre_wave4_mlp_and_polymarket() -> None:
+    """Pre-Wave-4 vote_mlp@1 and vote_polymarket@1 lack separate_market_heads/input_mode."""
+    from qt.models.votes.job import _build_model_from_meta
+
+    legacy_mlp_cfg = {
+        "hidden": 16,
+        "layers": 2,
+        "window_days": 5,
+        "micro_batch": 8,
+    }
+    legacy_mlp_meta: dict[str, Any] = {
+        "in_dim": 24,
+        "cfg": legacy_mlp_cfg,
+    }
+    legacy_mlp = _build_model_from_meta("mlp", legacy_mlp_meta)
+    assert isinstance(legacy_mlp, VoteMlp)
+    assert legacy_mlp.separate_market_heads is False
+    # Verify a pre-Wave-4 state_dict loads cleanly without missing/unexpected keys.
+    ref_mlp = VoteMlp(
+        24,
+        VoteMlpCfg(
+            hidden=16,
+            layers=2,
+            window_days=5,
+            micro_batch=8,
+            separate_market_heads=False,
+        ),
+        dropout=0.0,
+    )
+    legacy_mlp.load_state_dict(ref_mlp.state_dict())
+    # Ensure input meta["cfg"] dict was not mutated in place.
+    assert "separate_market_heads" not in legacy_mlp_cfg
+
+    legacy_poly_cfg = {
+        "hidden": 16,
+        "layers": 2,
+        "window_days": 5,
+        "min_months": 0,
+        "micro_batch": 8,
+    }
+    legacy_poly_meta: dict[str, Any] = {
+        "in_dim": 24,
+        "poly_dim": 6,
+        "cfg": legacy_poly_cfg,
+    }
+    legacy_poly = _build_model_from_meta("polymarket", legacy_poly_meta)
+    assert isinstance(legacy_poly, VotePolymarket)
+    assert legacy_poly.separate_market_heads is False
+    ref_poly = VotePolymarket(
+        24,
+        VotePolymarketCfg(
+            hidden=16,
+            layers=2,
+            window_days=5,
+            min_months=0,
+            micro_batch=8,
+            separate_market_heads=False,
+        ),
+        dropout=0.0,
+        poly_dim=6,
+    )
+    legacy_poly.load_state_dict(ref_poly.state_dict())
+
+    # Wave 4 metadata with explicit separate_market_heads=True still builds dual heads.
+    w4_meta: dict[str, Any] = {
+        "in_dim": 24,
+        "separate_market_heads": True,
+        "input_mode": "cross_section",
+        "cfg": legacy_mlp_cfg,
+    }
+    w4_mlp = _build_model_from_meta("mlp", w4_meta)
+    assert isinstance(w4_mlp, VoteMlp)
+    assert w4_mlp.separate_market_heads is True
+
+
+def test_market_asset_mask_fallback_detects_late_starting_crypto() -> None:
+    """Fallback weekend sampling detects crypto assets starting after the first 32 weekends."""
+    n_days = 400  # ~114 weekend days; first 32 weekends end around day ~112
+    n_eq, n_cr, n_af, n_mf = 3, 2, 2, 1
+    start = datetime(2020, 1, 1, 23, 0, tzinfo=UTC)
+    dates = [start + timedelta(days=i) for i in range(n_days)]
+    np_dates = np.array(
+        [np.datetime64(d.replace(tzinfo=None), "ns") for d in dates], dtype="datetime64[ns]"
+    )
+    raw_asset = np.full((n_days, n_eq + n_cr, n_af), np.nan, dtype=np.float32)
+    for t, dt in enumerate(dates):
+        if dt.weekday() < 5:
+            raw_asset[t, :n_eq, :] = 1.0
+        # Crypto asset 0 starts at day 200; crypto asset 1 at day 350 (both after wknd[:32]).
+        if t >= 200:
+            raw_asset[t, n_eq, :] = -1.0
+        if t >= 350:
+            raw_asset[t, n_eq + 1, :] = -2.0
+
+    panel = VotePanel(
+        dates=np_dates,
+        asset_ids=np.arange(1, n_eq + n_cr + 1, dtype=np.int64),
+        asset_features=[f"af_{i}" for i in range(n_af)],
+        market_features=["mf_0"],
+        feature_families={},
+        raw_asset=raw_asset,
+        adj_asset=raw_asset.copy(),
+        raw_market=np.zeros((n_days, n_mf), dtype=np.float32),
+        adj_market=np.zeros((n_days, n_mf), dtype=np.float32),
+        news_meta=np.zeros((n_days, n_eq + n_cr, 3), dtype=np.float32),
+        asset_classes=None,
+    )
+
+    assert panel.market_asset_mask("crypto").tolist() == [False, False, False, True, True]
+    assert panel.market_asset_mask("equity").tolist() == [True, True, True, False, False]
+    sessions = panel.equity_session_indices()
+    assert all(pd.Timestamp(panel.dates[int(s)]).weekday() < 5 for s in sessions)

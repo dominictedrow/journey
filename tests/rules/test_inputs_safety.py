@@ -55,6 +55,7 @@ class _FakeConn:
         self.vote_rows: list[tuple] = list(vote_rows or [])
         self.news_queries = 0
         self.vote_queries = 0
+        self.vote_queries_log: list[tuple[str, tuple]] = []
 
     def execute(self, sql: str, params=()):
         if "FROM features" in sql and params and params[0] == NEWS_SHOCK_FEATURE:
@@ -62,6 +63,7 @@ class _FakeConn:
             return _FakeResult(self.news_rows)
         if "FROM model_votes" in sql:
             self.vote_queries += 1
+            self.vote_queries_log.append((sql, tuple(params)))
             return _FakeResult(self.vote_rows)
         raise AssertionError(f"Unexpected SQL in _FakeConn: {sql!r} params={params!r}")
 
@@ -374,3 +376,22 @@ def test_lazy_and_live_refresh_sees_rows_written_after_init():
     inp_refreshed = b_bt.build(sess, Book(cash=1e4), EngineState(), frozenset(), scores)
     assert inp_refreshed.candidates.loc[2, "news_shock_pct"] == pytest.approx(1.0)
     assert inp_refreshed.candidates.loc[1, "news_shock_pct"] == pytest.approx(0.5)
+
+
+def test_refresh_votes_filters_by_kind_live_vs_oof():
+    sess = date(2024, 6, 12)
+    conn_live = _FakeConn()
+    b_live = _make_builder(conn=conn_live, session=sess, live=True)
+    b_live.refresh_votes()
+    assert len(conn_live.vote_queries_log) == 1
+    sql_live, params_live = conn_live.vote_queries_log[0]
+    assert "AND kind = %s" in sql_live
+    assert params_live[-1] == "live"
+
+    conn_oof = _FakeConn()
+    b_oof = _make_builder(conn=conn_oof, session=sess, live=False)
+    b_oof.refresh_votes()
+    assert len(conn_oof.vote_queries_log) == 1
+    sql_oof, params_oof = conn_oof.vote_queries_log[0]
+    assert "AND kind = %s" in sql_oof
+    assert params_oof[-1] == "oof"

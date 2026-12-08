@@ -108,7 +108,8 @@ def exceeds_failure_budget(
         return False
     if n_total <= 0 or n_failed >= n_total:
         return True
-    return n_failed > max(min_abs, int(n_total * max_frac))
+    allowed = max(min(min_abs, max(0, n_total // 4)), int(n_total * max_frac))
+    return n_failed > allowed
 
 
 def insert_rows(

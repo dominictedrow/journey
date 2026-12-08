@@ -593,3 +593,110 @@ def test_include_portfolio_weight_false_in_data_and_inference(tmp_path: Path):
         )
         mock_load_w.assert_not_called()
         pd.testing.assert_frame_equal(got, expected_df)
+
+
+# -------------------------------------------- 8. Pre-Wave-4 meta_learner@2 compact_inputs=true
+def test_score_day_legacy_compact_artifact_and_fit_meta_persists_flag(tmp_path: Path):
+    """Legacy compact meta_learner@2 (in_dim=57, no compact_asset_features key) scores cleanly."""
+    import json
+
+    panel, assets, asofs = _make_realistic_panel(n_days=10, n_assets=6)
+    cfg = _meta_cfg(layers=2, heads=2, d=16, include_regime=True, include_portfolio_weight=False)
+    events = ["earnings", "other"]
+
+    # Legacy 57-dim sample: compact_inputs=True, compact_asset_features=False -> 50 vote + 7 regime.
+    legacy_dim = meta_feature_dim(
+        panel, cfg, len(events), compact_inputs=True, compact_asset_features=False
+    )
+    assert legacy_dim == 57
+    s_legacy = build_day_sample(
+        panel,
+        4,
+        asofs[4],
+        assets,
+        cfg,
+        events=events,
+        compact_inputs=True,
+        compact_asset_features=False,
+    )
+    assert s_legacy.features.shape == (6, 57)
+
+    scaler = MetaScaler.fit_days(MetaDayDataset([s_legacy]), np.array([0], dtype=np.int64))
+    net = MetaLearner(in_dim=57, cfg=cfg, n_asset_classes=N_ASSET_CLASSES, dropout=0.0)
+    seed = FittedMetaSeed(model=net, scaler=scaler, best_epoch=1, best_val_loss=0.1)
+    cal = IsotonicCalibrator.fit(np.array([-1.0, 1.0]), np.array([-1, 1]))
+    legacy_artifact_meta = {
+        "in_dim": 57,
+        "cfg": cfg.model_dump(mode="json"),
+        "drop_vote_slots": [],
+        "compact_inputs": True,
+        "events": events,
+    }
+
+    fake_conn = MagicMock()
+    fake_settings = MagicMock()
+    fake_settings.config.models.llm.events = events
+    expected_df = pd.DataFrame(
+        {"s": [0.1] * 6, "c": [0.5] * 6},
+        index=pd.Index([1, 2, 3, 4, 5, 6], name="asset_id", dtype="int64"),
+    )
+
+    with (
+        patch(
+            "qt.models.meta.job.load_meta_artifacts",
+            return_value=([seed], cal, legacy_artifact_meta),
+        ),
+        patch("qt.models.meta.job.load_assets_info", return_value=assets),
+        patch("qt.models.meta.job.load_live_votes", return_value=[]),
+        patch("qt.models.meta.job.load_universe_weekly", return_value={}),
+        patch("qt.models.meta.job.load_regime_rows", return_value=[]),
+        patch("qt.models.meta.job.load_digest_events") as mock_digests,
+        patch("qt.models.meta.job.write_meta_scores"),
+        patch("qt.models.meta.job.load_meta_scores", return_value=expected_df),
+    ):
+        got = score_day(
+            fake_conn,
+            fake_settings,
+            META_MODEL_NAME,
+            2,
+            "run_legacy",
+            asofs[4],
+            root=tmp_path,
+            panel=panel,
+        )
+        mock_digests.assert_not_called()
+        pd.testing.assert_frame_equal(got, expected_df)
+
+    # Wave 4 fit_meta with compact_inputs=True persists compact_asset_features=True.
+    panel_fit, assets_fit, asofs_fit = _make_realistic_panel(n_days=90, n_assets=4)
+    labels_fit = _make_labels(asofs_fit, panel_fit.asset_ids)
+    val_cfg_fit = _make_val_cfg(date(2024, 2, 15), date(2024, 6, 1))
+    ds_compact = build_meta_dataset(
+        panel_fit,
+        assets_fit,
+        labels_fit,
+        [],
+        cfg,
+        val_cfg_fit.holdout,
+        events=events,
+        compact_inputs=True,
+    )
+    fit_settings = MagicMock()
+    fit_settings.config.models.meta = cfg
+    fit_settings.config.models.for_slot.return_value = _make_ms()
+    fit_settings.config.validation = _make_val_cfg(date(2024, 2, 15), date(2024, 6, 1))
+    fit_settings.config.models.llm.events = events
+
+    res = fit_meta(
+        None,
+        fit_settings,
+        dataset=ds_compact,
+        root=tmp_path,
+        compact_inputs=True,
+        skip_resource_check=True,
+        device_plan=CPU_PLAN,
+    )
+    saved_meta = json.loads((Path(res["model_dir"]) / "artifact_meta.json").read_text("utf-8"))
+    assert saved_meta["compact_inputs"] is True
+    assert saved_meta["compact_asset_features"] is True
+    assert saved_meta["in_dim"] > 57

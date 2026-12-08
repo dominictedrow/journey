@@ -6,7 +6,7 @@ name: quant_trader
 connect_timeout_s: 5
 pool:
   min_size: 1
-  max_size: 5
+  max_size: 20        # >= 2x APScheduler's 10 threads so worker + AlertHandler db_sink cannot deadlock
   max_idle_s: 300
 hypertables:
   raw_prices:  {chunk_days: 30, compress_after_days: 90}

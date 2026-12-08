@@ -912,7 +912,10 @@ def fit_slot(
 # ---------------------------------------------------------------- live scoring
 def _build_model_from_meta(slot: str, meta: dict[str, Any]) -> nn.Module:
     """Reconstruct a vote model architecture from ``artifact_meta.json``."""
-    raw_cfg = meta["cfg"]
+    raw_cfg = dict(meta["cfg"])
+    if slot in ("mlp", "polymarket"):
+        raw_cfg.setdefault("separate_market_heads", bool(meta.get("separate_market_heads", False)))
+        raw_cfg.setdefault("input_mode", str(meta.get("input_mode", "full")))
     if slot == "mlp":
         return VoteMlp(int(meta["in_dim"]), VoteMlpCfg.model_validate(raw_cfg), dropout=0.0)
     if slot == "cnn1":

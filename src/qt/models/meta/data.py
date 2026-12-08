@@ -592,12 +592,15 @@ def meta_feature_dim(
     n_events: int,
     *,
     compact_inputs: bool = False,
+    compact_asset_features: bool = True,
 ) -> int:
     """Compute exact per-asset token feature dimension ``F``."""
     vote_dim = len(VOTE_SLOTS) * len(MARKETS) * VOTE_FEATURES_PER_MARKET
     regime_dim = (3 + len(REGIME_QUADRANTS)) if cfg.include_regime else 0
     if compact_inputs:
-        compact_idx = select_compact_asset_feature_indices(panel)
+        compact_idx = (
+            select_compact_asset_feature_indices(panel) if compact_asset_features else []
+        )
         if compact_idx:
             news_dim = int(panel.news_meta.shape[2]) + 1 + int(n_events)
             return len(compact_idx) + news_dim + vote_dim + regime_dim
@@ -720,6 +723,7 @@ def build_day_sample(
     day_labels: Mapping[int, AssetLabelRow] | None = None,
     drop_vote_slots: set[str] | None = None,
     compact_inputs: bool = False,
+    compact_asset_features: bool = True,
 ) -> MetaDaySample:
     """Build one ``MetaDaySample`` for ``panel`` at ``day_idx`` / ``asof``."""
     dropped = _validate_drop_slots(drop_vote_slots)
@@ -737,7 +741,13 @@ def build_day_sample(
 
     n_tok = len(selected_ids)
     n_events = len(events)
-    in_dim = meta_feature_dim(panel, cfg, n_events, compact_inputs=compact_inputs)
+    in_dim = meta_feature_dim(
+        panel,
+        cfg,
+        n_events,
+        compact_inputs=compact_inputs,
+        compact_asset_features=compact_asset_features,
+    )
 
     feat = np.empty((n_tok, in_dim), dtype=np.float32)
     cls_ids = np.array(
@@ -753,7 +763,9 @@ def build_day_sample(
 
     if n_tok > 0:
         if compact_inputs:
-            compact_idx = select_compact_asset_feature_indices(panel)
+            compact_idx = (
+                select_compact_asset_feature_indices(panel) if compact_asset_features else []
+            )
             if compact_idx:
                 raw_a_sub = np.asarray(
                     panel.raw_asset[day_idx, panel_pos, :][:, compact_idx], dtype=np.float32
