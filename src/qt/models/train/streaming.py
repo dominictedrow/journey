@@ -48,6 +48,9 @@ class StreamingScaler:
 
     mean: np.ndarray  # float32
     std: np.ndarray  # float32
+    _dev_cache: dict[torch.device, tuple[torch.Tensor, torch.Tensor]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     @classmethod
     def fit_batches(
@@ -103,9 +106,25 @@ class StreamingScaler:
         mean = np.where(np.isfinite(mean), mean, 0.0)
         return cls(mean=mean.astype(np.float32), std=std.astype(np.float32))
 
-    def transform_tensor(self, x: torch.Tensor) -> torch.Tensor:
-        mean = torch.as_tensor(self.mean, dtype=torch.float32, device=x.device)
-        std = torch.as_tensor(self.std, dtype=torch.float32, device=x.device)
+    def _device_stats(self, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        stats = self._dev_cache.get(device)
+        if stats is None:
+            mean_t = torch.as_tensor(self.mean, dtype=torch.float32, device=device)
+            std_t = torch.as_tensor(self.std, dtype=torch.float32, device=device)
+            stats = (mean_t, std_t)
+            self._dev_cache[device] = stats
+        return stats
+
+    def transform_tensor(
+        self, x: torch.Tensor, device: torch.device | None = None
+    ) -> torch.Tensor:
+        dev = device if device is not None else x.device
+        if x.device != dev:
+            if dev.type == "cuda" and x.device.type == "cpu":
+                x = x.pin_memory().to(dev, non_blocking=True)
+            else:
+                x = x.to(dev)
+        mean, std = self._device_stats(dev)
         z = (x.float() - mean) / std
         return torch.nan_to_num(z, nan=0.0, posinf=0.0, neginf=0.0)
 
@@ -130,7 +149,9 @@ def _default_extract(batch: Any) -> np.ndarray:
 
 def _to_device(batch: Any, dev: torch.device) -> Any:
     if isinstance(batch, torch.Tensor):
-        return batch.to(dev, non_blocking=False)
+        if dev.type == "cuda" and batch.device.type == "cpu":
+            return batch.pin_memory().to(dev, non_blocking=True)
+        return batch.to(dev)
     if isinstance(batch, dict):
         return {k: _to_device(v, dev) for k, v in batch.items()}
     if isinstance(batch, (list, tuple)):
@@ -156,6 +177,31 @@ def _forward_model(model: nn.Module, batch: Any) -> torch.Tensor:
     return model(batch)
 
 
+def _maybe_compile_streaming(
+    model: nn.Module,
+    plan: DevicePlan,
+    probe: Any,
+) -> tuple[nn.Module, bool]:
+    if not plan.compile:
+        return model, False
+    dev = torch.device(plan.device)
+    cast = (
+        (lambda: torch.autocast(dev.type, dtype=torch.bfloat16))
+        if plan.autocast
+        else contextlib.nullcontext
+    )
+    try:
+        cm = torch.compile(model)
+        with cast():
+            _forward_model(cm, probe).float().sum().backward()
+        model.zero_grad(set_to_none=True)
+        return cm, True
+    except Exception as e:  # noqa: BLE001
+        log.warning("torch.compile failed on %s, running eager: %s", plan.device, e)
+        model.zero_grad(set_to_none=True)
+        return model, False
+
+
 @dataclass
 class FittedStreaming:
     model: nn.Module
@@ -164,6 +210,7 @@ class FittedStreaming:
     temperature: float = 1.0
     history: list[float] = field(default_factory=list)
     best_epoch: int = -1
+    compiled: bool = False
 
     @torch.no_grad()
     def logits_for(
@@ -178,14 +225,19 @@ class FittedStreaming:
         if was_cpu:
             self.model.to(dev)
         self.model.eval()
+        cast = (
+            (lambda: torch.autocast(dev.type, dtype=torch.bfloat16))
+            if dev.type == "cuda"
+            else contextlib.nullcontext
+        )
         chunks: list[np.ndarray] = []
         try:
-            for start in range(0, len(indices), batch_size):
-                idx = indices[start : start + batch_size]
-                batch = _apply_scaler(dataset.get_batch(idx), self.scaler)
-                batch = _to_device(batch, dev)
-                out = _forward_model(self.model, batch).float().cpu().numpy().astype(np.float64)
-                chunks.append(out)
+            with cast():
+                for start in range(0, len(indices), batch_size):
+                    idx = indices[start : start + batch_size]
+                    batch = _apply_scaler(_to_device(dataset.get_batch(idx), dev), self.scaler)
+                    out = _forward_model(self.model, batch).float().cpu().numpy().astype(np.float64)
+                    chunks.append(out)
         finally:
             if was_cpu:
                 self.model.to("cpu")
@@ -258,11 +310,16 @@ def train_streaming_one(
         weight_decay=ms.weight_decay,
         fused=plan.fused_adamw or None,
     )
+    probe_idx = inner.fit[: min(bs, len(inner.fit))]
+    probe_batch = _apply_scaler(_to_device(dataset.get_batch(probe_idx), dev), scaler)
+    fwd, compiled = _maybe_compile_streaming(model, plan, probe_batch)
+    del probe_batch
     cast = (
         (lambda: torch.autocast(dev.type, dtype=torch.bfloat16))
         if plan.autocast
         else contextlib.nullcontext
     )
+    acc_dtype = torch.float32 if dev.type == "mps" else torch.float64
 
     best, best_state, best_epoch, bad, hist = np.inf, None, -1, 0, []
     now_fn = clock or (lambda: datetime.now(UTC))
@@ -275,10 +332,10 @@ def train_streaming_one(
         opt.zero_grad(set_to_none=True)
         for step, start in enumerate(range(0, len(order), bs)):
             idx = order[start : start + bs]
-            batch = _to_device(_apply_scaler(dataset.get_batch(idx), scaler), dev)
-            yb = torch.as_tensor(y_cls[idx], dtype=torch.int64, device=dev)
+            batch = _apply_scaler(_to_device(dataset.get_batch(idx), dev), scaler)
+            yb = _to_device(torch.as_tensor(y_cls[idx], dtype=torch.int64), dev)
             with cast():
-                logits = _forward_model(model, batch).float()
+                logits = _forward_model(fwd, batch).float()
                 loss = nn.functional.cross_entropy(logits, yb) / ms.accum_steps
             loss.backward()
             last = start + bs >= len(order)
@@ -287,18 +344,21 @@ def train_streaming_one(
                 opt.step()
                 opt.zero_grad(set_to_none=True)
 
-        # Validation pass (micro-batched)
+        # Validation pass (micro-batched; single device->host sync per epoch)
         model.eval()
-        val_loss_sum, val_n = 0.0, 0
+        val_loss_acc = torch.zeros((), dtype=acc_dtype, device=dev)
+        val_n = 0
         with torch.no_grad(), cast():
             for start in range(0, len(inner.val), bs):
                 idx = inner.val[start : start + bs]
-                batch = _to_device(_apply_scaler(dataset.get_batch(idx), scaler), dev)
-                yb = torch.as_tensor(y_cls[idx], dtype=torch.int64, device=dev)
-                logits = _forward_model(model, batch).float()
-                val_loss_sum += float(nn.functional.cross_entropy(logits, yb, reduction="sum"))
+                batch = _apply_scaler(_to_device(dataset.get_batch(idx), dev), scaler)
+                yb = _to_device(torch.as_tensor(y_cls[idx], dtype=torch.int64), dev)
+                logits = _forward_model(fwd, batch).float()
+                val_loss_acc += nn.functional.cross_entropy(
+                    logits, yb, reduction="sum"
+                ).to(acc_dtype)
                 val_n += len(idx)
-        val_loss = val_loss_sum / max(val_n, 1)
+        val_loss = val_loss_acc.item() / max(val_n, 1)
         hist.append(val_loss)
         if val_loss < best - ms.min_delta:
             best, best_epoch, bad = val_loss, epoch, 0
@@ -312,13 +372,14 @@ def train_streaming_one(
     if best_state is not None:
         model.load_state_dict({k: v.to(dev) for k, v in best_state.items()})
         del best_state
-    del opt
+    del opt, fwd
     fitted = FittedStreaming(
         model=model,
         scaler=scaler,
         device=plan.device,
         history=hist,
         best_epoch=best_epoch,
+        compiled=compiled,
     )
     if len(inner.cal) and ms.calibration == "temperature":
         cal_logits = fitted.logits_for(dataset, inner.cal, bs)

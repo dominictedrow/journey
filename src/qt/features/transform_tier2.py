@@ -18,6 +18,8 @@ import numpy as np
 import pandas as pd
 from scipy import signal
 
+_WINDOW_CHUNK_SIZE = 4096
+
 
 def _iter_sorted_groups(
     rows: pd.DataFrame,
@@ -203,13 +205,35 @@ class GafTransform:
             vmin, vmax = params.bounds[feat]
             if vmax <= vmin:
                 continue
-            series_tensor = self.transform_series(vals, vmin, vmax)
             windows, valid = _causal_windows(vals, w_len)
             if not np.any(valid):
                 continue
-            valid_pos = np.flatnonzero(valid) + (w_len - 1)
-            sub = series_tensor[valid_pos][:, :, tri_r, tri_c]
-            out[pos[valid_pos]] = np.mean(sub, axis=(1, 2), dtype=np.float64)
+            valid_idx = np.flatnonzero(valid)
+            scale = 2.0 / (vmax - vmin)
+            for s in range(0, valid_idx.size, _WINDOW_CHUNK_SIZE):
+                idx_chunk = valid_idx[s : s + _WINDOW_CHUNK_SIZE]
+                w_chunk = windows[idx_chunk]
+                x_scaled = np.clip((w_chunk - vmin) * scale - 1.0, -1.0, 1.0)
+                phi = np.arccos(x_scaled)
+                phi_r = phi[:, tri_r]
+                phi_c = phi[:, tri_c]
+                if self.method == "summation":
+                    means = np.mean(
+                        np.cos(phi_r + phi_c).astype(np.float32), axis=1, dtype=np.float64
+                    )
+                elif self.method == "difference":
+                    means = np.mean(
+                        np.sin(phi_r - phi_c).astype(np.float32), axis=1, dtype=np.float64
+                    )
+                else:
+                    gasf_m = np.mean(
+                        np.cos(phi_r + phi_c).astype(np.float32), axis=1, dtype=np.float64
+                    )
+                    gadf_m = np.mean(
+                        np.sin(phi_r - phi_c).astype(np.float32), axis=1, dtype=np.float64
+                    )
+                    means = 0.5 * (gasf_m + gadf_m)
+                out[pos[idx_chunk + (w_len - 1)]] = means
         return pd.Series(out, index=rows.index, dtype=np.float64)
 
 
@@ -340,9 +364,24 @@ class MtfTransform:
         n_rows = len(rows)
         if n_rows == 0:
             return pd.Series(dtype=np.float64, index=rows.index)
-        panel = self.transform_panel(rows, params)
-        means = np.mean(panel, axis=(1, 2), dtype=np.float64)
-        return pd.Series(means, index=rows.index, dtype=np.float64)
+        out = np.zeros(n_rows, dtype=np.float64)
+        w_len = self.window
+        for _, feat, pos, vals in _iter_sorted_groups(rows):
+            feat_params = params.features.get(feat)
+            if feat_params is None:
+                continue
+            windows, valid = _causal_windows(vals, w_len)
+            if not np.any(valid):
+                continue
+            valid_idx = np.flatnonzero(valid)
+            for s in range(0, valid_idx.size, _WINDOW_CHUNK_SIZE):
+                idx_chunk = valid_idx[s : s + _WINDOW_CHUNK_SIZE]
+                q_idx = self._digitize(windows[idx_chunk], feat_params.edges)
+                mtf = feat_params.transition[q_idx[:, :, None], q_idx[:, None, :]].astype(
+                    np.float32
+                )
+                out[pos[idx_chunk + (w_len - 1)]] = np.mean(mtf, axis=(1, 2), dtype=np.float64)
+        return pd.Series(out, index=rows.index, dtype=np.float64)
 
 
 # ---------------------------------------------------------------------------
@@ -454,9 +493,27 @@ class RecurrencePlotTransform:
         n_rows = len(rows)
         if n_rows == 0:
             return pd.Series(dtype=np.float64, index=rows.index)
-        panel = self.transform_panel(rows, params)
-        rates = np.mean(panel, axis=(1, 2), dtype=np.float64)
-        return pd.Series(rates, index=rows.index, dtype=np.float64)
+        out = np.zeros(n_rows, dtype=np.float64)
+        w_len = self.window
+        for _, feat, pos, vals in _iter_sorted_groups(rows):
+            if feat not in params.thresholds:
+                continue
+            eps = float(params.thresholds[feat])
+            windows, valid = _causal_windows(vals, w_len)
+            if not np.any(valid):
+                continue
+            valid_idx = np.flatnonzero(valid)
+            scale = max(eps, 1e-8)
+            for s in range(0, valid_idx.size, _WINDOW_CHUNK_SIZE):
+                idx_chunk = valid_idx[s : s + _WINDOW_CHUNK_SIZE]
+                w_chunk = windows[idx_chunk]
+                dist = np.abs(w_chunk[:, :, None] - w_chunk[:, None, :])
+                if self.soft:
+                    rec = np.clip(np.exp(-dist / scale), 1e-30, 1.0).astype(np.float32)
+                else:
+                    rec = (dist <= eps).astype(np.float32)
+                out[pos[idx_chunk + (w_len - 1)]] = np.mean(rec, axis=(1, 2), dtype=np.float64)
+        return pd.Series(out, index=rows.index, dtype=np.float64)
 
 
 # ---------------------------------------------------------------------------
@@ -566,21 +623,24 @@ class SpectrogramTransform:
             windows, valid = _causal_windows(vals, self.window)
             if not np.any(valid):
                 continue
-            chunk = self._raw_log_mag(windows[valid]).ravel()
-            n_b = int(chunk.size)
-            if n_b == 0:
-                continue
-            mean_b = float(np.mean(chunk))
-            m2_b = float(np.sum((chunk - mean_b) ** 2))
-            n_a, mean_a, m2_a = accum[feat]
-            if n_a == 0:
-                accum[feat] = (n_b, mean_b, m2_b)
-            else:
-                total = n_a + n_b
-                delta = mean_b - mean_a
-                new_mean = mean_a + delta * (n_b / total)
-                new_m2 = m2_a + m2_b + (delta * delta) * (n_a * n_b / total)
-                accum[feat] = (total, new_mean, new_m2)
+            valid_idx = np.flatnonzero(valid)
+            for s in range(0, valid_idx.size, _WINDOW_CHUNK_SIZE):
+                idx_chunk = valid_idx[s : s + _WINDOW_CHUNK_SIZE]
+                chunk = self._raw_log_mag(windows[idx_chunk]).ravel()
+                n_b = int(chunk.size)
+                if n_b == 0:
+                    continue
+                mean_b = float(np.mean(chunk))
+                m2_b = float(np.sum((chunk - mean_b) ** 2))
+                n_a, mean_a, m2_a = accum[feat]
+                if n_a == 0:
+                    accum[feat] = (n_b, mean_b, m2_b)
+                else:
+                    total = n_a + n_b
+                    delta = mean_b - mean_a
+                    new_mean = mean_a + delta * (n_b / total)
+                    new_m2 = m2_a + m2_b + (delta * delta) * (n_a * n_b / total)
+                    accum[feat] = (total, new_mean, new_m2)
 
         for feat, (count, mean, m2) in accum.items():
             if count == 0:
@@ -630,6 +690,23 @@ class SpectrogramTransform:
         n_rows = len(rows)
         if n_rows == 0:
             return pd.Series(dtype=np.float64, index=rows.index)
-        panel = self.transform_panel(rows, params)
-        means = np.mean(panel, axis=(1, 2), dtype=np.float64)
-        return pd.Series(means, index=rows.index, dtype=np.float64)
+        out = np.zeros(n_rows, dtype=np.float64)
+        w_len = self.window
+        for _, feat, pos, vals in _iter_sorted_groups(rows):
+            if feat not in params.stats:
+                continue
+            mean, std = params.stats[feat]
+            if std < self.eps:
+                continue
+            windows, valid = _causal_windows(vals, w_len)
+            if not np.any(valid):
+                continue
+            valid_idx = np.flatnonzero(valid)
+            for s in range(0, valid_idx.size, _WINDOW_CHUNK_SIZE):
+                idx_chunk = valid_idx[s : s + _WINDOW_CHUNK_SIZE]
+                log_mag = self._raw_log_mag(windows[idx_chunk])
+                standardized = ((log_mag - mean) / std).astype(np.float32)
+                out[pos[idx_chunk + (w_len - 1)]] = np.mean(
+                    standardized, axis=(1, 2), dtype=np.float64
+                )
+        return pd.Series(out, index=rows.index, dtype=np.float64)

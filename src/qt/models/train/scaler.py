@@ -15,18 +15,26 @@ class Scaler:
 
     @classmethod
     def fit(cls, x: np.ndarray) -> Scaler:
-        """Column mean/std of ``x`` (pass ONLY the fit rows). NaN-aware; a constant or all-NaN
-        column gets std 1 so it maps to 0, not inf."""
+        """Column mean/std of ``x`` (pass ONLY the fit rows). NaN/inf-aware; a constant or
+        all-non-finite column gets std 1 so it maps to 0, not inf."""
         x = np.asarray(x, dtype=np.float64)
-        mean = np.nan_to_num(np.nanmean(x, axis=0)) if len(x) else np.zeros(x.shape[1])
-        std = np.nanstd(x, axis=0) if len(x) else np.ones(x.shape[1])
+        x = np.where(np.isfinite(x), x, np.nan)
+        if len(x):
+            with np.errstate(invalid="ignore"):
+                mean = np.nan_to_num(np.nanmean(x, axis=0), nan=0.0, posinf=0.0, neginf=0.0)
+                std = np.nanstd(x, axis=0)
+        else:
+            mean = np.zeros(x.shape[1], dtype=np.float64)
+            std = np.ones(x.shape[1], dtype=np.float64)
         std = np.where(np.isfinite(std) & (std > 0), std, 1.0)
         return cls(mean, std)
 
     def transform(self, x: np.ndarray) -> np.ndarray:
-        """Standardized float32; NaN (a missing input) becomes 0, the training mean."""
+        """Standardized float32; NaN/±inf inputs become 0, the training mean."""
         z = (np.asarray(x, dtype=np.float64) - self.mean) / self.std
-        return np.nan_to_num(z, nan=0.0).astype(np.float32)
+        with np.errstate(over="ignore"):
+            z = np.nan_to_num(z, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+        return np.nan_to_num(z, nan=0.0, posinf=0.0, neginf=0.0)
 
     def save(self, path: Path) -> None:
         with path.open("wb") as f:

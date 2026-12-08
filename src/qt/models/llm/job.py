@@ -1,7 +1,7 @@
 """LLM fine-tuning job (doc 08 §6.2–6.3, D-072): ``python -m qt.models.llm.job --fit``.
 
-- Loads pre-holdout labeled articles (strictly PIT: ``released_at < holdout.start`` and
-  ``known_at <= asof``) and their daily feature panels from Postgres.
+- Loads pre-holdout labeled articles (strictly PIT: ``released_at < holdout.start``,
+  ``known_at < holdout.start``, and ``known_at <= asof``) and daily feature panels from Postgres.
 - Shares per-session feature panels across articles on the same date via a lazy ``Sequence``
   so RAM stays well below ``resources.ram_cap_gb``.
 - Fine-tunes ``NewsLLM`` starting from ``llm.pretrain.ckpt_dir / latest.pt`` using
@@ -394,6 +394,7 @@ def fit(
     from qt.models.llm.train import BEST_CKPT_FILE, CKPT_FILE, finetune_llm
     from qt.models.svm.job import load_articles
     from qt.models.svm.label import return_frame
+    from qt.validation.holdout import check_training
 
     cfg: LlmCfg = settings.config.models.llm
     ms = settings.config.models.for_slot(SLOT)
@@ -426,6 +427,12 @@ def fit(
     sent_map = _article_sentiment_and_known(arts, rets, asof, n_bins=cfg.sentiment_bins)
     del assets_df, series, bench, rets
     gc.collect()
+    # D-063: refuse any article whose label only becomes known on or after holdout.start.
+    sent_map = {
+        aid: (sbin, known_at)
+        for aid, (sbin, known_at) in sent_map.items()
+        if known_at.astimezone(ET).date() < holdout.start
+    }
     arts = arts[arts["article_id"].isin(sent_map)].reset_index(drop=True)
     if len(arts) < 2:
         raise RuntimeError(f"llm fit at {asof}: only {len(arts)} closed-label articles")
@@ -459,6 +466,9 @@ def fit(
         ts_utc = ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
         rel_dt = ts_utc.to_pydatetime()
         art_day = rel_dt.astimezone(ET).date()
+        known_day = known_at.astimezone(ET).date()
+        if art_day >= holdout.start or known_day >= holdout.start:
+            continue
         # Latest panel date <= art_day that also has a next session strictly before holdout.
         pos = int(np.searchsorted(panel_arr, art_day, side="right")) - 1
         if pos < 0:
@@ -497,6 +507,9 @@ def fit(
 
     if len(records) < 2:
         raise RuntimeError(f"llm fit: only {len(records)} articles aligned to feature panels")
+
+    check_training([r.released_at.astimezone(ET).date() for r in records], holdout)
+    check_training([r.known_at.astimezone(ET).date() for r in records], holdout)
 
     train_idx, val_idx = walk_forward_split_articles(
         [r.released_at for r in records],

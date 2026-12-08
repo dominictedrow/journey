@@ -30,6 +30,7 @@ def inner_split(decision, known, train_idx: np.ndarray, val_frac: float, cal_fra
     known = np.asarray(known, dtype="datetime64[D]")
     train_idx = np.asarray(train_idx)
     check_training(decision[train_idx], holdout)
+    check_training(known[train_idx], holdout)
     days = np.unique(decision[train_idx])
     n = len(days)
     n_cal = int(round(n * cal_frac))

@@ -44,11 +44,84 @@ GROUPS = (G_RATES, G_GROWTH, G_CREDIT_VOL, G_CROSS, G_FRAMEWORK, G_RISK, G_BREAD
           G_CRYPTO)  # fmt: skip
 
 
+@dataclass(frozen=True)
+class _IndexedPrice:
+    """Pre-indexed price series for O(log N) PIT slicing in ``MarketState.px``."""
+
+    dates_idx: pd.Index  # datetime64[D]
+    vals: np.ndarray  # float64
+    rel_ns: np.ndarray  # int64 UTC epoch ns
+    unique_dates: bool
+    monotonic_rel: bool
+    raw: pd.DataFrame | None = None  # fallback only when duplicate dates exist
+
+    @classmethod
+    def from_frame(cls, f: pd.DataFrame) -> _IndexedPrice:
+        if f is None or f.empty:
+            return cls(
+                pd.Index(np.empty(0, dtype="datetime64[D]")),
+                np.empty(0, dtype=np.float64),
+                np.empty(0, dtype=np.int64),
+                True,
+                True,
+                None,
+            )
+        dates = np.array(f["date"].tolist(), dtype="datetime64[D]")
+        vals = f["value"].to_numpy(dtype=np.float64)
+        rel_ns = (
+            pd.to_datetime(f["released_at"], utc=True)
+            .dt.as_unit("ns")
+            .astype("int64")
+            .to_numpy()
+        )
+        order = np.argsort(dates, kind="mergesort")
+        dates = dates[order]
+        vals = vals[order]
+        rel_ns = rel_ns[order]
+        unique = len(dates) <= 1 or bool(np.all(dates[1:] != dates[:-1]))
+        if not unique:
+            return cls(
+                pd.Index(dates), vals, rel_ns, False, False, f,
+            )
+        pos = vals > 0
+        dates = dates[pos]
+        vals = vals[pos]
+        rel_ns = rel_ns[pos]
+        mono = len(rel_ns) <= 1 or bool(np.all(rel_ns[1:] >= rel_ns[:-1]))
+        return cls(pd.Index(dates), vals, rel_ns, True, mono, None)
+
+    def asof(self, asof_ns: int, asof_ts: pd.Timestamp) -> pd.Series:
+        if self.unique_dates:
+            if not len(self.vals):
+                return pd.Series(dtype=float)
+            if self.monotonic_rel:
+                k = int(np.searchsorted(self.rel_ns, asof_ns, side="right"))
+                return pd.Series(self.vals[:k], index=self.dates_idx[:k])
+            ok = self.rel_ns <= asof_ns
+            return pd.Series(self.vals[ok], index=self.dates_idx[ok])
+        assert self.raw is not None
+        f = self.raw[self.raw["released_at"] <= asof_ts]
+        f = f.sort_values("date").drop_duplicates("date", keep="last")
+        s = pd.Series(
+            f["value"].to_numpy(dtype=float),
+            index=pd.Index(np.array(f["date"].tolist(), dtype="datetime64[D]")),
+        )
+        return s[s > 0]
+
+
+def index_prices(prices: Mapping[str, pd.DataFrame]) -> dict[str, _IndexedPrice]:
+    """Pre-index a ``ticker -> DataFrame`` price mapping once before a multi-day walk."""
+    return {
+        tk: (v if isinstance(v, _IndexedPrice) else _IndexedPrice.from_frame(v))
+        for tk, v in prices.items()
+    }
+
+
 @dataclass
 class MarketState:
     asof: pd.Timestamp
     macro: MacroState  # already advanced to asof
-    prices: Mapping[str, pd.DataFrame]  # ticker -> date, value, released_at (all rows)
+    prices: Mapping[str, Any]  # ticker -> DataFrame or _IndexedPrice
     sessions: np.ndarray  # XNYS sessions, datetime64[D]
     cfg: MarketCfg
     breadth: pd.DataFrame | None = None  # index date; columns + ready_ns
@@ -81,14 +154,16 @@ class MarketState:
         key = ("px", ticker)
         if key not in self._cache:
             f = self.prices.get(ticker)
-            if f is None or f.empty:
-                s = pd.Series(dtype=float)
+            if isinstance(f, _IndexedPrice):
+                self._cache[key] = f.asof(self.asof_ns, self.asof)
+            elif f is None or f.empty:
+                self._cache[key] = pd.Series(dtype=float)
             else:
                 f = f[f["released_at"] <= self.asof]
                 f = f.sort_values("date").drop_duplicates("date", keep="last")
                 s = pd.Series(f["value"].to_numpy(dtype=float),
                               index=pd.Index(np.array(f["date"].tolist(), dtype="datetime64[D]")))
-            self._cache[key] = s[s > 0]
+                self._cache[key] = s[s > 0]
         return self._cache[key]
 
     def series(self, src: str) -> pd.Series:
@@ -307,9 +382,18 @@ def gli_value(m: MarketState, day: np.datetime64) -> float:
 def gli_sampled(m: MarketState, n: int) -> np.ndarray:
     key = ("gli", n)
     if key not in m._cache:
-        d = m.sess[-n:] if len(m.sess) >= n else np.array([], dtype="datetime64[D]")
-        m._cache[key] = (np.array([gli_value(m, x) for x in d]) if len(d) == n
-                         else np.full(n, np.nan))  # fmt: skip
+        if len(m.sess) < n:
+            m._cache[key] = np.full(n, np.nan)
+        else:
+            total = np.zeros(n, dtype=float)
+            for t in m.cfg.gli.terms:
+                v = m.sampled(t.series, n)
+                if t.fx:
+                    fx = m.sampled(t.fx, n)
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        v = v * fx if t.fx_op == "mul" else v / fx
+                total = np.where(np.isfinite(v), total + t.factor * v, np.nan)
+            m._cache[key] = total
     return m._cache[key]
 
 
@@ -325,7 +409,11 @@ def breadth_rows(m: MarketState, n: int) -> pd.DataFrame | None:
     b = m.breadth
     if b is None or b.empty:
         return None
-    b = b[b["ready_ns"] <= m.asof_ns]
+    ready = b["ready_ns"]
+    if ready.is_monotonic_increasing:
+        k = int(np.searchsorted(ready.to_numpy(), m.asof_ns, side="right"))
+        return b.iloc[k - n : k] if k >= n else None
+    b = b[ready <= m.asof_ns]
     return b.iloc[-n:] if len(b) >= n else None
 
 

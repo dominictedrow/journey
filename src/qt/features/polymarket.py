@@ -4,11 +4,14 @@ For each configured macro bucket (``elections``, ``fed_policy``, ``tariffs_trade
 ``fiscal_shutdown``) and UTC decision timestamp ``T``:
 
 1. Select the active contract strictly satisfying ``created_at <= T < resolved_at`` (with at least
-   one observable tick ``released_at <= T``), preferring the nearest upcoming ``end_date >= T``
-   (ties broken by highest ``volume_usd``).
+   one observable tick ``released_at <= T`` and ``ts <= T``), preferring the nearest upcoming
+   ``end_date >= T`` (ties broken deterministically by ``(created_at, market_id)`` — never mutable
+   scrape-time ``volume_usd``).
 2. Compute daily probability change ``delta_p`` **strictly within the same contract** so contract
    rolls across expiries never inject artificial jumps into ``dp_1d``, ``dp_5d``, or ``dp_20d``.
-3. Never interpolate or fabricate missing ticks: when no active contract has ticks by ``T``,
+3. Compute ``poly_<bucket>_log_vol`` strictly from point-in-time tick activity up to ``T``
+   (``log1p(tick_count_asof)``), never from mutable scrape-time ``volume_usd``.
+4. Never interpolate or fabricate missing ticks: when no active contract has ticks by ``T``,
    ``poly_<bucket>_available = 0.0`` and ``prob = NaN``.
 """
 
@@ -38,8 +41,8 @@ def _select_active_contract(
     bucket_markets: pd.DataFrame,
     ticks_by_token: dict[str, tuple[np.ndarray, np.ndarray]],
     asof_ns: int,
-) -> tuple[str, float, float] | None:
-    """Pick ``(yes_token_id, latest_prob, volume_usd)`` active at ``asof_ns``, or None."""
+) -> tuple[str, float, int] | None:
+    """Pick ``(yes_token_id, latest_prob, pit_tick_count)`` active at ``asof_ns``, or None."""
     if bucket_markets.empty:
         return None
 
@@ -52,10 +55,10 @@ def _select_active_contract(
     if cand.empty:
         return None
 
-    best_key: tuple[int, int, float] | None = None
-    best_val: tuple[str, float, float] | None = None
+    best_key: tuple[int, int, int, str] | None = None
+    best_val: tuple[str, float, int] | None = None
     for row in cand.itertuples(index=False):
-        tok = row.yes_token_id
+        tok = str(row.yes_token_id)
         series = ticks_by_token.get(tok)
         if series is None:
             continue
@@ -65,17 +68,19 @@ def _select_active_contract(
             continue
 
         end_ns = int(row.end_ns)
-        vol = float(row.volume_usd) if pd.notna(row.volume_usd) else 0.0
+        created_ns = int(row.created_ns)
+        market_id = str(row.market_id)
         # Prefer nearest future end_date (group 0, ascending end_ns), else latest past end_date
-        # (group 1, descending end_ns); break ties by highest volume_usd.
+        # (group 1, descending end_ns); break ties deterministically with immutable PIT metadata
+        # (created_ns, market_id) — never mutable scrape-time volume_usd.
         if end_ns != nat and end_ns >= asof_ns:
-            key = (0, end_ns, -vol)
+            key = (0, end_ns, created_ns, market_id)
         else:
-            key = (1, -end_ns if end_ns != nat else 0, -vol)
+            key = (1, -end_ns if end_ns != nat else 0, created_ns, market_id)
 
         if best_key is None or key < best_key:
             best_key = key
-            best_val = (tok, float(prob_arr[idx]), vol)
+            best_val = (tok, float(prob_arr[idx]), idx + 1)
 
     return best_val
 
@@ -104,7 +109,7 @@ def build_bucket_features(
     """Compute PIT bucket features indexed by sorted UTC ``asofs``.
 
     ``markets`` requires columns: ``market_id, bucket, yes_token_id, created_at, end_date,
-    resolved_at, volume_usd``.
+    resolved_at`` (``volume_usd`` is ignored to prevent scrape-time lookahead).
     ``ticks`` requires columns: ``yes_token_id, ts, prob, released_at``.
     """
     cols = feature_names(buckets)
@@ -119,21 +124,35 @@ def build_bucket_features(
     asof_ns_arr = asof_idx.asi8
     n_days = len(asof_idx)
 
-    # Index ticks by token sorted by released_at (strict PIT: only released_at <= T is visible).
+    # Index ticks by token sorted by effective PIT timestamp max(released_at, ts) so neither
+    # future released_at nor future ts can ever leak into asof.
     ticks_by_token: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     if not ticks.empty:
-        tdf = ticks[["yes_token_id", "released_at", "prob"]].copy()
-        tdf["released_at"] = pd.to_datetime(tdf["released_at"], utc=True).dt.as_unit("ns")
-        tdf = tdf.sort_values(["yes_token_id", "released_at"])
+        rel_ns = pd.to_datetime(ticks["released_at"], utc=True).dt.as_unit("ns").astype("int64")
+        if "ts" in ticks.columns:
+            ts_ns = pd.to_datetime(ticks["ts"], utc=True).dt.as_unit("ns").astype("int64")
+            eff_ns = np.maximum(rel_ns.to_numpy(), ts_ns.to_numpy())
+        else:
+            eff_ns = rel_ns.to_numpy()
+        tdf = pd.DataFrame(
+            {
+                "yes_token_id": ticks["yes_token_id"].astype(str).to_numpy(),
+                "eff_ns": eff_ns,
+                "prob": ticks["prob"].to_numpy(dtype=np.float64),
+            }
+        )
+        nat = np.iinfo(np.int64).min
+        tdf = tdf[tdf["eff_ns"] != nat].sort_values(["yes_token_id", "eff_ns"], kind="stable")
         for tok, grp in tdf.groupby("yes_token_id", sort=False):
             ticks_by_token[str(tok)] = (
-                grp["released_at"].astype("int64").to_numpy(),
+                grp["eff_ns"].to_numpy(dtype=np.int64),
                 grp["prob"].to_numpy(dtype=np.float64),
             )
 
     # Pre-parse market timestamps once (normalized to ns).
     if not markets.empty:
-        mdf = markets.copy()
+        mdf = markets[["market_id", "bucket", "yes_token_id", "created_at", "end_date",
+                       "resolved_at"]].copy()
         for col, dst in (
             ("created_at", "created_ns"),
             ("end_date", "end_ns"),
@@ -147,7 +166,7 @@ def build_bucket_features(
     else:
         mdf = pd.DataFrame(
             columns=[
-                "market_id", "bucket", "yes_token_id", "volume_usd",
+                "market_id", "bucket", "yes_token_id",
                 "created_ns", "end_ns", "resolved_ns",
             ]
         )
@@ -164,9 +183,9 @@ def build_bucket_features(
             picked = _select_active_contract(bm, ticks_by_token, int(t_ns))
             if picked is None:
                 continue
-            tok, p_now, vol = picked
+            tok, p_now, pit_ticks = picked
             prob_arr[i] = p_now
-            log_vol[i] = float(np.log1p(max(0.0, vol)))
+            log_vol[i] = float(np.log1p(float(pit_ticks)))
             avail[i] = 1.0
             if i > 0:
                 # Same-contract delta strictly within ``tok`` -> zero jump across contract rolls.
@@ -202,7 +221,7 @@ def compute_polymarket_features(
 
     max_asof = max(_to_utc_ts(a) for a in asofs).to_pydatetime()
     m_rows = conn.execute(
-        "SELECT market_id, bucket, yes_token_id, created_at, end_date, resolved_at, volume_usd "
+        "SELECT market_id, bucket, yes_token_id, created_at, end_date, resolved_at "
         "FROM polymarket_markets WHERE bucket = ANY(%s)",
         (list(buckets),),
     ).fetchall()
@@ -210,7 +229,7 @@ def compute_polymarket_features(
         m_rows,
         columns=[
             "market_id", "bucket", "yes_token_id", "created_at",
-            "end_date", "resolved_at", "volume_usd",
+            "end_date", "resolved_at",
         ],
     )
     if markets.empty:
@@ -219,8 +238,9 @@ def compute_polymarket_features(
     tokens = markets["yes_token_id"].unique().tolist()
     t_rows = conn.execute(
         "SELECT yes_token_id, ts, prob, released_at FROM raw_polymarket_ticks "
-        "WHERE yes_token_id = ANY(%s) AND released_at <= %s ORDER BY yes_token_id, released_at",
-        (tokens, max_asof),
+        "WHERE yes_token_id = ANY(%s) AND released_at <= %s AND ts <= %s "
+        "ORDER BY yes_token_id, released_at",
+        (tokens, max_asof, max_asof),
     ).fetchall()
     ticks = pd.DataFrame(t_rows, columns=["yes_token_id", "ts", "prob", "released_at"])
     return build_bucket_features(markets, ticks, asofs, buckets)

@@ -10,8 +10,9 @@ Rows follow the long-form contract of :mod:`qt.features.transforms`:
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import numpy as np
 import pandas as pd
@@ -74,6 +75,77 @@ class _RetracementLevelTransform:
                 f"primary_ratio {self.primary_ratio} is not in ratios {self.ratios}"
             )
 
+    def _iter_group_raw(
+        self,
+        rows: pd.DataFrame,
+        *,
+        window: int,
+        ratios: tuple[float, ...],
+        eps: float,
+    ) -> Iterator[tuple[str, np.ndarray, np.ndarray]]:
+        """Stream strictly causal raw signed distances per ``(asset_id, feature_name)`` group."""
+        if rows.empty:
+            return
+
+        ratio_arr = np.asarray(ratios, dtype=np.float64)
+        n_ratios = len(ratios)
+        values = pd.to_numeric(rows["value"], errors="coerce").to_numpy(dtype=np.float64)
+        asof = rows["asof"].to_numpy()
+
+        grouped = rows.groupby(["asset_id", "feature_name"], sort=False, dropna=False)
+        for (_asset_id, feat_name), idx_labels in grouped.indices.items():
+            positions = np.asarray(idx_labels, dtype=np.intp)
+            order = np.argsort(asof[positions], kind="mergesort")
+            sorted_pos = positions[order]
+            x_sorted = values[sorted_pos]
+
+            series = pd.Series(x_sorted, dtype=np.float64)
+            roll_high = (
+                series.rolling(window=window, min_periods=1).max().to_numpy(dtype=np.float64)
+            )
+            roll_low = (
+                series.rolling(window=window, min_periods=1).min().to_numpy(dtype=np.float64)
+            )
+            rng = roll_high - roll_low
+
+            finite_x = np.isfinite(x_sorted)
+            valid_rng = finite_x & np.isfinite(rng) & (rng >= eps)
+            flat_x = finite_x & ~valid_rng
+
+            group_raw = np.full((len(x_sorted), n_ratios), np.nan, dtype=np.float64)
+            if flat_x.any():
+                group_raw[flat_x, :] = 0.0
+            if valid_rng.any():
+                base = (x_sorted[valid_rng] - roll_high[valid_rng]) / rng[valid_rng]
+                group_raw[valid_rng, :] = base[:, None] + ratio_arr[None, :]
+
+            yield str(feat_name), sorted_pos, group_raw
+
+    @staticmethod
+    def _standardize_group(
+        group_raw: np.ndarray,
+        feat_stats: RetracementStats | None,
+        eps: float,
+    ) -> np.ndarray:
+        """Standardize one group's raw distance matrix (float64) into float32."""
+        if feat_stats is None:
+            # Safe fallback for unseen feature at apply time: keep dimensionless raw distance.
+            return group_raw.astype(np.float32)
+
+        n_ratios = group_raw.shape[1]
+        out = np.full(group_raw.shape, np.nan, dtype=np.float64)
+        for j in range(n_ratios):
+            col = group_raw[:, j]
+            finite = np.isfinite(col)
+            if not finite.any():
+                continue
+            std_j = feat_stats.std[j]
+            if std_j < eps:
+                out[finite, j] = 0.0
+            else:
+                out[finite, j] = (col[finite] - feat_stats.mean[j]) / std_j
+        return out.astype(np.float32)
+
     def compute_raw_distances(
         self,
         rows: pd.DataFrame,
@@ -86,7 +158,6 @@ class _RetracementLevelTransform:
         w = self.window if window is None else window
         ratio_tuple = self.ratios if ratios is None else ratios
         tol = self.eps if eps is None else eps
-        ratio_arr = np.asarray(ratio_tuple, dtype=np.float64)
 
         n_rows = len(rows)
         n_ratios = len(ratio_tuple)
@@ -94,39 +165,14 @@ class _RetracementLevelTransform:
         if n_rows == 0:
             return raw
 
-        values = pd.to_numeric(rows["value"], errors="coerce").to_numpy(dtype=np.float64)
-        asof = rows["asof"].to_numpy()
-
-        grouped = rows.groupby(["asset_id", "feature_name"], sort=False, dropna=False)
-        for idx_labels in grouped.indices.values():
-            positions = np.asarray(idx_labels, dtype=np.intp)
-            order = np.argsort(asof[positions], kind="mergesort")
-            sorted_pos = positions[order]
-            x_sorted = values[sorted_pos]
-
-            series = pd.Series(x_sorted, dtype=np.float64)
-            roll_high = series.rolling(window=w, min_periods=1).max().to_numpy(dtype=np.float64)
-            roll_low = series.rolling(window=w, min_periods=1).min().to_numpy(dtype=np.float64)
-            rng = roll_high - roll_low
-
-            finite_x = np.isfinite(x_sorted)
-            valid_rng = finite_x & np.isfinite(rng) & (rng >= tol)
-            flat_x = finite_x & ~valid_rng
-
-            group_raw = np.full((len(x_sorted), n_ratios), np.nan, dtype=np.float64)
-            if flat_x.any():
-                group_raw[flat_x, :] = 0.0
-            if valid_rng.any():
-                base = (x_sorted[valid_rng] - roll_high[valid_rng]) / rng[valid_rng]
-                group_raw[valid_rng, :] = base[:, None] + ratio_arr[None, :]
-
+        for _feat, sorted_pos, group_raw in self._iter_group_raw(
+            rows, window=w, ratios=ratio_tuple, eps=tol
+        ):
             raw[sorted_pos, :] = group_raw
-
         return raw
 
     def fit(self, train: pd.DataFrame) -> RetracementParams:
-        """Fit per-(feature_name, ratio) mean and std strictly on ``train``."""
-        raw = self.compute_raw_distances(train)
+        """Fit per-(feature_name, ratio) mean and std strictly on ``train`` via streaming."""
         stats: dict[str, RetracementStats] = {}
         if len(train) == 0:
             return RetracementParams(
@@ -136,22 +182,53 @@ class _RetracementLevelTransform:
                 stats=stats,
             )
 
-        grouped = train.groupby("feature_name", sort=False, dropna=False)
-        for feat_name, idx_labels in grouped.indices.items():
-            positions = np.asarray(idx_labels, dtype=np.intp)
-            feat_raw = raw[positions, :]
-            means: list[float] = []
-            stds: list[float] = []
-            for j in range(len(self.ratios)):
-                col = feat_raw[:, j]
+        n_ratios = len(self.ratios)
+        # Running (count, mean, M2) arrays of shape (n_ratios,) per feature via Chan's formula.
+        accum: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        for feat_name, _sorted_pos, group_raw in self._iter_group_raw(
+            train, window=self.window, ratios=self.ratios, eps=self.eps
+        ):
+            state = accum.get(feat_name)
+            if state is None:
+                counts = np.zeros(n_ratios, dtype=np.int64)
+                means = np.zeros(n_ratios, dtype=np.float64)
+                m2s = np.zeros(n_ratios, dtype=np.float64)
+                accum[feat_name] = (counts, means, m2s)
+            else:
+                counts, means, m2s = state
+
+            for j in range(n_ratios):
+                col = group_raw[:, j]
                 finite = col[np.isfinite(col)]
-                if finite.size == 0:
-                    means.append(0.0)
-                    stds.append(0.0)
+                n_b = int(finite.size)
+                if n_b == 0:
+                    continue
+                mean_b = float(np.mean(finite))
+                m2_b = float(np.sum((finite - mean_b) ** 2))
+                n_a = int(counts[j])
+                if n_a == 0:
+                    counts[j] = n_b
+                    means[j] = mean_b
+                    m2s[j] = m2_b
                 else:
-                    means.append(float(np.mean(finite)))
-                    stds.append(float(np.std(finite, ddof=0)))
-            stats[str(feat_name)] = RetracementStats(mean=tuple(means), std=tuple(stds))
+                    total = n_a + n_b
+                    delta = mean_b - means[j]
+                    means[j] = means[j] + delta * (n_b / total)
+                    m2s[j] = m2s[j] + m2_b + (delta * delta) * (n_a * n_b / total)
+                    counts[j] = total
+
+        for feat_name, (counts, means, m2s) in accum.items():
+            out_means: list[float] = []
+            out_stds: list[float] = []
+            for j in range(n_ratios):
+                c = int(counts[j])
+                if c == 0:
+                    out_means.append(0.0)
+                    out_stds.append(0.0)
+                else:
+                    out_means.append(float(means[j]))
+                    out_stds.append(float(np.sqrt(max(m2s[j] / c, 0.0))))
+            stats[feat_name] = RetracementStats(mean=tuple(out_means), std=tuple(out_stds))
 
         return RetracementParams(
             window=self.window,
@@ -160,68 +237,45 @@ class _RetracementLevelTransform:
             stats=stats,
         )
 
-    def _compute_raw_and_standardized(
-        self,
-        rows: pd.DataFrame,
-        params: RetracementParams,
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """Compute both raw (float64) and standardized (float32) distance matrices."""
-        raw = self.compute_raw_distances(
-            rows,
-            window=params.window,
-            ratios=params.ratios,
-            eps=params.eps,
-        )
-        n_rows, n_ratios = raw.shape
-        if n_rows == 0:
-            return raw, np.empty((0, n_ratios), dtype=np.float32)
-
-        standardized = np.full((n_rows, n_ratios), np.nan, dtype=np.float64)
-        grouped = rows.groupby("feature_name", sort=False, dropna=False)
-        for feat_name, idx_labels in grouped.indices.items():
-            positions = np.asarray(idx_labels, dtype=np.intp)
-            feat_raw = raw[positions, :]
-            feat_stats = params.stats.get(str(feat_name))
-            if feat_stats is None:
-                # Safe fallback for unseen feature at apply time: keep dimensionless raw distance.
-                standardized[positions, :] = feat_raw
-                continue
-
-            feat_std_out = np.full_like(feat_raw, np.nan)
-            for j in range(n_ratios):
-                col = feat_raw[:, j]
-                finite = np.isfinite(col)
-                if not finite.any():
-                    continue
-                std_j = feat_stats.std[j]
-                if std_j < params.eps:
-                    feat_std_out[finite, j] = 0.0
-                else:
-                    feat_std_out[finite, j] = (col[finite] - feat_stats.mean[j]) / std_j
-            standardized[positions, :] = feat_std_out
-
-        return raw, standardized.astype(np.float32)
-
     def transform_matrix(self, rows: pd.DataFrame, params: RetracementParams) -> np.ndarray:
         """Return ``(len(rows), len(ratios))`` float32 standardized distance matrix."""
-        _, std_mat = self._compute_raw_and_standardized(rows, params)
-        return std_mat
+        n_rows = len(rows)
+        n_ratios = len(params.ratios)
+        if n_rows == 0:
+            return np.empty((0, n_ratios), dtype=np.float32)
+
+        out = np.full((n_rows, n_ratios), np.nan, dtype=np.float32)
+        for feat_name, sorted_pos, group_raw in self._iter_group_raw(
+            rows, window=params.window, ratios=params.ratios, eps=params.eps
+        ):
+            out[sorted_pos, :] = self._standardize_group(
+                group_raw, params.stats.get(feat_name), params.eps
+            )
+        return out
 
     def apply(self, rows: pd.DataFrame, params: RetracementParams) -> pd.Series:
         """Return standardized distance to the nearest retracement level (or ``primary_ratio``)."""
         if len(rows) == 0:
             return pd.Series(np.empty(0, dtype=np.float32), index=rows.index, dtype=np.float32)
 
-        raw, std_mat = self._compute_raw_and_standardized(rows, params)
-        if self.primary_ratio is not None:
-            idx = params.ratios.index(self.primary_ratio)
-            out = std_mat[:, idx]
-        else:
-            valid = np.isfinite(raw).all(axis=1)
-            out = np.full(len(rows), np.nan, dtype=np.float32)
-            if valid.any():
-                nearest_idx = np.argmin(np.abs(raw[valid]), axis=1)
-                out[valid] = std_mat[valid, nearest_idx]
+        out = np.full(len(rows), np.nan, dtype=np.float32)
+        primary_idx = (
+            params.ratios.index(self.primary_ratio) if self.primary_ratio is not None else None
+        )
+
+        for feat_name, sorted_pos, group_raw in self._iter_group_raw(
+            rows, window=params.window, ratios=params.ratios, eps=params.eps
+        ):
+            group_std = self._standardize_group(
+                group_raw, params.stats.get(feat_name), params.eps
+            )
+            if primary_idx is not None:
+                out[sorted_pos] = group_std[:, primary_idx]
+            else:
+                valid = np.isfinite(group_raw).all(axis=1)
+                if valid.any():
+                    nearest_idx = np.argmin(np.abs(group_raw[valid]), axis=1)
+                    out[sorted_pos[valid]] = group_std[valid, nearest_idx]
 
         return pd.Series(out, index=rows.index, dtype=np.float32)
 
@@ -241,16 +295,22 @@ class _RetracementLevelTransform:
             out["feature_version"] = version
             return out
 
-        parts: list[pd.DataFrame] = []
-        for j, ratio in enumerate(params.ratios):
-            part = rows.copy()
-            part["feature_name"] = (
-                part["feature_name"].astype(str) + f"__{self._ratio_tag}_{ratio:.3f}"
-            )
-            part["feature_version"] = version
-            part["value"] = mat[:, j]
-            parts.append(part)
-        return pd.concat(parts, ignore_index=True)
+        n = len(rows)
+        n_ratios = len(params.ratios)
+        base_names = rows["feature_name"].astype(str)
+        name_parts = [base_names + f"__{self._ratio_tag}_{ratio:.3f}" for ratio in params.ratios]
+
+        data: dict[str, Any] = {}
+        for col in rows.columns:
+            if col == "feature_name":
+                data[col] = pd.concat(name_parts, ignore_index=True)
+            elif col == "feature_version":
+                data[col] = np.full(n * n_ratios, version)
+            elif col == "value":
+                data[col] = mat.T.reshape(-1)
+            else:
+                data[col] = pd.concat([rows[col]] * n_ratios, ignore_index=True)
+        return pd.DataFrame(data)
 
 
 @dataclass(frozen=True)

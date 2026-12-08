@@ -64,12 +64,14 @@ def excess_log_returns(close: np.ndarray, bench_close: np.ndarray | None) -> np.
             if b.shape != c.shape:
                 raise ValueError("close and bench_close must be aligned (same length)")
             r = r - np.diff(np.log(b), prepend=np.nan)
-    return r
+    return np.where(np.isfinite(r), r, np.nan)
 
 
 def ewma_sigma(r: np.ndarray, span: int, min_periods: int) -> np.ndarray:
     """EWMA std of r using rows <= t only (known at T)."""
-    return pd.Series(r).ewm(span=span, min_periods=min_periods).std().to_numpy()
+    arr = np.asarray(r, dtype=float)
+    clean_r = np.where(np.isfinite(arr), arr, np.nan)
+    return pd.Series(clean_r).ewm(span=span, min_periods=min_periods).std().to_numpy()
 
 
 def triple_barrier(
@@ -104,11 +106,13 @@ def triple_barrier(
     full = steps >= horizon
     usable = full | (delisted & (steps >= 1))
 
-    path = np.cumsum(np.nan_to_num(fwd, nan=0.0), axis=1)
+    path = np.cumsum(np.where(np.isfinite(fwd), fwd, 0.0), axis=1)
     in_path = np.arange(horizon)[None, :] < steps[:, None]
-    # any NaN return inside the used part of the window -> no label (missing bar)
-    clean = ~np.any(np.isnan(fwd) & in_path, axis=1)
-    ok = usable & clean & np.isfinite(sigma) & (sigma > 0)
+    # any non-finite return or path inside the used part of the window -> no label
+    clean = (
+        ~np.any(~np.isfinite(fwd) & in_path, axis=1)
+        & ~np.any(~np.isfinite(path) & in_path, axis=1)
+    )
 
     barrier = mult * sigma * np.sqrt(horizon)
     up = (path >= barrier[:, None]) & in_path
@@ -119,9 +123,20 @@ def triple_barrier(
 
     last = np.clip(steps - 1, 0, horizon - 1)
     realized = path[np.arange(n), last]
+    denom = sigma * np.sqrt(horizon)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        meta_cand = realized / denom
+    ok = (
+        usable
+        & clean
+        & np.isfinite(sigma)
+        & (sigma > 0)
+        & np.isfinite(realized)
+        & np.isfinite(meta_cand)
+    )
     label[ok] = lab[ok]
     excess[ok] = realized[ok]
-    meta[ok] = realized[ok] / (sigma[ok] * np.sqrt(horizon))
+    meta[ok] = meta_cand[ok]
     known[ok] = (np.arange(n) + steps)[ok]
     return LabelFrame(label, meta, excess, sigma, known)
 

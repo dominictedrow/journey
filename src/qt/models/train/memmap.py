@@ -19,15 +19,33 @@ def path_for(d: Path, key: str) -> Path:
     return d / f"{key}.f16.npy"
 
 
+_F16_MAX = float(np.finfo(np.float16).max)
+_EXPORT_CHUNK_ROWS = 65_536
+
+
+def _sanitize_f16(arr: np.ndarray) -> np.ndarray:
+    """Clip finite values and replace ±inf into float16 finite range while preserving NaN."""
+    f = np.asarray(arr, dtype=np.float64)
+    f = np.nan_to_num(f, nan=np.nan, posinf=_F16_MAX, neginf=-_F16_MAX)
+    np.clip(f, -_F16_MAX, _F16_MAX, out=f)
+    return f.astype(np.float16)
+
+
 def export(x: np.ndarray, d: Path, key: str) -> Path:
     """Write ``x`` as float16 under ``key`` unless that key already exists. Returns its path."""
     p = path_for(d, key)
     if p.exists():
         return p
     d.mkdir(parents=True, exist_ok=True)
+    arr = np.asarray(x)
     tmp = p.with_name(p.name + f".tmp{os.getpid()}")
-    m = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.float16, shape=x.shape)
-    m[:] = x
+    m = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.float16, shape=arr.shape)
+    if arr.ndim == 0 or arr.shape[0] == 0:
+        m[...] = _sanitize_f16(arr)
+    else:
+        for start in range(0, arr.shape[0], _EXPORT_CHUNK_ROWS):
+            end = min(start + _EXPORT_CHUNK_ROWS, arr.shape[0])
+            m[start:end] = _sanitize_f16(arr[start:end])
     m.flush()
     del m
     tmp.replace(p)  # atomic move into place (os.replace)

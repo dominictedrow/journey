@@ -11,7 +11,7 @@ probabilities of several seeds. Labels are -1/0/1; class index = label + 1 (down
 from __future__ import annotations
 
 import contextlib
-import copy
+import gc
 import json
 import logging
 from collections.abc import Callable
@@ -58,9 +58,21 @@ class Fitted:
 
     @torch.no_grad()
     def logits(self, x: np.ndarray) -> np.ndarray:
+        dev = torch.device(self.device)
+        moved = next(self.model.parameters(), None)
+        was_cpu = moved is not None and moved.device.type == "cpu" and dev.type != "cpu"
+        if was_cpu:
+            self.model.to(dev)
         self.model.eval()
-        z = torch.as_tensor(self.scaler.transform(x), device=self.device)
-        return self.model(z).float().cpu().numpy().astype(np.float64)
+        try:
+            z = torch.as_tensor(self.scaler.transform(x))
+            z = z.pin_memory().to(dev, non_blocking=True) if dev.type == "cuda" else z.to(dev)
+            return self.model(z).float().cpu().numpy().astype(np.float64)
+        finally:
+            if was_cpu:
+                self.model.to("cpu")
+                if dev.type == "cuda":
+                    torch.cuda.empty_cache()
 
     def predict(self, x: np.ndarray) -> np.ndarray:
         """(n, 3) probabilities (down, flat, up), temperature-scaled if fitted."""
@@ -153,22 +165,28 @@ def train_one(build: Builder, x: np.ndarray, y: np.ndarray, inner: Inner, ms: Mo
         hist.append(v)
         if v < best - ms.min_delta:
             best, best_epoch, bad = v, epoch, 0
-            best_state = copy.deepcopy(model.state_dict())
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         else:
             bad += 1
             if bad >= ms.patience:
                 break
-    model.load_state_dict(best_state)
+    if best_state is not None:
+        model.load_state_dict({k: v.to(dev) for k, v in best_state.items()})
+        del best_state
+    del opt, xs, ys, vi, fwd
     fitted = Fitted(model, scaler, plan.device, history=hist, best_epoch=best_epoch,
                     compiled=compiled)  # fmt: skip
-    if binary:
-        return fitted  # binary path: no calibration
-    if len(inner.cal) and ms.calibration == "temperature":
-        y_cal = ys[inner.cal].cpu().numpy()
-        fitted.temperature = fit_temperature(fitted.logits(x[inner.cal]), y_cal)
-    elif len(inner.cal) and ms.calibration == "isotonic":
-        iso = fit_isotonic(fitted.predict(x[inner.cal])[:, UP], np.asarray(y)[inner.cal] == 1)
-        fitted.iso = (iso.X_thresholds_, iso.y_thresholds_)
+    if not binary:
+        if len(inner.cal) and ms.calibration == "temperature":
+            y_cal = np.asarray(y, dtype=np.int64)[inner.cal] + off
+            fitted.temperature = fit_temperature(fitted.logits(x[inner.cal]), y_cal)
+        elif len(inner.cal) and ms.calibration == "isotonic":
+            iso = fit_isotonic(fitted.predict(x[inner.cal])[:, UP], np.asarray(y)[inner.cal] == 1)
+            fitted.iso = (iso.X_thresholds_, iso.y_thresholds_)
+    if dev.type == "cuda":
+        fitted.model.to("cpu")
+        gc.collect()
+        torch.cuda.empty_cache()
     return fitted
 
 
