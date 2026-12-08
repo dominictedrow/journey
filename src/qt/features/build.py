@@ -758,9 +758,10 @@ def run_daily(settings: Settings, connect, now: datetime | None = None,
 
     now = now or datetime.now(UTC)
     d = pd.Timestamp(now).tz_convert(ET).date()
+    cat = catalog_mod.register_all(settings.config.features)
     with run_context("features", settings, connect) as run, connect() as conn:
         registry.sync(conn)
-        res = build(conn, settings, d, d, run_id=run.run_id, compress=False, cal=cal)
+        res = build(conn, settings, d, d, run_id=run.run_id, compress=False, cat=cat, cal=cal)
         conn.commit()
         return res
 
