@@ -210,6 +210,17 @@ class JobRunner:
 
                 with self.connect() as conn:
                     self._broker = make_broker(self.settings, self.http, conn)
+            elif self.settings.profile == "live":
+                from qt.go_live.state import live_status
+                from qt.go_live.switch import LiveSwitchError
+
+                with self.connect() as conn:
+                    if not live_status(conn).enabled:
+                        self._broker = None
+                        raise LiveSwitchError(
+                            "refusing live mode: no active live_enabled confirmation in DB; "
+                            "run `python -m qt.go_live.switch --enable`"
+                        )
             status = fn(self.settings, self.connect, self._broker, now)
         log.info("job_done", extra={"job": job, "status": status})
         return status

@@ -35,6 +35,8 @@ from qt.models import registry
 from qt.models.meta.data import (
     DIGEST_LOOKBACK_DAYS,
     N_ASSET_CLASSES,
+    REGIME_QUADRANTS,
+    VOTE_FEATURES_PER_MARKET,
     MetaDayDataset,
     MetaDaySample,
     MetaScaler,
@@ -50,7 +52,7 @@ from qt.models.meta.data import (
     select_compact_asset_feature_indices,
 )
 from qt.models.meta.model import MetaLearner, masked_huber_loss
-from qt.models.slots import VOTE_SLOTS, load_meta_scores, write_meta_scores
+from qt.models.slots import MARKETS, VOTE_SLOTS, load_meta_scores, write_meta_scores
 from qt.models.train.calibrate import fit_isotonic
 from qt.models.train.device import DevicePlan, detect
 from qt.models.train.resources import check_start
@@ -724,6 +726,10 @@ def fit_meta(
         fit.save(out_dir / f"seed_{k}")
     final_calibrator.save(out_dir / "isotonic.npz")
 
+    vote_dim = len(VOTE_SLOTS) * len(MARKETS) * VOTE_FEATURES_PER_MARKET
+    regime_dim = (3 + len(REGIME_QUADRANTS)) if meta_cfg.include_regime else 0
+    use_compact_asset = bool(compact_inputs) and (int(in_dim) != vote_dim + regime_dim)
+
     artifact_meta: dict[str, Any] = {
         "slot": META_SLOT,
         "model": model_name,
@@ -735,6 +741,7 @@ def fit_meta(
         "cfg": meta_cfg.model_dump(mode="json"),
         "drop_vote_slots": sorted(drop_vote_slots or ()),
         "compact_inputs": bool(compact_inputs),
+        "compact_asset_features": bool(use_compact_asset),
         "events": list(settings.config.models.llm.events),
     }
     _atomic_write_json(out_dir / "artifact_meta.json", artifact_meta)
@@ -821,7 +828,18 @@ def score_day(
     regime_rows = load_regime_rows(conn, max_asof=asof_utc) if cfg.include_regime else []
     regime_row = regime_rows[-1] if regime_rows else None
 
-    use_compact_asset = compact_inputs and bool(select_compact_asset_feature_indices(p))
+    vote_dim = len(VOTE_SLOTS) * len(MARKETS) * VOTE_FEATURES_PER_MARKET
+    regime_dim = (3 + len(REGIME_QUADRANTS)) if cfg.include_regime else 0
+    if not compact_inputs:
+        use_compact_asset = False
+    elif "compact_asset_features" in meta:
+        use_compact_asset = bool(meta["compact_asset_features"])
+    else:
+        meta_in_dim = meta.get("in_dim")
+        if meta_in_dim is not None and int(meta_in_dim) == vote_dim + regime_dim:
+            use_compact_asset = False
+        else:
+            use_compact_asset = bool(select_compact_asset_feature_indices(p))
     if compact_inputs and not use_compact_asset:
         digests = []
     else:
@@ -853,6 +871,7 @@ def score_day(
         day_labels=None,
         drop_vote_slots=drop_slots,
         compact_inputs=compact_inputs,
+        compact_asset_features=use_compact_asset,
     )
 
     scores = predict_day_scores(seeds, calibrator, sample)

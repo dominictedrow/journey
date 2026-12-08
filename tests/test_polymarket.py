@@ -324,6 +324,48 @@ def test_future_ticks_do_not_leak_into_log_vol() -> None:
     assert np.isclose(df_base["poly_fiscal_shutdown_log_vol"].iloc[0], np.log1p(1.0))
 
 
+def test_nat_released_at_or_ts_rows_are_dropped() -> None:
+    """Ticks with NaT in either released_at or ts must be dropped, never promoted."""
+    markets = pd.DataFrame(
+        [
+            {
+                "market_id": "m1",
+                "bucket": "fed_policy",
+                "yes_token_id": "tok1",
+                "created_at": _day(-5),
+                "end_date": _day(30),
+                "resolved_at": None,
+            }
+        ]
+    )
+    clean_ticks = pd.DataFrame(
+        [{"yes_token_id": "tok1", "ts": _day(0), "prob": 0.40, "released_at": _day(0)}]
+    )
+    tainted_ticks = pd.concat(
+        [
+            clean_ticks,
+            pd.DataFrame(
+                [
+                    {"yes_token_id": "tok1", "ts": _day(0), "prob": 0.95, "released_at": pd.NaT},
+                    {"yes_token_id": "tok1", "ts": pd.NaT, "prob": 0.85, "released_at": _day(0)},
+                    {"yes_token_id": "tok1", "ts": pd.NaT, "prob": 0.75, "released_at": pd.NaT},
+                ]
+            ),
+        ],
+        ignore_index=True,
+    )
+    df_clean = build_bucket_features(markets, clean_ticks, [_day(0)], ["fed_policy"])
+    df_tainted = build_bucket_features(markets, tainted_ticks, [_day(0)], ["fed_policy"])
+    pd.testing.assert_frame_equal(df_clean, df_tainted)
+    assert np.isclose(df_tainted["poly_fed_policy_prob"].iloc[0], 0.40)
+    assert np.isclose(df_tainted["poly_fed_policy_log_vol"].iloc[0], np.log1p(1.0))
+
+    only_nat = tainted_ticks.iloc[1:].reset_index(drop=True)
+    df_only_nat = build_bucket_features(markets, only_nat, [_day(0)], ["fed_policy"])
+    assert df_only_nat["poly_fed_policy_available"].iloc[0] == 0.0
+    assert np.isnan(df_only_nat["poly_fed_policy_prob"].iloc[0])
+
+
 # ---------------------------------------------------------------- DB / Migration 016 tests
 @pytest.mark.db
 def test_migration_016_upsert_and_append_only(db_conn: psycopg.Connection) -> None:

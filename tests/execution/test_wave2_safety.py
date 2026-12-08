@@ -302,7 +302,7 @@ def test_cancel_timeout_blocks_duplicate_submit_in_place_stops_and_sweep(env, al
     env.broker.position_list[0]["qty"] = "8"
     assert env.run(cycle.exec_preopen, PRE) == "ok"
     assert len(env.broker.order_list) == 1
-    assert ("critical", "stop_unarmed") in alerted
+    assert ("critical", "stop_unarmed:AAA") in alerted
 
     # 3) exec_sweep: stuck exit order -> cancel times out -> no duplicate sweep sell submitted
     aid = env.ids["AAA"]
@@ -346,7 +346,7 @@ def test_arm_stops_stale_quote_does_not_gap_and_rejected_gap_alerts(env, alerted
         env.conn, env.broker, env.settings.config, SESSION, pos, qty, {}, "r-gap", now=PLACE
     )
     assert unarmed == [env.ids["AAA"]]
-    assert ("critical", "stop_unarmed") in alerted
+    assert ("critical", "stop_unarmed:AAA") in alerted
 
 
 @pytest.mark.db
@@ -370,3 +370,76 @@ def test_refresh_orders_uses_batch_orders_instead_of_n_plus_1(env):
     env.broker.order_by_client_id = count_by_cid  # type: ignore[method-assign]
     cycle._refresh_orders(env.conn, env.broker)
     assert by_cid_calls == 0  # resolved via single broker.orders() batch call
+
+
+def test_critical_alert_events_include_discriminators_and_do_not_coalesce(settings, monkeypatch):
+    from contextlib import contextmanager
+
+    from qt.common import alerts
+    from qt.common.alerts import Alerter
+
+    delivered: list[tuple[str, str, str]] = []
+    cfg = settings.config.app.alerts.model_copy(update={"enabled": True})
+    alerter = Alerter(
+        cfg,
+        "topic-x",
+        http_post=lambda url, json, timeout: httpx.Response(200),
+        os_notify=lambda t, b: True,
+        sink=lambda sev, ev, title, body, ok: delivered.append((sev, ev, title)),
+        clock=lambda: 1000.0,
+    )
+    monkeypatch.setattr(alerts, "_alerter", alerter)
+
+    # 1) missed_job: distinct stages must not coalesce
+    class _NoneResult:
+        def fetchone(self):
+            return None
+
+    class _FakeConn:
+        def execute(self, sql, params=()):
+            return _NoneResult()
+
+    @contextmanager
+    def fake_connect():
+        yield _FakeConn()
+
+    cal = TradingCalendar(settings.config.calendar)
+    assert cycle.missed_job(fake_connect, cal, "exec_preopen", PLACE) is True
+    assert cycle.missed_job(fake_connect, cal, "exec_place", PLACE) is True
+    assert [ev for _, ev, _ in delivered] == [
+        "exec_missed:exec_preopen",
+        "exec_missed:exec_place",
+    ]
+
+    # 2) arm_stops: distinct unarmed symbols must not coalesce
+    delivered.clear()
+    cycle._ALERTED.clear()
+    monkeypatch.setattr(cycle, "is_halted", lambda conn: False)
+
+    class _StopConn:
+        def execute(self, sql, params=()):
+            if "FROM assets" in sql:
+                return [(1, "AAA"), (2, "BBB")]
+            return []
+
+        def commit(self):
+            pass
+
+    broker = FakeBroker()
+    broker.quotes["AAA"] = {"bid": Decimal("99.9"), "ask": Decimal("100.1"), "t": PLACE}
+    broker.quotes["BBB"] = {"bid": Decimal("49.9"), "ask": Decimal("50.1"), "t": PLACE}
+
+    def always_reject(**kw):
+        raise BrokerReject(403, "rejected")
+
+    broker.submit = always_reject  # type: ignore[method-assign]
+    pos = {
+        1: Position(1, "AAA", "equity", "standards", 10.0, date(2026, 1, 5), 100.0, 2.0, 100.0),
+        2: Position(2, "BBB", "equity", "standards", 10.0, date(2026, 1, 5), 50.0, 1.0, 50.0),
+    }
+    qty = {1: Decimal("10"), 2: Decimal("10")}
+    unarmed = cycle.arm_stops(
+        _StopConn(), broker, settings.config, SESSION, pos, qty, {}, "r-unarmed", now=PLACE
+    )
+    assert unarmed == [1, 2]
+    assert [ev for _, ev, _ in delivered] == ["stop_unarmed:AAA", "stop_unarmed:BBB"]

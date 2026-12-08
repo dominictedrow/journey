@@ -128,12 +128,25 @@ def build_bucket_features(
     # future released_at nor future ts can ever leak into asof.
     ticks_by_token: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     if not ticks.empty:
-        rel_ns = pd.to_datetime(ticks["released_at"], utc=True).dt.as_unit("ns").astype("int64")
+        nat = np.iinfo(np.int64).min
+        rel_arr = (
+            pd.to_datetime(ticks["released_at"], utc=True)
+            .dt.as_unit("ns")
+            .astype("int64")
+            .to_numpy()
+        )
         if "ts" in ticks.columns:
-            ts_ns = pd.to_datetime(ticks["ts"], utc=True).dt.as_unit("ns").astype("int64")
-            eff_ns = np.maximum(rel_ns.to_numpy(), ts_ns.to_numpy())
+            ts_arr = (
+                pd.to_datetime(ticks["ts"], utc=True)
+                .dt.as_unit("ns")
+                .astype("int64")
+                .to_numpy()
+            )
+            eff_ns = np.where(
+                (rel_arr == nat) | (ts_arr == nat), nat, np.maximum(rel_arr, ts_arr)
+            )
         else:
-            eff_ns = rel_ns.to_numpy()
+            eff_ns = rel_arr
         tdf = pd.DataFrame(
             {
                 "yes_token_id": ticks["yes_token_id"].astype(str).to_numpy(),
@@ -141,7 +154,6 @@ def build_bucket_features(
                 "prob": ticks["prob"].to_numpy(dtype=np.float64),
             }
         )
-        nat = np.iinfo(np.int64).min
         tdf = tdf[tdf["eff_ns"] != nat].sort_values(["yes_token_id", "eff_ns"], kind="stable")
         for tok, grp in tdf.groupby("yes_token_id", sort=False):
             ticks_by_token[str(tok)] = (

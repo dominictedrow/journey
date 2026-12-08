@@ -162,10 +162,15 @@ class BarsEquityCollector:
                             store(aid, api.stock_bars(ticker, start, end, adjustment), lu)
                         except Exception as sym_err:  # noqa: BLE001
                             ctx.conn.rollback()
-                            failed[ticker] = f"{type(sym_err).__name__}: {sym_err}"
+                            key = f"{adjustment}:{ticker}"
+                            failed[key] = f"{type(sym_err).__name__}: {sym_err}"
                             log.warning(
                                 "bars_symbol_failed",
-                                extra={"ticker": ticker, "error": failed[ticker]},
+                                extra={
+                                    "adjustment": adjustment,
+                                    "ticker": ticker,
+                                    "error": failed[key],
+                                },
                             )
                             continue
                         ctx.conn.commit()
@@ -178,9 +183,11 @@ class BarsEquityCollector:
                     store(aid, api.stock_bars(ticker, start, end, adjustment), lu)
                 except Exception as e:  # noqa: BLE001  (one symbol failing never stops the rest)
                     ctx.conn.rollback()
-                    failed[ticker] = f"{type(e).__name__}: {e}"
+                    key = f"{adjustment}:{ticker}"
+                    failed[key] = f"{type(e).__name__}: {e}"
                     log.warning(
-                        "bars_symbol_failed", extra={"ticker": ticker, "error": failed[ticker]}
+                        "bars_symbol_failed",
+                        extra={"adjustment": adjustment, "ticker": ticker, "error": failed[key]},
                     )
                     continue
                 ctx.conn.commit()  # resumable: each symbol is durable

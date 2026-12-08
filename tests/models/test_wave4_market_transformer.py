@@ -551,3 +551,77 @@ def test_fit_one_and_artifact_cache_cap(tmp_path: Path):
     assert dir_v2 in _ARTIFACT_CACHE
     assert dir_v1 not in _ARTIFACT_CACHE
     _ARTIFACT_CACHE.clear()
+
+
+def test_pre_wave4_artifact_rejected_and_falls_back_to_q70(tmp_path: Path):
+    """Pre-Wave-4 checkpoints without arch_version>=2 or target_mode raise and fallback."""
+    import json
+
+    from qt.models.market_transformer.job import load_artifacts
+
+    settings = load_settings(profile="dev")
+    mt_cfg = _wave4_tiny_cfg(lookback_bars=8, target_mode="favorable", aux_side_weight=0.0)
+    model = MarketTransformer(bar_dim=BAR_DIM, ctx_dim=CTX_DIM, cfg=mt_cfg, dropout=0.0)
+    scaler = BarContextScaler.fit(
+        np.zeros((4, mt_cfg.lookback_bars, BAR_DIM), dtype=np.float32),
+        np.zeros((4, CTX_DIM), dtype=np.float32),
+    )
+
+    art_dir = tmp_path / "market_transformer" / "1"
+    save_artifacts(art_dir, model.state_dict(), scaler, mt_cfg)
+    cfg_path = art_dir / "config.json"
+    saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert saved["arch_version"] == 2
+    assert saved["target_mode"] == "favorable"
+
+    # Simulate a pre-Wave-4 config.json (no arch_version, no target_mode).
+    legacy_mt = dict(saved["market_transformer"])
+    legacy_mt.pop("target_mode", None)
+    legacy_payload = {
+        "bar_dim": BAR_DIM,
+        "ctx_dim": CTX_DIM,
+        "market_transformer": legacy_mt,
+    }
+    cfg_path.write_text(json.dumps(legacy_payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="pre-Wave-4"):
+        load_artifacts(art_dir)
+
+    _ARTIFACT_CACHE.clear()
+    df = _synthetic_bars(n_days=20, asset_ids=(1,))
+    with patch(
+        "qt.models.market_transformer.job.registry.active",
+        return_value=("market_transformer", 1),
+    ):
+        px = limit_price_for_order(
+            object(),
+            settings,
+            asset_id=1,
+            side="buy",
+            ref_price=100.0,
+            asof=datetime(2024, 2, 1, 20, 0, tzinfo=UTC),
+            bars=df,
+            root=tmp_path,
+        )
+    assert px is None
+    _ARTIFACT_CACHE.clear()
+
+
+def test_fit_walk_forward_rejects_target_mode_mismatch():
+    """fit_walk_forward must fail fast if data.target_mode != config target_mode."""
+    from qt.models.market_transformer.job import fit_walk_forward
+
+    settings = load_settings(profile="dev")
+    holdout = settings.config.validation.holdout
+    cfg_mode = str(settings.config.models.market_transformer.target_mode)
+    wrong_mode = "signed" if cfg_mode == "favorable" else "favorable"
+
+    df = _synthetic_bars(n_days=30, start="2020-01-02", asset_ids=(1,))
+    data = build_samples_from_bars(
+        df,
+        lookback_bars=settings.config.models.market_transformer.lookback_bars,
+        holdout=holdout,
+        target_mode=wrong_mode,
+    )
+    with pytest.raises(ValueError, match="target_mode"):
+        fit_walk_forward(data, settings, device="cpu", max_epochs=1, batch_size=8)

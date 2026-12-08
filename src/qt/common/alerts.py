@@ -228,7 +228,7 @@ class AlertHandler(logging.Handler):
             if run_id:
                 body += f"\n\nrun_id={run_id}"
             exc_cls = record.exc_info[0] if record.exc_info else None
-            exc_name = exc_cls.__name__ if exc_cls is not None else str(record.msg)[:80]
+            exc_name = exc_cls.__name__ if exc_cls is not None else first[:80]
             self.alerter.alert("critical", f"{record.name}:{stage}:{exc_name}", title, body)
         finally:
             self._guard.busy = False

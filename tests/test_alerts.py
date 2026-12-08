@@ -90,20 +90,25 @@ def test_alert_handler_stable_event_key_coalesces_dynamic_args(settings, cfg, tm
     a, posts, *_ = make(cfg)
     qtlog.setup(settings, log_dir=tmp_path, alerter=a, console=False)
     log = logging.getLogger("qt.unit")
-    log.error("feed_failed: %s %s", "fred", 500)
-    log.error("feed_failed: %s %s", "fred", 502)
-    assert len(posts) == 1
+    # Distinct feeds/collectors on line 1 must NOT coalesce into a single alert.
+    log.error("feed_failed: %s\nstatus=%s", "fred", 500)
+    log.error("feed_failed: %s\nstatus=%s", "sec", 500)
+    assert len(posts) == 2
+
+    # Same first line with different dynamic details on line 2+ MUST coalesce.
+    log.error("feed_failed: %s\nstatus=%s", "fred", 502)
+    assert len(posts) == 2
 
     for msg in ("first", "second"):
         try:
             raise ValueError(msg)
         except ValueError:
             log.error("run_failed: %s", msg, exc_info=True)
-    assert len(posts) == 2
+    assert len(posts) == 3
 
     # Non-string record.msg must not crash event key construction.
     log.error({"non_str_msg": 1})
-    assert len(posts) == 3
+    assert len(posts) == 4
 
 
 def test_identical_alerts_coalesce_then_follow_up(cfg):

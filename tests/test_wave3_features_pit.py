@@ -216,3 +216,98 @@ def test_lookback_since_bounds_daily_builds() -> None:
     # Must be > 2020 (bounded, not 2016) and at least 700 calendar days before since for warmup.
     assert lb >= date(2024, 1, 1)
     assert (date(2026, 12, 8) - lb).days >= 700
+
+
+def test_lookback_since_accounts_for_macd_signal_corr_and_gold_resid() -> None:
+    """lookback_since includes sequential MACD (slow+signal)*trunc_spans, corr.window,
+    and market.gold_resid.fit_window."""
+    base = config.load().config.features
+    sessions = np.array(TradingCalendar().cal.sessions.date, dtype="datetime64[D]")
+    since = date(2026, 12, 8)
+    s_before = sessions[sessions < np.datetime64(since, "D")]
+    z_win = base.normalize.z_window
+    no_split = base.fundamentals.model_copy(update={"split_guard_years": 0.0})
+
+    # 1. Sequential MACD: (slow + signal) * trunc_spans dominates
+    cfg_macd = base.model_copy(
+        update={
+            "fundamentals": no_split,
+            "price": base.price.model_copy(
+                update={
+                    "macd": base.price.macd.model_copy(
+                        update={"slow": 100, "signal": 40, "trunc_spans": 5}
+                    )
+                }
+            ),
+        }
+    )
+    want_macd = pd.Timestamp(s_before[-(z_win + 700 + 15)]).date()
+    assert build.lookback_since(since, cfg_macd, sessions) == want_macd
+
+    # 2. price.corr.window dominates
+    cfg_corr = base.model_copy(
+        update={
+            "fundamentals": no_split,
+            "price": base.price.model_copy(
+                update={"corr": base.price.corr.model_copy(update={"window": 600})}
+            ),
+        }
+    )
+    want_corr = pd.Timestamp(s_before[-(z_win + 600 + 15)]).date()
+    assert build.lookback_since(since, cfg_corr, sessions) == want_corr
+
+    # 3. market.gold_resid.fit_window dominates
+    cfg_gold = base.model_copy(
+        update={
+            "fundamentals": no_split,
+            "market": base.market.model_copy(
+                update={
+                    "gold_resid": base.market.gold_resid.model_copy(update={"fit_window": 650})
+                }
+            ),
+        }
+    )
+    want_gold = pd.Timestamp(s_before[-(z_win + 650 + 15)]).date()
+    assert build.lookback_since(since, cfg_gold, sessions) == want_gold
+
+
+def test_breadth_warm_date_covers_adl_chg_window_and_ex_members() -> None:
+    """_breadth_warm_date reaches z_window + chg_window sessions before since (falling back to
+    sessions[0]) so ex-SPX members dropped before warm are still retained for breadth_adl_chg."""
+    cfg = config.load().config.features
+    sessions = np.array(TradingCalendar().cal.sessions.date, dtype="datetime64[D]")
+    since = date(2026, 12, 8)
+    s_before = sessions[sessions < np.datetime64(since, "D")]
+
+    warm = pd.Timestamp(s_before[-cfg.normalize.z_window]).date()
+    want_bw = pd.Timestamp(s_before[-(cfg.normalize.z_window + cfg.market.chg_window)]).date()
+    got_bw = build._breadth_warm_date(since, cfg, sessions)
+    assert got_bw == want_bw
+    assert got_bw < warm
+
+    # An ex-SPX member present at breadth_warm but removed before warm must be in warm_members.
+    t_bw = build.decision_time(got_bw, cfg.build.run_et)
+    t_warm = build.decision_time(warm, cfg.build.run_et)
+    t_until = build.decision_time(since, cfg.build.run_et)
+    drop_at = t_bw + pd.Timedelta(days=1)
+    assert drop_at < t_warm
+    mem_df = pd.DataFrame(
+        [
+            {"snapshot_at": t_bw, "ticker": "OLD", "source": "w", "asset_id": 10,
+             "released_at": t_bw},
+            {"snapshot_at": t_bw, "ticker": "STAY", "source": "w", "asset_id": 20,
+             "released_at": t_bw},
+            {"snapshot_at": drop_at, "ticker": "STAY", "source": "w", "asset_id": 20,
+             "released_at": drop_at},
+        ]
+    )
+    mem_idx = build._MembershipIndex.from_frame(mem_df)
+    # Without breadth_warm, asset 10 was omitted from warm_members; with breadth_warm it is kept.
+    assert 10 not in mem_idx.union_between(int(t_warm.as_unit("ns").value),
+                                           int(t_until.as_unit("ns").value))
+    assert 10 in mem_idx.union_between(int(t_bw.as_unit("ns").value),
+                                       int(t_until.as_unit("ns").value))
+
+    # Fallback when fewer than z_window + chg_window sessions precede since
+    early_since = pd.Timestamp(sessions[10]).date()
+    assert build._breadth_warm_date(early_since, cfg, sessions) == pd.Timestamp(sessions[0]).date()

@@ -382,10 +382,11 @@ class InputBuilder:
             self._votes_loaded = True
             return
         t0, t1 = self._window_bounds()
+        kind = "live" if self._live else "oof"
         rows = c.execute(
             "SELECT asof, market, model, p_up, p_down FROM model_votes "
-            "WHERE asof >= %s AND asof < %s ORDER BY asof, id",
-            (t0.to_pydatetime(), t1.to_pydatetime()),
+            "WHERE asof >= %s AND asof < %s AND kind = %s ORDER BY asof, id",
+            (t0.to_pydatetime(), t1.to_pydatetime(), kind),
         ).fetchall()
         df = pd.DataFrame(rows, columns=["asof", "market", "model", "p_up", "p_down"])
         self._votes = summarize_votes(df)

@@ -525,6 +525,12 @@ def fit_walk_forward(
     check_training(data.known_dates, holdout)
 
     mt_cfg = settings.config.models.market_transformer
+    cfg_target_mode = str(getattr(mt_cfg, "target_mode", data.target_mode))
+    if data.target_mode != cfg_target_mode:
+        raise ValueError(
+            f"MarketTransformerData.target_mode={data.target_mode!r} does not match "
+            f"config target_mode={cfg_target_mode!r}"
+        )
     slot_cfg = settings.config.models.for_slot(SLOT_NAME)
     if device is None:
         device = detect(slot_cfg.gpu, slot_cfg.compile).device
@@ -667,8 +673,10 @@ def save_artifacts(
     torch.save(cpu_state, out_dir / "weights.pt")
     scaler.save(out_dir / "scaler.npz")
     cfg_payload = {
+        "arch_version": 2,
         "bar_dim": int(bar_dim),
         "ctx_dim": int(ctx_dim),
+        "target_mode": str(getattr(mt_cfg, "target_mode", "favorable")),
         "market_transformer": mt_cfg.model_dump(),
     }
     cfg_path = out_dir / "config.json"
@@ -696,7 +704,18 @@ def load_artifacts(
 ) -> tuple[MarketTransformer, BarContextScaler, MarketTransformerCfg]:
     """Load saved Market Transformer weights, scaler, and config onto CPU."""
     cfg_payload = json.loads((artifact_dir / "config.json").read_text(encoding="utf-8"))
-    mt_cfg = MarketTransformerCfg.model_validate(cfg_payload["market_transformer"])
+    raw_mt = cfg_payload.get("market_transformer")
+    if not isinstance(raw_mt, dict):
+        raise ValueError(f"invalid market_transformer config.json in {artifact_dir}")
+    arch_version = int(cfg_payload.get("arch_version", 1))
+    has_target_mode = "target_mode" in cfg_payload or "target_mode" in raw_mt
+    if arch_version < 2 or not has_target_mode:
+        raise ValueError(
+            f"incompatible pre-Wave-4 market_transformer artifact in {artifact_dir} "
+            f"(arch_version={arch_version}, has_target_mode={has_target_mode}); "
+            "retrain with Wave 4 architecture"
+        )
+    mt_cfg = MarketTransformerCfg.model_validate(raw_mt)
     bar_dim = int(cfg_payload["bar_dim"])
     ctx_dim = int(cfg_payload["ctx_dim"])
     scaler = BarContextScaler.load(artifact_dir / "scaler.npz")

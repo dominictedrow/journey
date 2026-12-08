@@ -588,7 +588,7 @@ def arm_stops(conn, broker, cfg, session: date, positions: dict[int, Position],
     for a in unarmed:
         if (session, a) not in _ALERTED:
             _ALERTED.add((session, a))
-            alerts.alert("critical", "stop_unarmed", f"No stop on {syms[a]}",
+            alerts.alert("critical", f"stop_unarmed:{syms[a]}", f"No stop on {syms[a]}",
                          f"{syms[a]} is held with no live broker stop")  # fmt: skip
     return unarmed
 
@@ -929,6 +929,6 @@ def missed_job(connect, cal: TradingCalendar, stage: str, now: datetime | None =
             (stage, datetime(d.year, d.month, d.day, tzinfo=ET)),
         ).fetchone()  # fmt: skip
     if ok is None:
-        alerts.alert("critical", "exec_missed", f"{stage} missed",
+        alerts.alert("critical", f"exec_missed:{stage}", f"{stage} missed",
                      f"{stage} has not finished ok today ({d})")  # fmt: skip
     return ok is None
