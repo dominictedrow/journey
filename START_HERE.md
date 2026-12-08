@@ -4,7 +4,32 @@
 
 ---
 
-## CURRENT CHECKPOINT: v29 / 2026-12-02 (Session 22, Phase 7 gate passed + Phase 8 step 2 SVM)
+## CURRENT CHECKPOINT: v30 / 2026-12-07 (Session 25, Phase 8 gate passed + Phases 9 & 10 built & v1/v2 trained — Phase 11 next)
+
+| | |
+|---|---|
+| **Phase** | **Phase 8 exit gate PASSED** (`svm_relevance@1` + `llm_news@1` running live). **Phase 9 & Phase 10 built, code-reviewed, and all unblocked v1/v2 models trained & registered** (`EXP-018`..`EXP-023`, `EXP-003`). **Next: Phase 11 (Go-Live) questioning** (`docs/interrogation/11_go_live.md`) |
+| **Last session** | S25 ([handoff](docs/handoffs/2026-12-07_s25_phases8_9_10_v1_complete.md)) |
+| **DB / Live** | Migrations through **017** (`polymarket` + `crypto_l2` live). Active slots: `svm_relevance@1`, `llm_news@1`; vote/meta/market_transformer safely on stubs while v3 optimizations & 6m news/300-fill gates accrue. All GPU slots pinned to **RTX 5070 (`gpu: 0`)** (D-088) |
+| **Workflow** | Parallel `master`/`slave`/`code-reviewer` subagent workflow **ENABLED** (D-086); Main owns shared contracts, migrations, training, and git mutations |
+| **Git** | `vibe/quant_trader` clean, **32 local commits ahead of `origin` — NOT pushed** (needs Dom's OK) |
+
+### Next exact task
+1. **Phase 11 (Go-Live) questioning:** Work through `docs/interrogation/11_go_live.md` one question at a time with Dom and write `docs/components/11_go_live.md`.
+2. **Push check:** Get Dom's OK to push local commits on `vibe/quant_trader` to `origin`.
+3. **Optional v3 model upgrades (after Phase 11 spec):** `market_transformer v3` (unified `y_fav >= 0` target to fix buy/sell sign-mixing from `EXP-023`) and `meta_learner v3` (lean `QuantileRankGauss` per-asset subset + 3 OOF votes + HMM regime).
+4. **Operational carry-overs:** Market-hours (`10:00–15:15 ET`) `$1` live smoke test (`QT_LIVE_SMOKE=1 python -m pytest tests/test_live_smoke.py -s`); confirm first `exec_preopen` with equity holdings (D-075).
+
+### Open questions for Dom
+- [ ] Start Phase 11 Go-Live Q&A (`docs/interrogation/11_go_live.md`)?
+- [ ] OK to push local commits on `vibe/quant_trader`?
+- [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; crypto volume source
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v29 / 2026-12-02 (Session 22, Phase 7 gate passed + Phase 8 step 2 SVM)
 
 | | |
 |---|---|
@@ -24,8 +49,6 @@
 - [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; crypto volume source
 
 ---
-
-## Prior checkpoints
 
 ## CHECKPOINT: v28 / 2026-12-01 (Session 21, step G confirmed + 8c futures variant)
 
