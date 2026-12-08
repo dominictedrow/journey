@@ -470,7 +470,7 @@ def write_adjusted_features(
     with conn.cursor() as cur:
         cur.executemany(
             "INSERT INTO features (asof, asset_id, feature_name, feature_version, value, run_id) "
-            "VALUES (%s, %s, %s, %s, %s, %s)",
+            "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
             rows,
         )
     return len(rows)
