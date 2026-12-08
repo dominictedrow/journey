@@ -726,10 +726,26 @@ def load_artifacts(
     return model, scaler, mt_cfg
 
 
+def _exclude_sources_from_settings(settings: Settings) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for ov in getattr(settings.config.collect, "identity_overrides", ()):
+        for src in getattr(ov, "exclude_sources", ()):
+            out.append((str(ov.security_key), str(src)))
+    return out
+
+
+def _next_model_version(conn: psycopg.Connection) -> int:
+    row = conn.execute(
+        "SELECT max(version) FROM model_registry WHERE name = %s",
+        (MODEL_NAME,),
+    ).fetchone()
+    return 1 if row is None or row[0] is None else int(row[0]) + 1
+
+
 def fit_and_register(
     conn: psycopg.Connection,
     settings: Settings,
-    version: int,
+    version: int | None = None,
     *,
     data: MarketTransformerData | None = None,
     root: Path | None = None,
@@ -746,12 +762,16 @@ def fit_and_register(
     if check_resources:
         check_start(settings.config.models.resources, datetime.now(UTC))
 
+    resolved_version = _next_model_version(conn) if version is None else int(version)
+
     mt_cfg = settings.config.models.market_transformer
     if data is None:
         bars_df = load_training_bars_from_db(
             conn,
             holdout=settings.config.validation.holdout,
             start_date="2016-01-01",
+            source_priority=settings.config.features.bars.source_priority,
+            exclude_sources=_exclude_sources_from_settings(settings),
         )
         data = build_samples_from_bars(
             bars_df,
@@ -761,6 +781,8 @@ def fit_and_register(
             target_clip=mt_cfg.target_clip,
             target_mode=str(getattr(mt_cfg, "target_mode", "favorable")),
         )
+        del bars_df
+        gc.collect()
 
     wf = fit_walk_forward(
         data,
@@ -779,7 +801,7 @@ def fit_and_register(
     out_dir = registry.register(
         conn,
         MODEL_NAME,
-        int(version),
+        resolved_version,
         SLOT_NAME,
         reg_cfg,
         pins={},
@@ -841,7 +863,14 @@ def limit_price_for_order(
 
         now_ts = asof or datetime.now(UTC)
         if bars is None:
-            bars = load_recent_bars_from_db(conn, int(asset_id), now_ts, mt_cfg.lookback_bars)
+            bars = load_recent_bars_from_db(
+                conn,
+                int(asset_id),
+                now_ts,
+                mt_cfg.lookback_bars,
+                source_priority=settings.config.features.bars.source_priority,
+                exclude_sources=_exclude_sources_from_settings(settings),
+            )
         if len(bars) < mt_cfg.lookback_bars:
             log.warning(
                 "market_transformer_insufficient_bars",
@@ -916,7 +945,12 @@ def limit_price_for_order(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Phase 10b Market Transformer trainer")
     parser.add_argument("--fit", action="store_true", help="Fit Stage 1 walk-forward model")
-    parser.add_argument("--version", type=int, default=1, help="Model registry version")
+    parser.add_argument(
+        "--version",
+        type=int,
+        default=None,
+        help="Model registry version (default: auto-increment max(version) + 1)",
+    )
     parser.add_argument("--profile", type=str, default=None, help="Config profile")
     parser.add_argument("--device", type=str, default=None, help="Device override (e.g. cpu)")
     parser.add_argument("--max-epochs", type=int, default=None, help="Max training epochs")

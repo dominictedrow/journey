@@ -377,7 +377,15 @@ def _opportunity_payback(t: _Targets, inp: EngineInput, md, positions, tier_of, 
         return bool(cands.get("close_high_n", pd.Series(dtype=bool)).get(a, False)) or \
             px >= p.entry_price * (1 + cfg.opportunity.strength_gain_pct)  # fmt: skip
 
-    by_c = sorted(active, key=lambda a: (float(cands["c"].get(a, 0.0)), a))
+    def _finite_c(a: int) -> float:
+        raw = cands["c"].get(a, 0.0)
+        try:
+            v = float(raw)
+        except (TypeError, ValueError):
+            return 0.0
+        return v if v == v else 0.0
+
+    by_c = sorted(active, key=lambda a: (_finite_c(a), a))
     for aid in [a for a in by_c if strong(a)]:
         g = gap()
         if g <= 1e-12:
@@ -387,7 +395,7 @@ def _opportunity_payback(t: _Targets, inp: EngineInput, md, positions, tier_of, 
     if day >= cfg.opportunity.restore_days:
         order = sorted(active, key=lambda a: (FORCED_TRIM_ORDER.index(positions[a].tier)
                                               if positions[a].tier in FORCED_TRIM_ORDER else 0,
-                                              float(cands["c"].get(a, 0.0)), a))  # fmt: skip
+                                              _finite_c(a), a))  # fmt: skip
         for aid in order:
             g = gap()
             if g <= 1e-12:

@@ -706,15 +706,25 @@ def fit_slot(
     fold_preds: list[np.ndarray] = []
     oof_rows: list[tuple[int, datetime, str, float, float, float]] = []
 
+    meta_path = resolved_panel_dir / "meta.json"
+    raw_asset_path = resolved_panel_dir / "raw_asset.npy"
+    panel_meta_sha = (
+        hashlib.sha256(meta_path.read_bytes()).hexdigest() if meta_path.exists() else ""
+    )
+    raw_stat = raw_asset_path.stat() if raw_asset_path.exists() else None
     ckpt_key = hashlib.sha256(
         json.dumps(
             {
                 "slot": slot,
                 "cfg": cfg.model_dump(mode="json"),
                 "ms": ms.model_dump(mode="json"),
+                "val_cfg": val_cfg.model_dump(mode="json"),
                 "n_targets": len(targets),
                 "holdout": str(val_cfg.holdout.start),
                 "n_days": panel.n_days,
+                "panel_meta_sha": panel_meta_sha,
+                "raw_asset_size": raw_stat.st_size if raw_stat is not None else 0,
+                "raw_asset_mtime_ns": raw_stat.st_mtime_ns if raw_stat is not None else 0,
             },
             sort_keys=True,
         ).encode("utf-8")
@@ -1029,8 +1039,8 @@ def score_slot(
         )
     elif slot == "polymarket":
         buckets = list(meta["buckets"])
-        # Bound live Polymarket query to warmup needed for dp_20d + window_days, strictly <= asof.
-        start_idx = max(0, day_idx - max(window_days, 25))
+        # Bound live Polymarket query to warmup for dp_20d + equity-session window_days (<= asof).
+        start_idx = max(0, day_idx - (2 * window_days + 25))
         poly_features, _ = _load_polymarket_matrix(
             conn, panel, buckets, start_idx=start_idx, end_idx=day_idx
         )

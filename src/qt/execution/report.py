@@ -95,7 +95,7 @@ def write_slippage_report(settings: Settings, connect: Callable[[], Any], week_e
     for cls, v in sorted(by_cls.items()):
         excess = float(np.mean(v)) - float(costs.get(cls, 0))
         if len(v) >= cfg.min_fills and excess > cfg.slippage_alert_bps:
-            alerts.alert("warn", "slippage_high", f"High slippage: {cls}",
+            alerts.alert("warn", f"slippage_high:{cls}", f"High slippage: {cls}",
                          f"{iso.year}-W{iso.week:02d}: mean {np.mean(v):.1f} bps vs decision over "
                          f"{len(v)} fills, {excess:.1f} bps above the modeled cost")  # fmt: skip
     return path

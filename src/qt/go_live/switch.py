@@ -64,6 +64,8 @@ def make_broker(
     settings: Settings,
     http: HttpClient,
     conn: psycopg.Connection | None = None,
+    *,
+    allow_halted: bool = False,
 ) -> Broker:
     """Return the active Broker for ``settings.profile`` (paper by default, guarded for live)."""
     if settings.profile != "live":
@@ -79,7 +81,7 @@ def make_broker(
         raise LiveSwitchError(
             "refusing live mode: DB connection required to verify activation & halt state"
         )
-    if is_halted(conn):
+    if not allow_halted and is_halted(conn):
         raise LiveSwitchError("refusing live mode: kill switch is currently HALTED")
     ls = live_status(conn)
     if not ls.enabled:
