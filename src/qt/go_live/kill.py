@@ -212,22 +212,32 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         broker = None
-        if not a.no_cancel or a.flatten:
-            try:
-                http = HttpClient(settings.config.collect.http)
-                broker = make_broker(settings, http, conn=conn)
-            except Exception as e:
-                print(
-                    f"WARNING: broker unavailable ({e}); persisting DB halt anyway", file=sys.stderr
-                )
-        res = trigger_kill_switch(
-            conn,
-            settings,
-            broker=broker,
-            reason=a.reason or "manual_cli_halt",
-            cancel_open=not a.no_cancel,
-            flatten=a.flatten,
-        )
+        broker_err: str | None = None
+        need_broker = not a.no_cancel or a.flatten
+        http_ctx = HttpClient(settings.config.collect.http) if need_broker else None
+        try:
+            if http_ctx is not None:
+                try:
+                    broker = make_broker(settings, http_ctx, conn=conn, allow_halted=True)
+                except Exception as e:
+                    broker_err = f"broker_unavailable: {e}"
+                    print(
+                        f"WARNING: broker unavailable ({e}); persisting DB halt anyway",
+                        file=sys.stderr,
+                    )
+            res = trigger_kill_switch(
+                conn,
+                settings,
+                broker=broker,
+                reason=a.reason or "manual_cli_halt",
+                cancel_open=not a.no_cancel,
+                flatten=a.flatten,
+            )
+            if broker_err is not None:
+                res["errors"].append(broker_err)
+        finally:
+            if http_ctx is not None:
+                http_ctx.close()
         print(
             f"HALTED trading (event_id={res['event_id']}, canceled={res['canceled_orders']}, "
             f"flattened={res['flattened_positions']}, reason={res['reason']!r})"

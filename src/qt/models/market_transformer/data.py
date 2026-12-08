@@ -750,8 +750,8 @@ def build_samples_from_bars(
         check_training(known_arr, holdout)
 
     return MarketTransformerData(
-        bars=np.stack(bars_list, axis=0).astype(np.float32),
-        context=np.stack(ctx_list, axis=0).astype(np.float32),
+        bars=np.stack(bars_list, axis=0).astype(np.float32, copy=False),
+        context=np.stack(ctx_list, axis=0).astype(np.float32, copy=False),
         side=np.array(side_list, dtype=np.int64),
         target=np.array(target_list, dtype=np.float32),
         decision_dates=dec_arr,
@@ -792,25 +792,41 @@ def load_latest_crypto_l2(
     }
 
 
+_DEFAULT_SOURCE_PRIORITY: tuple[str, ...] = ("alpaca_succ", "alpaca", "yfinance", "coingecko")
+
+
 def load_recent_bars_from_db(
     conn: psycopg.Connection,
     asset_id: int,
     asof: datetime,
     lookback_bars: int,
+    *,
+    source_priority: Sequence[str] | None = None,
+    exclude_sources: Sequence[tuple[str, str]] = (),
 ) -> pd.DataFrame:
     """Load the most recent ``lookback_bars + 1`` daily bars strictly known by ``asof``."""
+    prio = list(source_priority) if source_priority else list(_DEFAULT_SOURCE_PRIORITY)
+    ex_sks = [sk for sk, _ in exclude_sources]
+    ex_srcs = [src for _, src in exclude_sources]
     rows = conn.execute(
         """SELECT ts, open, high, low, close, volume
            FROM (
-               SELECT DISTINCT ON (date_trunc('day', ts AT TIME ZONE 'UTC'))
-                      ts, open, high, low, close, volume
-               FROM raw_prices
-               WHERE asset_id = %s AND timeframe = '1d' AND released_at <= %s
-               ORDER BY date_trunc('day', ts AT TIME ZONE 'UTC') DESC, released_at DESC
+               SELECT DISTINCT ON (date_trunc('day', p.ts AT TIME ZONE 'UTC'))
+                      p.ts, p.open, p.high, p.low, p.close, p.volume
+               FROM raw_prices p
+               JOIN assets a USING (asset_id)
+               WHERE p.asset_id = %s AND p.timeframe = '1d' AND p.released_at <= %s
+                 AND NOT EXISTS (
+                     SELECT 1 FROM unnest(%s::text[], %s::text[]) AS ex(sk, src)
+                     WHERE ex.sk = a.security_key AND ex.src = p.source
+                 )
+               ORDER BY date_trunc('day', p.ts AT TIME ZONE 'UTC') DESC,
+                        COALESCE(array_position(%s::text[], p.source), 999) ASC,
+                        p.released_at DESC
                LIMIT %s
            ) sub
            ORDER BY ts ASC""",
-        (int(asset_id), asof, int(lookback_bars) + 1),
+        (int(asset_id), asof, ex_sks, ex_srcs, prio, int(lookback_bars) + 1),
     ).fetchall()
     return pd.DataFrame(rows, columns=["ts", "open", "high", "low", "close", "volume"])
 
@@ -821,8 +837,13 @@ def load_training_bars_from_db(
     holdout: HoldoutCfg,
     start_date: str = "2016-01-01",
     asset_classes: Sequence[str] = ("equity", "etf", "crypto"),
+    source_priority: Sequence[str] | None = None,
+    exclude_sources: Sequence[tuple[str, str]] = (),
 ) -> pd.DataFrame:
     """Load historical daily bars strictly before ``holdout.start`` for Stage 1 training."""
+    prio = list(source_priority) if source_priority else list(_DEFAULT_SOURCE_PRIORITY)
+    ex_sks = [sk for sk, _ in exclude_sources]
+    ex_srcs = [src for _, src in exclude_sources]
     rows = conn.execute(
         """SELECT DISTINCT ON (p.asset_id, date_trunc('day', p.ts AT TIME ZONE 'UTC'))
                   p.asset_id, a.asset_class, p.ts, p.open, p.high, p.low, p.close, p.volume
@@ -832,8 +853,22 @@ def load_training_bars_from_db(
              AND a.asset_class = ANY(%s)
              AND p.ts >= %s::timestamptz
              AND p.released_at < %s::timestamptz
-           ORDER BY p.asset_id, date_trunc('day', p.ts AT TIME ZONE 'UTC'), p.released_at DESC""",
-        (list(asset_classes), start_date, f"{holdout.start.isoformat()}T00:00:00+00:00"),
+             AND NOT EXISTS (
+                 SELECT 1 FROM unnest(%s::text[], %s::text[]) AS ex(sk, src)
+                 WHERE ex.sk = a.security_key AND ex.src = p.source
+             )
+           ORDER BY p.asset_id,
+                    date_trunc('day', p.ts AT TIME ZONE 'UTC'),
+                    COALESCE(array_position(%s::text[], p.source), 999) ASC,
+                    p.released_at DESC""",
+        (
+            list(asset_classes),
+            start_date,
+            f"{holdout.start.isoformat()}T00:00:00+00:00",
+            ex_sks,
+            ex_srcs,
+            prio,
+        ),
     ).fetchall()
     return pd.DataFrame(
         rows,
