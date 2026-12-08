@@ -1,0 +1,5 @@
+# Live trading profile overlay (D-091).
+# Even with --profile live, go_live.enabled remains false until Dom explicitly flips it,
+# configures LIVE_BROKER_* in .env, and completes `python -m qt.go_live.switch --enable`.
+go_live:
+  enabled: false

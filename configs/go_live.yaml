@@ -1,0 +1,28 @@
+# Phase 11: Go-Live Gate, Broker-Agnostic Live Switch & CLI Kill Switch (D-091)
+enabled: false                     # hard off by default; Dom flips to true only for live
+broker: "unconfigured"             # live broker adapter name (broker-agnostic; not tied to Alpaca)
+initial_capital_usd: 10000.0       # Q1: matches $10k paper trading account
+max_capital_usd: 10000.0           # hard cap on live notional allocation until Dom raises it
+ramp_schedule: []                  # Q1: empty until post-3-month paper review (discretionary)
+
+targets:
+  hands_off_annual_return: 0.30    # Q1: informational reference (30%/yr)
+  aggressive_two_month_return: 0.30  # Q1: stretch reference (30% in 2 months)
+
+gate:
+  min_paper_days: 90               # 3-month paper trading window (calendar days)
+  min_trading_days: 63             # ~3 months of NYSE sessions
+  max_dd_ratio: 1.5                # realized DD <= 1.5x backtest worst DD
+  default_backtest_worst_dd: 0.15  # fallback if active meta model lacks backtest_worst_dd
+  max_ic_se: 1.0                   # realized IC >= backtest IC - 1.0 * SE
+  min_cum_return: 0.0              # Q4: net positive after 3 months
+  min_mean_weekly_return: 0.0      # Q4: not losing on a weekly basis
+  trailing_weeks: 4                # Q4: trailing 4-week net return >= 0
+  min_positive_week_frac: 0.50     # Q4: at least 50% positive weeks
+  benchmark_symbol: "SPY"          # Q4: S&P 500 benchmark for downside resilience
+  down_market_alpha_strong_bps: 200  # badge threshold for outperforming SPY in down weeks
+  report_dir: "reports/go_live"
+
+kill_switch:
+  default_cancel_open: true        # cancel open broker orders when kill switch trips
+  default_flatten: false           # keep positions unless --flatten is explicitly passed

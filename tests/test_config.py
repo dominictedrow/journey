@@ -25,7 +25,7 @@ def test_profiles_load_and_override_only_their_keys():
 
 def test_unknown_profile_fails():
     with pytest.raises(ConfigError, match="unknown profile"):
-        config.load("live")
+        config.load("staging")
 
 
 def test_unknown_key_fails(tmp_path):
