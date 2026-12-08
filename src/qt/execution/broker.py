@@ -118,9 +118,11 @@ class PaperBroker:
     def account(self) -> dict[str, Any]:
         return self._get(self._t("/v2/account"))
 
-    def verify_mode(self, expected: Literal["paper", "live"]) -> dict[str, Any]:
-        if expected != "paper":
+    def verify_mode(self, expected: str) -> dict[str, Any]:
+        if expected == "live":
             raise RuntimeError("PaperBroker cannot be used for live trading")
+        if expected not in ("paper", "dev"):
+            raise ValueError(f"unsupported broker mode: {expected!r}")
         return self.verify_paper()
 
     def verify_paper(self) -> dict[str, Any]:

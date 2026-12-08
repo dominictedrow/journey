@@ -17,7 +17,9 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
@@ -192,7 +194,27 @@ def _load_nav(conn: psycopg.Connection, asof: date) -> pd.Series:
     )
 
 
-def _load_spy(conn: psycopg.Connection, symbol: str, start: date, asof: date) -> pd.Series:
+_SAFE_SOURCE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+def _source_priority_order_sql(source_priority: Sequence[str] | None) -> str:
+    if not source_priority:
+        return ""
+    literals: list[str] = []
+    for src in source_priority:
+        if not _SAFE_SOURCE_RE.fullmatch(src):
+            raise ValueError(f"invalid source name in source_priority: {src!r}")
+        literals.append(f"'{src}'")
+    return f"array_position(ARRAY[{', '.join(literals)}]::text[], source) ASC NULLS LAST, "
+
+
+def _load_spy(
+    conn: psycopg.Connection,
+    symbol: str,
+    start: date,
+    asof: date,
+    source_priority: Sequence[str] | None = None,
+) -> pd.Series:
     row = conn.execute(
         "SELECT asset_id FROM assets WHERE ticker = %s ORDER BY asset_id LIMIT 1",
         (symbol,),
@@ -200,12 +222,14 @@ def _load_spy(conn: psycopg.Connection, symbol: str, start: date, asof: date) ->
     if row is None:
         return pd.Series(dtype=float)
     aid = int(row[0])
+    prio_sql = _source_priority_order_sql(source_priority)
     rows = conn.execute(
         "SELECT DISTINCT ON (date(ts AT TIME ZONE 'America/New_York')) "
         "date(ts AT TIME ZONE 'America/New_York') AS d, close "
         "FROM raw_prices WHERE asset_id = %s "
+        "AND timeframe = '1d' "
         "AND date(ts AT TIME ZONE 'America/New_York') BETWEEN %s AND %s "
-        "ORDER BY d ASC, ts DESC",
+        f"ORDER BY d ASC, {prio_sql}ts DESC",
         (aid, start, asof),
     ).fetchall()
     if not rows:
@@ -222,11 +246,14 @@ def _load_ic_and_backtest(
 ) -> tuple[float | None, float | None, float | None, float]:
     """Return ``(realized_ic, realized_se, backtest_ic, backtest_worst_dd)``."""
     reg = conn.execute(
-        "SELECT r.metrics FROM model_activation a "
+        "SELECT r.metrics, a.name, a.version FROM model_activation a "
         "JOIN model_registry r USING (name, version) "
         "WHERE a.slot = 'meta' ORDER BY a.id DESC LIMIT 1"
     ).fetchone()
     metrics = dict(reg[0] or {}) if reg and reg[0] else {}
+    active_model = str(reg[1]) if reg and len(reg) >= 3 and reg[1] is not None else None
+    active_version = int(reg[2]) if reg and len(reg) >= 3 and reg[2] is not None else None
+
     bt_ic = metrics.get("spearman_ic")
     if bt_ic is None:
         bt_ic = metrics.get("oos_ic")
@@ -238,13 +265,32 @@ def _load_ic_and_backtest(
         else float(cfg.gate.default_backtest_worst_dd)
     )
 
-    rows = conn.execute(
-        "SELECT date(m.asof AT TIME ZONE 'America/New_York') AS d, m.score, l.meta_target "
-        "FROM meta_scores m "
+    label_join = (
         "JOIN labels l ON l.asset_id = m.asset_id AND l.decision_at = m.asof "
-        "WHERE date(m.asof AT TIME ZONE 'America/New_York') BETWEEN %s AND %s",
-        (start, asof),
-    ).fetchall()
+        "AND l.label_name = 'triple_barrier' "
+        "AND l.version = (SELECT max(version) FROM labels WHERE label_name = 'triple_barrier') "
+    )
+    if active_model is not None and active_version is not None:
+        rows = conn.execute(
+            "SELECT DISTINCT ON (date(m.asof AT TIME ZONE 'America/New_York'), m.asset_id) "
+            "date(m.asof AT TIME ZONE 'America/New_York') AS d, m.score, l.meta_target "
+            "FROM meta_scores m "
+            f"{label_join}"
+            "WHERE m.model = %s AND m.version = %s "
+            "AND date(m.asof AT TIME ZONE 'America/New_York') BETWEEN %s AND %s "
+            "ORDER BY d ASC, m.asset_id ASC, m.asof DESC, m.run_id DESC",
+            (active_model, active_version, start, asof),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT DISTINCT ON (date(m.asof AT TIME ZONE 'America/New_York'), m.asset_id) "
+            "date(m.asof AT TIME ZONE 'America/New_York') AS d, m.score, l.meta_target "
+            "FROM meta_scores m "
+            f"{label_join}"
+            "WHERE date(m.asof AT TIME ZONE 'America/New_York') BETWEEN %s AND %s "
+            "ORDER BY d ASC, m.asset_id ASC, m.asof DESC, m.run_id DESC",
+            (start, asof),
+        ).fetchall()
     if not rows:
         return None, None, bt_ic_f, bt_dd_f
 
@@ -300,7 +346,13 @@ def evaluate_gate(
     start_d = nav.index[0].date() if n_sessions >= 1 else asof
 
     spy = (
-        _load_spy(conn, g.benchmark_symbol, start_d, asof)
+        _load_spy(
+            conn,
+            g.benchmark_symbol,
+            start_d,
+            asof,
+            source_priority=settings.config.features.bars.source_priority,
+        )
         if n_sessions >= 2
         else pd.Series(dtype=float)
     )

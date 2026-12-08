@@ -18,6 +18,7 @@ no per-session query. Point-in-time rules:
 from __future__ import annotations
 
 import bisect
+import math
 from datetime import UTC, date, datetime, timedelta
 
 import numpy as np
@@ -48,6 +49,7 @@ FEATURE_COLUMNS = {
 }  # fmt: skip
 FEATURE_NAMES = (*FEATURE_COLUMNS.values(), "atr_14_pct", "ret_1d")
 REGIME_NAMES = (*(f"quad_{q}" for q in QUADS), "hmm_p_stress", "stress_score")
+NEWS_SHOCK_FEATURE = "news_shock"
 
 
 # ---------------------------------------------------------------- pure transforms
@@ -134,6 +136,77 @@ def cut_released(df: pd.DataFrame, t: datetime, col: str = "released_at") -> pd.
     return df[pd.to_datetime(df[col], utc=True) <= pd.Timestamp(t)]
 
 
+def news_shock_percentiles(shock_wide: pd.DataFrame) -> pd.DataFrame:
+    """Cross-sectional percentile rank of ``news_shock`` per date; non-positive shocks -> NaN."""
+    if shock_wide.empty:
+        return pd.DataFrame(dtype=float)
+    pct = shock_wide.rank(axis=1, pct=True)
+    return pct.where(shock_wide > 0)
+
+
+def latest_news_events(
+    shock_pct: pd.DataFrame, asof_date: pd.Timestamp, ids: list[int]
+) -> tuple[pd.Series, pd.Series]:
+    """Per asset_id at ``asof_date``: (news_shock_pct, catalyst_days_ago) of latest event <= d."""
+    idx = pd.Index(ids, name="asset_id")
+    if shock_pct.empty or not ids:
+        nan = pd.Series(np.nan, index=idx, dtype=float)
+        return nan, nan.copy()
+    sub = shock_pct.loc[:asof_date]
+    if sub.empty:
+        nan = pd.Series(np.nan, index=idx, dtype=float)
+        return nan, nan.copy()
+    pct_out: dict[int, float] = {}
+    days_out: dict[int, float] = {}
+    for aid in ids:
+        if aid not in sub.columns:
+            continue
+        col = sub[aid].dropna()
+        if col.empty:
+            continue
+        last_dt = col.index[-1]
+        pct_out[aid] = float(col.iloc[-1])
+        days_out[aid] = float((asof_date - last_dt).days)
+    return (
+        pd.Series(pct_out, index=idx, dtype=float),
+        pd.Series(days_out, index=idx, dtype=float),
+    )
+
+
+def summarize_votes(votes_df: pd.DataFrame) -> pd.DataFrame:
+    """Aggregate ``model_votes`` rows by ``(date, market)`` -> ``p_up, p_down, p_up_std``."""
+    empty_idx = pd.MultiIndex.from_tuples([], names=["date", "market"])
+    cols = ["p_up", "p_down", "p_up_std"]
+    if votes_df.empty:
+        return pd.DataFrame(columns=cols, index=empty_idx, dtype=float)
+    df = votes_df.sort_values("asof", kind="stable").copy()
+    df["date"] = asof_dates(df["asof"])
+    df = df.drop_duplicates(subset=["date", "market", "model"], keep="last")
+    g = df.groupby(["date", "market"], sort=True)
+    return pd.DataFrame(
+        {
+            "p_up": g["p_up"].mean(),
+            "p_down": g["p_down"].mean(),
+            "p_up_std": g["p_up"].std(),
+        },
+        dtype=float,
+    )
+
+
+def label_barriers(asset_class: pd.Series, sigma_63d: pd.Series, cfg: Config) -> pd.Series:
+    """Symmetric triple-barrier return magnitude: ``barrier_mult * sigma_daily * sqrt(horizon)``."""
+    lc = cfg.labels
+    scale = asset_class.map(
+        lambda cls: (
+            lc.barrier_mult[cls]
+            * math.sqrt(lc.horizon[cls] / (365.0 if cls == "crypto" else 252.0))
+            if cls in lc.barrier_mult and cls in lc.horizon
+            else np.nan
+        )
+    ).astype(float)
+    return sigma_63d.astype(float) * scale
+
+
 # ---------------------------------------------------------------- the builder
 class InputBuilder:
     def __init__(self, conn, cfg: Config, start: date, end: date, *, live: bool = False) -> None:
@@ -146,6 +219,15 @@ class InputBuilder:
         self.cal = TradingCalendar(cfg.calendar)
         lo = start - timedelta(days=ic.warmup_days)
         hi = end + timedelta(days=ic.fill_lookahead_days)
+        self._conn = conn
+        self._lo = lo
+        self._end = end
+        self._live = live
+        self._news_loaded = False
+        self._news_shock: pd.DataFrame = pd.DataFrame(dtype=float)
+        self._news_shock_pct: pd.DataFrame = pd.DataFrame(dtype=float)
+        self._votes_loaded = False
+        self._votes: pd.DataFrame = summarize_votes(pd.DataFrame())
         ho = cfg.validation.holdout  # the sealed holdout is never read: clip every upper bound
         self._cap = None if (ho.unlock or live) else pd.Timestamp(ho.start, tz="UTC")
         if self._cap is not None:
@@ -266,11 +348,68 @@ class InputBuilder:
             tl_by[int(aid)] = pd.DataFrame(rows, index=pd.to_datetime(keep, utc=True))
         self._fund = tl_by
 
+    def _window_bounds(self) -> tuple[pd.Timestamp, pd.Timestamp]:
+        t0 = self._t(self._lo) - pd.Timedelta(days=1)
+        t1 = self._t(self._end) + pd.Timedelta(hours=1)
+        if self._cap is not None:
+            t1 = min(t1, self._cap)
+        return t0, t1
+
+    def refresh_news(self, conn=None) -> None:
+        """Load (or reload) LLM ``news_shock`` features lazily so live cycles see fresh rows."""
+        c = self._conn if conn is None else conn
+        if c is None:
+            self._news_loaded = True
+            return
+        t0, t1 = self._window_bounds()
+        ver = 1 + self.cfg.models.llm.infer.news_feature_version_offset
+        rows = c.execute(
+            "SELECT asof, asset_id, value FROM features WHERE feature_name = %s "
+            "AND feature_version = %s AND asset_id IS NOT NULL AND asof >= %s AND asof < %s",
+            (NEWS_SHOCK_FEATURE, ver, t0.to_pydatetime(), t1.to_pydatetime()),
+        ).fetchall()
+        df = pd.DataFrame(rows, columns=["asof", "asset_id", "value"])
+        df = df.sort_values("asof", kind="stable")
+        df["date"] = asof_dates(df["asof"]) if len(df) else pd.Series(dtype="datetime64[ns]")
+        self._news_shock = pivot_wide(df)
+        self._news_shock_pct = news_shock_percentiles(self._news_shock)
+        self._news_loaded = True
+
+    def refresh_votes(self, conn=None) -> None:
+        """Load (or reload) ``model_votes`` lazily so live cycles see fresh slot-chain rows."""
+        c = self._conn if conn is None else conn
+        if c is None:
+            self._votes_loaded = True
+            return
+        t0, t1 = self._window_bounds()
+        rows = c.execute(
+            "SELECT asof, market, model, p_up, p_down FROM model_votes "
+            "WHERE asof >= %s AND asof < %s ORDER BY asof, id",
+            (t0.to_pydatetime(), t1.to_pydatetime()),
+        ).fetchall()
+        df = pd.DataFrame(rows, columns=["asof", "market", "model", "p_up", "p_down"])
+        self._votes = summarize_votes(df)
+        self._votes_loaded = True
+
+    def _votes_at(self, d: pd.Timestamp, asset_class: pd.Series) -> dict[str, pd.Series]:
+        nan = pd.Series(np.nan, index=asset_class.index, dtype=float)
+        if self._votes.empty or d not in self._votes.index.get_level_values("date"):
+            return {"p_up": nan, "p_down": nan.copy(), "p_up_std": nan.copy()}
+        day_votes = self._votes.loc[d]
+        mkt = asset_class.map(lambda k: "crypto" if k == "crypto" else "equity")
+        return {
+            col: mkt.map(day_votes[col]).astype(float) for col in ("p_up", "p_down", "p_up_std")
+        }
+
     # -- derived frames ------------------------------------------------------
     def _derive(self, lo: date, end: date) -> None:
         ic = self.rc.inputs
         days = pd.date_range(lo, end + timedelta(days=1))
         b = self.bars
+        if len(b):
+            b = b.sort_values("date", kind="stable").drop_duplicates(
+                subset=["asset_id", "key"], keep="last"
+            )
         px = b.pivot(index="key", columns="asset_id", values="close").sort_index()
         # ponytail: the limit is in calendar days (sessions x 7/5, covers a weekend); exact
         # session counting if a holiday-heavy gap ever matters
@@ -308,6 +447,10 @@ class InputBuilder:
     # -- public --------------------------------------------------------------
     def build(self, session: date, book: Book, state: EngineState, bought: frozenset[int],
               scores: pd.DataFrame) -> EngineInput:  # fmt: skip
+        if self._conn is not None and (not self._news_loaded or self._live):
+            self.refresh_news()
+        if self._conn is not None and (not self._votes_loaded or self._live):
+            self.refresh_votes()
         t = self._t(session)
         d = pd.Timestamp(session)
         row = {n: (f.loc[d] if d in f.index else pd.Series(dtype=float))
@@ -323,15 +466,22 @@ class InputBuilder:
         c["sector"] = self.assets["gics_sector"].reindex(ids)
         c["tradable"] = self.assets["tradable"].reindex(ids).fillna(False).astype(bool)
         sc = scores.reindex(ids) if len(scores) else pd.DataFrame(index=ids)
-        for k in ("s", "c", "p_up_std"):
-            if k in sc.columns:
-                c[k] = sc[k].astype(float)
-            elif k != "p_up_std":
-                c[k] = np.nan
+        for k in ("s", "c"):
+            c[k] = sc[k].astype(float) if k in sc.columns else np.nan
+        votes = self._votes_at(d, c["asset_class"])
+        for k in ("p_up_std", "p_up", "p_down"):
+            fb = votes[k]
+            c[k] = sc[k].astype(float).combine_first(fb) if k in sc.columns else fb
         c["price"] = self.px.loc[d].reindex(ids) if d in self.px.index else np.nan
         c["atr"] = row["atr_14_pct"].reindex(ids) * c["price"]
         for col, name in FEATURE_COLUMNS.items():
             c[col] = row[name].reindex(ids)
+        bar = label_barriers(c["asset_class"], c["sigma_63d"], self.cfg)
+        for k in ("upper_barrier", "lower_barrier"):
+            c[k] = sc[k].astype(float).combine_first(bar) if k in sc.columns else bar
+        nsp, cda = latest_news_events(self._news_shock_pct, d, ids)
+        for k, fb in (("news_shock_pct", nsp), ("catalyst_days_ago", cda)):
+            c[k] = sc[k].astype(float).combine_first(fb) if k in sc.columns else fb
         c["adv_usd"] = self.adv.loc[d].reindex(ids) if d in self.adv.index else np.nan
         c["market_cap_usd"] = self._fund_at("shares", t).reindex(ids) * c["price"]
         c["fcf_pos_quarters"] = self._fund_at("fcf_pos_quarters", t).reindex(ids)

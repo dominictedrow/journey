@@ -3,6 +3,7 @@ cancel stale crypto entries. While XNYS is open, exec_fills already covers crypt
 
 from __future__ import annotations
 
+import logging
 import time
 from datetime import UTC, datetime, timedelta
 
@@ -11,6 +12,9 @@ from qt.common.calendar import ET, TradingCalendar
 from qt.common.runs import run_context
 from qt.execution import book as bk
 from qt.execution import cycle
+from qt.go_live.state import is_halted
+
+log = logging.getLogger(__name__)
 
 
 def exec_crypto(settings, connect, broker, now: datetime | None = None,
@@ -21,19 +25,30 @@ def exec_crypto(settings, connect, broker, now: datetime | None = None,
         return "skipped"
     session, ec = now.astimezone(ET).date(), cfg.execution
     with run_context("exec_crypto", settings, connect) as run, connect() as conn:
-        broker.verify_paper()
+        cycle._verify_broker(broker, settings)
+        if is_halted(conn):
+            log.warning("exec_crypto_skipped_halted", extra={"session": session.isoformat()})
+            run.status = "halted"
+            return run.status
         marks = bk.load_marks(conn)
         positions, qty = cycle._sync(conn, broker, cfg, session, run.run_id, marks)
         # crypto only: never arm or touch equity stops while the market is closed
         pos = {a: p for a, p in positions.items() if p.asset_class == "crypto"}
         cycle.arm_stops(conn, broker, cfg, session, pos, {a: qty[a] for a in pos if a in qty},
                         marks, run.run_id, sleep=sleep, now=now)
+        open_orders = broker.open_orders()
+        if not open_orders:
+            return run.status
         assets = cycle._assets(conn)
         mine = {str(r[0]): r[1:] for r in conn.execute(
-            "SELECT alpaca_id, asset_id, kind, side FROM orders WHERE alpaca_id IS NOT NULL")}
+            "SELECT alpaca_id, asset_id, kind, side FROM orders "
+            "WHERE alpaca_id IS NOT NULL AND ("
+            "status <> ALL(%s) OR submitted_at >= now() - interval '7 days')",
+            (list(cycle._FINAL),),
+        )}
         old = now - timedelta(hours=ec.crypto_entry_cancel_hours)
         ids = []
-        for o in broker.open_orders():
+        for o in open_orders:
             hit = mine.get(str(o["id"]))
             if hit and hit[1] != "stop" and hit[2] == "buy" and assets[hit[0]][1] == "crypto" \
                     and cycle._ts(o["submitted_at"]) <= old:

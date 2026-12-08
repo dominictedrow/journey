@@ -78,7 +78,7 @@ class JobRunner:
     http: HttpClient
     cal: TradingCalendar
     _stale: set[str] = field(default_factory=set)  # feeds already alerted as stale
-    _broker: object = None  # PaperBroker, built on the first exec job
+    _broker: object = None  # Broker, built on the first exec job via make_broker
 
     def run_job(self, job: str) -> list[Outcome]:
         collectors = JOB_COLLECTORS[job]()
@@ -197,17 +197,19 @@ class JobRunner:
 
     # ------------------------------------------------------------ executor jobs (Phase 6)
     def exec(self, job: str, now: datetime | None = None) -> str:
-        """Run one live paper-cycle job (``rules_daily`` or ``exec_*``) with the paper broker."""
+        """Run one execution cycle job (``rules_daily`` or ``exec_*``) with the active broker."""
         from qt.execution import cycle
-        from qt.execution.broker import PaperBroker
 
-        if self._broker is None:
-            self._broker = PaperBroker.from_settings(self.settings, self.http)
         if job == "exec_crypto":
             from qt.execution.crypto import exec_crypto as fn
         else:
             fn = cycle.run_rules_daily if job == "rules_daily" else getattr(cycle, job)
         with _EXEC_LOCK:  # exec jobs share positions and stops: one at a time
+            if self._broker is None:
+                from qt.go_live.switch import make_broker
+
+                with self.connect() as conn:
+                    self._broker = make_broker(self.settings, self.http, conn)
             status = fn(self.settings, self.connect, self._broker, now)
         log.info("job_done", extra={"job": job, "status": status})
         return status

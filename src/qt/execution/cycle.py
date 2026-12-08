@@ -88,6 +88,50 @@ def write_proposals(conn, run_id: str, res: CycleResult) -> int:
     return len(res.orders)
 
 
+def _verify_broker(broker, settings: Settings) -> dict:
+    """Verify the broker matches the profile's trading mode ('live' vs 'paper')."""
+    mode = "live" if settings.profile == "live" else "paper"
+    verify_mode = getattr(broker, "verify_mode", None)
+    if callable(verify_mode):
+        return verify_mode(mode)
+    if mode == "live":
+        raise RuntimeError("broker does not implement verify_mode('live')")
+    return broker.verify_paper()
+
+
+def _needs_baseline_scores(conn) -> bool:
+    """True only when the meta slot is unset or running its stub (needs baseline s/c)."""
+    from qt.models import registry
+
+    active_meta = registry.active(conn, "meta")
+    return active_meta is None or active_meta[0] == slots.stub_name("meta")
+
+
+def _broker_prices(bpos: list[dict]) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for bp in bpos:
+        raw_cp = bp.get("current_price")
+        if raw_cp in (None, ""):
+            continue
+        try:
+            cp = float(raw_cp)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(cp) and cp > 0:
+            out[norm(str(bp["symbol"]))] = cp
+    return out
+
+
+def _finite_pos_price(val: object) -> float | None:
+    if val is None:
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) and f > 0 else None
+
+
 def run_rules_daily(settings: Settings, connect, broker, now: datetime | None = None) -> str:
     """The 18:30 ET live decision. Returns the run status ('ok', 'skipped', 'stale_inputs')."""
     cfg = settings.config
@@ -97,7 +141,7 @@ def run_rules_daily(settings: Settings, connect, broker, now: datetime | None = 
     if not cal.is_session(session):
         return "skipped"
     with run_context("rules_daily", settings, connect) as run, connect() as conn:
-        broker.verify_paper()
+        _verify_broker(broker, settings)
         state, bought, last = bk.load_state(conn, session)
         pre = {"state": bk.state_to_json(state), "bought": sorted(bought),
                "last": last.isoformat() if last else None,
@@ -158,26 +202,54 @@ def _decide(conn, settings: Settings, cal: TradingCalendar, session: date, now: 
 
     # ponytail: an Alpaca-only ('unknown' tier) position stays outside the engine: its value
     # counts as cash and its stop protects it until Dom assigns a tier by hand.
-    px = _row(builder.px, pd.Timestamp(session))
+    px = _row(builder.px, pd.Timestamp(session)).copy()
+    broker_px = _broker_prices(bpos)
+    for a, p in synced.items():
+        if _finite_pos_price(px.get(a)) is None:
+            fb = broker_px.get(norm(p.ticker))
+            if fb is None:
+                fb = _finite_pos_price(p.entry_price)
+            if fb is not None:
+                px.loc[a] = fb
     unknown = {a: p for a, p in synced.items() if p.tier == UNKNOWN}
-    unknown_mv = sum(float(qty[a]) * float(px.get(a, p.entry_price))
-                     for a, p in unknown.items())  # fmt: skip
+    unknown_mv = sum(
+        float(qty[a]) * (_finite_pos_price(px.get(a)) or float(p.entry_price))
+        for a, p in unknown.items()
+    )
     engine_pos = {a: replace(p, qty=float(qty[a])) for a, p in synced.items()
                   if p.tier != UNKNOWN}  # fmt: skip
     cash = float(acct["cash"]) + unknown_mv
     book = bk.load_book(conn, cash, engine_pos, float(acct["equity"]), session)
 
-    panel = baseline.load_panel(conn, cfg.rules, cfg.validation.holdout.start)
-    fits = baseline.fit_live_c(panel, cfg.validation.holdout.start, t.to_pydatetime(),
-                               cfg.rules.baseline.min_train_rows)  # fmt: skip
-    scores = baseline.live_scores(conn, t.to_pydatetime(), fits)
+    if _needs_baseline_scores(conn):
+        panel = baseline.load_panel(conn, cfg.rules, cfg.validation.holdout.start)
+        fits = baseline.fit_live_c(panel, cfg.validation.holdout.start, t.to_pydatetime(),
+                                   cfg.rules.baseline.min_train_rows)  # fmt: skip
+        scores = baseline.live_scores(conn, t.to_pydatetime(), fits)
+    else:
+        scores = pd.DataFrame(
+            {"s": pd.Series(dtype=float), "c": pd.Series(dtype=float)},
+            index=pd.Index([], name="asset_id", dtype="int64"),
+        )
     scores, slot_stale = _slot_scores(conn, settings, run_id, t.to_pydatetime(), scores,
                                       rerun=stress is not None)  # fmt: skip
 
     stale = stale_critical(conn, settings, now, cal) + slot_stale
     if scores.empty:  # features_daily hasn't written today's rows: NO TRADE
         stale += ("features",)
-    inp = replace(builder.build(session, book, state, bought, scores), stale_feeds=stale)
+    built = builder.build(session, book, state, bought, scores)
+    if synced and not built.candidates.empty and "price" in built.candidates.columns:
+        cands = built.candidates.copy()
+        changed = False
+        for a in synced:
+            if a in cands.index and _finite_pos_price(cands.at[a, "price"]) is None:
+                fb = _finite_pos_price(px.get(a))
+                if fb is not None:
+                    cands.at[a, "price"] = fb
+                    changed = True
+        if changed:
+            built = replace(built, candidates=cands)
+    inp = replace(built, stale_feeds=stale)
     if stress is not None:
         inp = replace(inp, regime=replace(inp.regime, stress_score=stress))
     res = run_cycle(inp, cfg.rules)
@@ -303,51 +375,56 @@ def apply_fills(conn, broker, cfg, session: date, run_id: str, marks: dict) -> i
     ec = cfg.execution
     since = (last - timedelta(minutes=ec.fill_overlap_min) if last
              else datetime.now(UTC) - timedelta(days=ec.first_fill_lookback_days))  # fmt: skip
-    ours = {str(r[0]): r[1:] for r in conn.execute(
-        "SELECT alpaca_id, order_id, asset_id, proposed_id FROM orders "
-        "WHERE alpaca_id IS NOT NULL")}  # fmt: skip
-    exact = bk.load_exact(conn)
-    pos = {a: p for a, (p, _) in exact.items()}
-    qty = {a: q for a, (_, q) in exact.items()}
-    assets, px = _assets(conn), marks.get("px", {})
+    raw_fills = broker.fills(since)
     n = 0
-    for f in broker.fills(since):
-        hit = ours.get(str(f.get("order_id")))
-        if hit is None:
-            continue
-        order_id, aid, pid = hit
-        q, price = Decimal(str(f["qty"])), Decimal(str(f["price"]))
-        new = conn.execute(
-            "INSERT INTO fills (alpaca_activity_id, order_id, asset_id, ts, side, qty, price) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (alpaca_activity_id) DO NOTHING "
-            "RETURNING id",
-            (f["id"], order_id, aid, f["transaction_time"], f["side"], q, price),
-        ).fetchone()  # fmt: skip
-        if new is None:
-            continue
-        n += 1
-        old = pos.get(aid)
-        if f["side"] == "buy" and old is None:
-            row = conn.execute("SELECT tier FROM proposed_orders WHERE proposed_id = %s",
-                               (pid,)).fetchone()  # fmt: skip
-            atr = (px.get(str(aid)) or [None, None])[1]
-            t, c = assets[aid]
-            pos[aid] = Position(aid, t, c, (row and row[0]) or UNKNOWN, float(q), session,
-                                float(price), math.nan if atr is None else float(atr),
-                                float(price))  # fmt: skip
-            qty[aid] = q
-        elif f["side"] == "buy":
-            tot = qty[aid] + q
-            ep = (Decimal(str(old.entry_price)) * qty[aid] + price * q) / tot
-            pos[aid], qty[aid] = replace(old, qty=float(tot), entry_price=float(ep)), tot
-        elif old is not None:
-            left = qty[aid] - q
-            if left <= 0:
-                del pos[aid], qty[aid]
-            else:
-                pos[aid], qty[aid] = replace(old, qty=float(left)), left
-    if n:
-        bk.save_positions(conn, pos, qty, run_id, "fill")
+    if raw_fills:
+        ours = {str(r[0]): r[1:] for r in conn.execute(
+            "SELECT alpaca_id, order_id, asset_id, proposed_id FROM orders "
+            "WHERE alpaca_id IS NOT NULL AND ("
+            "status <> ALL(%s) OR submitted_at >= now() - interval '7 days')",
+            (list(_FINAL),),
+        )}
+        exact = bk.load_exact(conn)
+        pos = {a: p for a, (p, _) in exact.items()}
+        qty = {a: q for a, (_, q) in exact.items()}
+        assets, px = _assets(conn), marks.get("px", {})
+        for f in raw_fills:
+            hit = ours.get(str(f.get("order_id")))
+            if hit is None:
+                continue
+            order_id, aid, pid = hit
+            q, price = Decimal(str(f["qty"])), Decimal(str(f["price"]))
+            new = conn.execute(
+                "INSERT INTO fills (alpaca_activity_id, order_id, asset_id, ts, side, qty, price) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (alpaca_activity_id) DO NOTHING "
+                "RETURNING id",
+                (f["id"], order_id, aid, f["transaction_time"], f["side"], q, price),
+            ).fetchone()  # fmt: skip
+            if new is None:
+                continue
+            n += 1
+            old = pos.get(aid)
+            if f["side"] == "buy" and old is None:
+                row = conn.execute("SELECT tier FROM proposed_orders WHERE proposed_id = %s",
+                                   (pid,)).fetchone()  # fmt: skip
+                atr = (px.get(str(aid)) or [None, None])[1]
+                t, c = assets[aid]
+                pos[aid] = Position(aid, t, c, (row and row[0]) or UNKNOWN, float(q), session,
+                                    float(price), math.nan if atr is None else float(atr),
+                                    float(price))  # fmt: skip
+                qty[aid] = q
+            elif f["side"] == "buy":
+                tot = qty[aid] + q
+                ep = (Decimal(str(old.entry_price)) * qty[aid] + price * q) / tot
+                pos[aid], qty[aid] = replace(old, qty=float(tot), entry_price=float(ep)), tot
+            elif old is not None:
+                left = qty[aid] - q
+                if left <= 0:
+                    del pos[aid], qty[aid]
+                else:
+                    pos[aid], qty[aid] = replace(old, qty=float(left)), left
+        if n:
+            bk.save_positions(conn, pos, qty, run_id, "fill")
     _refresh_orders(conn, broker)
     conn.commit()
     return n
@@ -355,11 +432,25 @@ def apply_fills(conn, broker, cfg, session: date, run_id: str, marks: dict) -> i
 
 def _refresh_orders(conn, broker) -> None:
     rows = conn.execute(
-        "SELECT order_id, client_order_id, side, decision_price, arrival_price FROM orders "
-        "WHERE alpaca_id IS NOT NULL AND status <> ALL(%s)", (list(_FINAL),)
+        "SELECT order_id, client_order_id, side, decision_price, arrival_price, submitted_at "
+        "FROM orders WHERE alpaca_id IS NOT NULL AND status <> ALL(%s)",
+        (list(_FINAL),),
     ).fetchall()  # fmt: skip
-    for oid, cid, side, dec, arr in rows:
-        o = broker.order_by_client_id(cid)
+    if not rows:
+        return
+    by_cid: dict[str, dict] = {}
+    orders_fn = getattr(broker, "orders", None)
+    if callable(orders_fn):
+        ts_vals = [r[5] for r in rows if r[5] is not None]
+        after = (min(ts_vals) - timedelta(minutes=5)) if ts_vals else None
+        for o in orders_fn(after, status="all"):
+            c = o.get("client_order_id")
+            if c:
+                by_cid[str(c)] = o
+    for oid, cid, side, dec, arr, _ in rows:
+        o = by_cid.get(cid)
+        if o is None:
+            o = broker.order_by_client_id(cid)
         if o is None:
             continue
         avg = _dec(o.get("filled_avg_price"))
@@ -394,6 +485,9 @@ def arm_stops(conn, broker, cfg, session: date, positions: dict[int, Position],
     cancelled after ``entry_max_open_min`` so the stop comes back (D-067). Returns the assets
     left without a stop (alerted critical, once per asset per session)."""
     ec = cfg.execution
+    if is_halted(conn):
+        log.warning("arm_stops_skipped_halted", extra={"session": session.isoformat()})
+        return []
     now = now or datetime.now(UTC)
     held = set(positions)
     held_syms = {norm(p.ticker) for p in positions.values()}
@@ -451,15 +545,25 @@ def arm_stops(conn, broker, cfg, session: date, positions: dict[int, Position],
     plan = rearm_plan(positions, qty, syms, open_orders, prev, cfg.rules, ec, atr, session,
                       sells_pending=sells, buys_pending=buys, increments=inc,
                       used_cids=used)  # fmt: skip
+    stuck_syms: set[str] = set()
     for oid in plan.cancels:
         broker.cancel(oid)
     if plan.cancels:  # the qty stays reserved until the cancel completes: a moved stop needs it
-        _await_cancel(broker, list(plan.cancels), sleep, ec.cancel_wait_tries,
-                      ec.cancel_wait_pause_sec)  # fmt: skip
+        if not _await_cancel(broker, list(plan.cancels), sleep, ec.cancel_wait_tries,
+                             ec.cancel_wait_pause_sec):
+            cancel_set = set(plan.cancels)
+            stuck_syms = {norm(str(o.get("symbol", ""))) for o in broker.open_orders()
+                          if str(o["id"]) in cancel_set}  # fmt: skip
     quotes = broker.latest_quotes([s.symbol for s in plan.submits]) if plan.submits else {}
     unarmed = list(plan.unprotected)
     for s in plan.submits:
-        bid = (quotes.get(s.symbol) or {}).get("bid")
+        if norm(s.symbol) in stuck_syms:
+            log.warning("stop_submit_skipped_cancel_unconfirmed", extra={"symbol": s.symbol})
+            unarmed.append(s.asset_id)
+            continue
+        q = quotes.get(s.symbol)
+        q_ok = _quote_ok(q, now, ec, s.asset_class)
+        bid = q.get("bid") if q_ok and q else None
         common = dict(asset_id=s.asset_id, proposed_id=None, run_id=run_id, symbol=s.symbol,
                       side="sell", qty=s.qty, tif=s.tif)  # fmt: skip
         if bid and bid > 0 and s.stop_price >= bid:  # gapped through the stop: out at the open
@@ -467,9 +571,11 @@ def arm_stops(conn, broker, cfg, session: date, positions: dict[int, Position],
                               s.asset_class, inc.get(s.asset_id))  # fmt: skip
             log.warning("stop_gapped", extra={"symbol": s.symbol, "stop": str(s.stop_price),
                                               "bid": str(bid)})  # fmt: skip
-            _submit(conn, broker, **common, kind="exit", decision=s.stop_price, arrival=bid,
-                    type="limit", limit_price=lim,
-                    client_order_id=s.client_order_id.replace("qt-stop-", "qt-gap-"))  # fmt: skip
+            gap_o = _submit(conn, broker, **common, kind="exit", decision=s.stop_price,
+                            arrival=bid, type="limit", limit_price=lim,
+                            client_order_id=s.client_order_id.replace("qt-stop-", "qt-gap-"))
+            if gap_o is None:
+                unarmed.append(s.asset_id)
             continue
         o = _submit(conn, broker, **common, kind="stop", decision=s.stop_price, arrival=bid,
                     type=s.order_type, stop_price=s.stop_price, limit_price=s.limit_price,
@@ -495,10 +601,12 @@ def _run_exec(stage: str, settings: Settings, connect, broker, now: datetime | N
     if not cal.is_session(session):
         return "skipped"
     with run_context(stage, settings, connect) as run, connect() as conn:
-        broker.verify_paper()
+        _verify_broker(broker, settings)
         marks = bk.load_marks(conn)
         positions, qty = _sync(conn, broker, cfg, session, run.run_id, marks)
-        body(conn, cfg, cal, session, now, run.run_id, marks, positions, qty)
+        res = body(conn, cfg, cal, session, now, run.run_id, marks, positions, qty)
+        if isinstance(res, str):
+            run.status = res
         return run.status
 
 
@@ -598,6 +706,9 @@ def exec_place(settings: Settings, connect, broker, now: datetime | None = None,
     trade); exec_fills / the sweep re-arm it once the order is done."""
 
     def body(conn, cfg, cal, session, now, run_id, marks, positions, qty):
+        if is_halted(conn):
+            log.warning("exec_place_skipped_halted", extra={"session": session.isoformat()})
+            return "halted"
         ec, acct = cfg.execution, broker.account()
         nav, rows = Decimal(str(acct["equity"])), _proposals(conn, cal, session)
         quotes = broker.latest_quotes(sorted({r[7] for r in rows})) if rows else {}
@@ -620,18 +731,38 @@ def exec_place(settings: Settings, connect, broker, now: datetime | None = None,
                               int(checks.get("priority") or 5))  # fmt: skip
             bid, ask = q["bid"], q["ask"]
             mid_last = (bid + ask) / 2
+            prior_close = Decimal(str(mk[0]))
+            atr_dec = Decimal(str(mk[1]))
 
-            def _mt_limit(_order=o, _aid=aid, _side=side, _ref=mid_last) -> Decimal | None:
+            def _mt_limit(
+                _order=o,
+                _aid=aid,
+                _side=side,
+                _ref=prior_close,
+                _cls=cls,
+                _notional=notional,
+                _atr=atr_dec,
+                _q=q,
+            ) -> Decimal | None:
                 from qt.models.market_transformer.job import limit_price_for_order
 
                 val = limit_price_for_order(
-                    conn, settings, _aid, _side, float(_ref), asof=now
+                    conn,
+                    settings,
+                    _aid,
+                    _side,
+                    float(_ref),
+                    asof=now,
+                    notional=float(_notional),
+                    atr=float(_atr),
+                    asset_class=_cls,
+                    quote=_q,
                 )
                 return None if val is None else Decimal(str(val))
 
             priced = price_order(
-                o, symbol=sym, asset_class=cls, prior_close=Decimal(str(mk[0])),
-                atr=Decimal(str(mk[1])), bid=bid, ask=ask, last=mid_last, nav=nav,
+                o, symbol=sym, asset_class=cls, prior_close=prior_close,
+                atr=atr_dec, bid=bid, ask=ask, last=mid_last, nav=nav,
                 held_qty=qty.get(aid), cfg=ec,
                 price_increment=_dec(info.get("price_increment")),
                 min_trade_increment=_dec(info.get("min_trade_increment")),
@@ -646,9 +777,12 @@ def exec_place(settings: Settings, connect, broker, now: datetime | None = None,
                         and _cid_kind(x.get("client_order_id")) == "stop"]  # fmt: skip
                 for oid in mine:
                     broker.cancel(oid)
-                if mine:
-                    _await_cancel(broker, mine, sleep, ec.cancel_wait_tries,
-                                  ec.cancel_wait_pause_sec)
+                if mine and not _await_cancel(broker, mine, sleep, ec.cancel_wait_tries,
+                                              ec.cancel_wait_pause_sec):
+                    log.warning("place_skip_cancel_unconfirmed",
+                                extra={"symbol": sym, "ids": mine})
+                    _set_prop(conn, pid, "rejected", "stop cancel did not confirm")
+                    continue
             kind = "partial" if o.reason == Reason.STOP_PARTIAL else priced.kind
             sent = _submit(conn, broker, asset_id=aid, proposed_id=pid, kind=kind,
                            decision=priced.decision_price, arrival=(bid + ask) / 2, run_id=run_id,
@@ -685,14 +819,25 @@ def exec_sweep(settings: Settings, connect, broker, now: datetime | None = None,
     marketable limits; re-arm stops; write portfolio_daily. Stops are only touched by arm_stops."""
 
     def body(conn, cfg, cal, session, now, run_id, marks, positions, qty):
+        if is_halted(conn):
+            log.warning("exec_sweep_skipped_halted", extra={"session": session.isoformat()})
+            return "halted"
         ec = cfg.execution
-        mine = {str(r[0]): r[1:] for r in conn.execute(
-            "SELECT alpaca_id, asset_id, proposed_id, kind, side, decision_price FROM orders "
-            "WHERE alpaca_id IS NOT NULL")}  # fmt: skip
+        open_orders = broker.open_orders()
+        mine = (
+            {str(r[0]): r[1:] for r in conn.execute(
+                "SELECT alpaca_id, asset_id, proposed_id, kind, side, decision_price FROM orders "
+                "WHERE alpaca_id IS NOT NULL AND ("
+                "status <> ALL(%s) OR submitted_at >= now() - interval '7 days')",
+                (list(_FINAL),),
+            )}
+            if open_orders
+            else {}
+        )
         assets = _assets(conn)
         old = now - timedelta(hours=ec.crypto_entry_cancel_hours)
         cancel, convert = [], []
-        for o in broker.open_orders():
+        for o in open_orders:
             hit = mine.get(str(o["id"]))
             if hit is None:
                 continue
@@ -706,15 +851,24 @@ def exec_sweep(settings: Settings, connect, broker, now: datetime | None = None,
                 cancel.append(str(o["id"]))
             elif kind in ("exit", "partial"):
                 convert.append((o, aid, pid, side, dec))
+        stuck_ids: set[str] = set()
         ids = cancel + [str(c[0]["id"]) for c in convert]
         for oid in ids:
             broker.cancel(oid)
-        if ids:
-            _await_cancel(broker, ids, sleep, ec.cancel_wait_tries, ec.cancel_wait_pause_sec)
+        if ids and not _await_cancel(broker, ids, sleep, ec.cancel_wait_tries,
+                                     ec.cancel_wait_pause_sec):
+            id_set = set(ids)
+            stuck_ids = {str(o["id"]) for o in broker.open_orders() if str(o["id"]) in id_set}
         apply_fills(conn, broker, cfg, session, run_id, marks)  # fills that raced the cancel
         syms = sorted({assets[c[1]][0] for c in convert})
         quotes = broker.latest_quotes(syms) if syms else {}
         for o, aid, pid, side, dec in convert:
+            if str(o["id"]) in stuck_ids:
+                log.warning(
+                    "sweep_skip_cancel_unconfirmed",
+                    extra={"symbol": assets[aid][0], "order_id": str(o["id"])},
+                )
+                continue
             sym = assets[aid][0]
             done = conn.execute("SELECT filled_qty FROM orders WHERE alpaca_id = %s",
                                 (o["id"],)).fetchone()  # fmt: skip
