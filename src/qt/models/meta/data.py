@@ -18,6 +18,8 @@ Hard stacking rule (doc 10 §3.4):
 from __future__ import annotations
 
 import bisect
+import logging
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -49,6 +51,60 @@ REGIME_QUADRANTS: tuple[str, ...] = QUADRANTS
 DIGEST_LOOKBACK_DAYS: int = 5
 VOTE_FEATURES_PER_MARKET: int = 5  # (p_up, p_flat, p_down, vote, available)
 NEUTRAL_VOTE: tuple[float, float, float, float, float] = (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0, 0.5, 0.0)
+
+log = logging.getLogger(__name__)
+
+# Wave 4: Curated per-asset features retained in ``--compact`` mode so assets on day ``t``
+# have distinct cross-sectional vectors alongside day-level votes and regime context.
+COMPACT_ASSET_FEATURES: frozenset[str] = frozenset(
+    {
+        # Returns & momentum
+        "ret_1d",
+        "ret_5d",
+        "ret_21d",
+        "ret_63d",
+        "ret_126d",
+        "mom_12_1",
+        "comp_momentum",
+        # Volatility & drawdown
+        "rvol_21d",
+        "rvol_63d",
+        "atr_14_pct",
+        "gk_vol_21d",
+        "downside_dev_63d",
+        "max_dd_63d",
+        "comp_low_vol",
+        # Volume & liquidity
+        "vol_z_21d",
+        "amihud_21d",
+        # Trend & mean reversion
+        "rsi_14",
+        "bb_pctb_20",
+        "macd_hist_p",
+        "p_sma50",
+        "p_sma200",
+        "mr_z_63d",
+        # Market link
+        "beta_63d",
+        "corr_spy_63d",
+        # Earnings & factor composites
+        "earn_days_next",
+        "earn_surprise_last",
+        "comp_value",
+        "comp_quality",
+        "comp_growth",
+    }
+)
+COMPACT_ASSET_FAMILIES: frozenset[str] = frozenset(
+    {
+        "price_returns",
+        "price_vol",
+        "price_liquidity",
+        "price_trend",
+        "composite",
+        "earnings",
+    }
+)
 
 
 class OOFLeakError(ValueError):
@@ -477,6 +533,59 @@ def select_day_assets(
     return selected
 
 
+def select_compact_asset_feature_indices(panel: VotePanel) -> list[int]:
+    """Select curated per-asset feature column indices for ``--compact`` mode.
+
+    Matches canonical return/volatility/liquidity/momentum/trend/earnings feature names
+    (or their corresponding raw feature families, excluding derived ``_tsz252`` / ``_xs``
+    copies). Returns an empty list if the panel has no matching curated features.
+    """
+    fams = panel.feature_families or {}
+    indices: list[int] = []
+    for idx, name in enumerate(panel.asset_features):
+        if name in COMPACT_ASSET_FEATURES:
+            indices.append(idx)
+            continue
+        fam = fams.get(name)
+        if fam in COMPACT_ASSET_FAMILIES and not (
+            name.endswith("_tsz252") or name.endswith("_xs") or name.endswith("_xs_sec")
+        ):
+            indices.append(idx)
+    return indices
+
+
+def _is_non_neutral_vote(row: VoteRow) -> bool:
+    """Return True if ``row`` carries a real (non-placeholder) vote distribution."""
+    vals = (row.p_up, row.p_flat, row.p_down, row.vote)
+    if not all(math.isfinite(v) for v in vals):
+        return False
+    return not (
+        math.isclose(row.p_up, NEUTRAL_VOTE[0], abs_tol=1e-6)
+        and math.isclose(row.p_flat, NEUTRAL_VOTE[1], abs_tol=1e-6)
+        and math.isclose(row.p_down, NEUTRAL_VOTE[2], abs_tol=1e-6)
+        and math.isclose(row.vote, NEUTRAL_VOTE[3], abs_tol=1e-6)
+    )
+
+
+def earliest_non_neutral_oof_date(
+    oof_votes: Sequence[VoteRow],
+    *,
+    drop_vote_slots: set[str] | None = None,
+) -> date | None:
+    """Return the earliest ET date with at least one real (non-neutral) OOF vote, or ``None``."""
+    dropped = _validate_drop_slots(drop_vote_slots)
+    earliest: date | None = None
+    for r in oof_votes:
+        if r.slot in dropped:
+            continue
+        if not _is_non_neutral_vote(r):
+            continue
+        d = _asof_et_date(r.asof)
+        if earliest is None or d < earliest:
+            earliest = d
+    return earliest
+
+
 def meta_feature_dim(
     panel: VotePanel,
     cfg: MetaModelCfg,
@@ -488,6 +597,10 @@ def meta_feature_dim(
     vote_dim = len(VOTE_SLOTS) * len(MARKETS) * VOTE_FEATURES_PER_MARKET
     regime_dim = (3 + len(REGIME_QUADRANTS)) if cfg.include_regime else 0
     if compact_inputs:
+        compact_idx = select_compact_asset_feature_indices(panel)
+        if compact_idx:
+            news_dim = int(panel.news_meta.shape[2]) + 1 + int(n_events)
+            return len(compact_idx) + news_dim + vote_dim + regime_dim
         return vote_dim + regime_dim
     asset_num_dim = 2 * panel.n_asset_features  # raw + delta
     news_dim = int(panel.news_meta.shape[2]) + 1 + int(n_events)
@@ -640,8 +753,27 @@ def build_day_sample(
 
     if n_tok > 0:
         if compact_inputs:
-            ctx = np.concatenate([vote_vec, regime_vec]) if cfg.include_regime else vote_vec
-            feat[:] = ctx[None, :]
+            compact_idx = select_compact_asset_feature_indices(panel)
+            if compact_idx:
+                raw_a_sub = np.asarray(
+                    panel.raw_asset[day_idx, panel_pos, :][:, compact_idx], dtype=np.float32
+                )
+                news_m = np.asarray(panel.news_meta[day_idx, panel_pos, :], dtype=np.float32)
+                ev_map = {e: i for i, e in enumerate(events)}
+                ts_list = (
+                    digest_ts if digest_ts is not None else [d.released_at for d in digests]
+                )
+                dig_feat = _digest_summary_for_day(
+                    digests, ts_list, asof, selected_ids, ev_map, n_events
+                )
+                vote_bcast = np.broadcast_to(vote_vec[None, :], (n_tok, len(vote_vec)))
+                c_parts: list[np.ndarray] = [raw_a_sub, news_m, dig_feat, vote_bcast]
+                if cfg.include_regime:
+                    c_parts.append(np.broadcast_to(regime_vec[None, :], (n_tok, len(regime_vec))))
+                feat = np.concatenate(c_parts, axis=1).astype(np.float32, copy=False)
+            else:
+                ctx = np.concatenate([vote_vec, regime_vec]) if cfg.include_regime else vote_vec
+                feat[:] = ctx[None, :]
         else:
             raw_a = np.asarray(panel.raw_asset[day_idx, panel_pos, :], dtype=np.float32)
             adj_a = np.asarray(panel.adj_asset[day_idx, panel_pos, :], dtype=np.float32)
@@ -851,6 +983,7 @@ def build_meta_dataset(
     events: Sequence[str] = (),
     drop_vote_slots: set[str] | None = None,
     compact_inputs: bool = False,
+    align_to_oof_votes: bool | None = None,
 ) -> MetaDayDataset:
     """Build a strictly pre-holdout, OOF-validated ``MetaDayDataset`` from in-memory inputs.
 
@@ -859,6 +992,10 @@ def build_meta_dataset(
     2. Every included training day has ``decision_date < holdout.start`` and
        ``known_date < holdout.start``.
     3. Historical portfolio weight ``w_i = 0.0`` (D-087(c)).
+    4. When ``align_to_oof_votes`` is enabled (default from ``cfg.align_to_oof_votes`` / ``True``),
+       drops pre-OOF training days strictly before the earliest date with real (non-neutral)
+       OOF votes so training does not fit on neutral vote placeholders. Gracefully falls back
+       if no non-neutral OOF votes exist.
     """
     validate_oof_vote_rows(oof_votes, holdout)
     _validate_drop_slots(drop_vote_slots)
@@ -868,6 +1005,17 @@ def build_meta_dataset(
     sorted_weeks = sorted(universe_weekly) if universe_weekly else []
     sorted_digests = sorted(digests, key=lambda d: d.released_at)
     digest_ts = [d.released_at for d in sorted_digests]
+
+    do_align = (
+        bool(getattr(cfg, "align_to_oof_votes", True))
+        if align_to_oof_votes is None
+        else bool(align_to_oof_votes)
+    )
+    min_vote_date: date | None = (
+        earliest_non_neutral_oof_date(oof_votes, drop_vote_slots=drop_vote_slots)
+        if do_align
+        else None
+    )
 
     labels_by_day: dict[date, dict[int, AssetLabelRow]] = {}
     asof_by_day: dict[date, datetime] = {}
@@ -881,8 +1029,12 @@ def build_meta_dataset(
         labels_by_day.setdefault(d, {})[lr.asset_id] = lr
         asof_by_day[d] = max(asof_by_day.get(d, _to_utc(lr.decision_at)), _to_utc(lr.decision_at))
 
+    dropped_pre_oof = 0
     samples: list[MetaDaySample] = []
     for d in sorted(labels_by_day):
+        if min_vote_date is not None and d < min_vote_date:
+            dropped_pre_oof += 1
+            continue
         asof = asof_by_day[d]
         day_idx = panel.day_index(asof)
         if day_idx < 0:
@@ -911,6 +1063,16 @@ def build_meta_dataset(
         if len(sample.asset_ids) > 0 and bool(sample.labeled_mask.any()):
             samples.append(sample)
 
+    if dropped_pre_oof > 0 and min_vote_date is not None:
+        log.info(
+            "meta_aligned_to_oof_votes",
+            extra={
+                "min_oof_vote_date": min_vote_date.isoformat(),
+                "dropped_pre_oof_days": dropped_pre_oof,
+                "kept_days": len(samples),
+            },
+        )
+
     ds = MetaDayDataset(samples)
     if len(ds) > 0:
         check_training(ds.decision, holdout)
@@ -926,6 +1088,7 @@ def build_meta_dataset_from_db(
     drop_vote_slots: set[str] | None = None,
     compact_inputs: bool = False,
     slot_models: Mapping[str, tuple[str, int]] | None = None,
+    align_to_oof_votes: bool | None = None,
 ) -> MetaDayDataset:
     """Load all PIT pre-holdout tables from Postgres and assemble ``MetaDayDataset``."""
     cfg = settings.config.models.meta
@@ -937,9 +1100,10 @@ def build_meta_dataset_from_db(
     labels = load_asset_labels(conn, settings, holdout=holdout)
     universe_weekly = load_universe_weekly(conn, max_week=holdout.start)
     regime_rows = load_regime_rows(conn, max_asof=holdout_cutoff) if cfg.include_regime else []
+    use_compact_asset = compact_inputs and bool(select_compact_asset_feature_indices(panel))
     digests = (
         []
-        if compact_inputs
+        if (compact_inputs and not use_compact_asset)
         else load_digest_events(conn, assets, max_asof=holdout_cutoff)
     )
     events = list(settings.config.models.llm.events)
@@ -957,4 +1121,5 @@ def build_meta_dataset_from_db(
         events=events,
         drop_vote_slots=drop_vote_slots,
         compact_inputs=compact_inputs,
+        align_to_oof_votes=align_to_oof_votes,
     )

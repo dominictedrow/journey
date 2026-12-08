@@ -14,6 +14,7 @@ import contextlib
 import gc
 import json
 import logging
+import math
 import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -46,6 +47,7 @@ from qt.models.meta.data import (
     load_reconciled_portfolio_weights,
     load_regime_rows,
     load_universe_weekly,
+    select_compact_asset_feature_indices,
 )
 from qt.models.meta.model import MetaLearner, masked_huber_loss
 from qt.models.slots import VOTE_SLOTS, load_meta_scores, write_meta_scores
@@ -61,6 +63,7 @@ log = logging.getLogger(__name__)
 
 META_MODEL_NAME = "meta_learner"
 META_SLOT = "meta"
+DEFAULT_ISOTONIC_EPS: float = 0.02
 
 
 # ---------------------------------------------------------------- atomic IO helpers
@@ -81,14 +84,28 @@ def resolve_panel_dir(settings: Settings, panel_dir: Path | None = None) -> Path
 # ---------------------------------------------------------------- isotonic wrapper
 @dataclass(frozen=True)
 class IsotonicCalibrator:
-    """Monotonic ``s -> c in [0, 1]`` calibrator serialized cleanly as ``isotonic.npz``."""
+    """Monotonic ``s -> c in [eps, 1 - eps]`` calibrator serialized cleanly as ``isotonic.npz``."""
 
     x_thresholds: np.ndarray  # (K,) float64 ascending
-    y_thresholds: np.ndarray  # (K,) float64 non-decreasing in [0, 1]
+    y_thresholds: np.ndarray  # (K,) float64 non-decreasing in [eps, 1 - eps]
+    eps: float = DEFAULT_ISOTONIC_EPS
 
     @classmethod
-    def fit(cls, scores: np.ndarray, labels: np.ndarray) -> IsotonicCalibrator:
-        """Fit isotonic ``s -> P(label == +1 | label != 0)`` on held-out ``cal`` tokens."""
+    def fit(
+        cls,
+        scores: np.ndarray,
+        labels: np.ndarray,
+        *,
+        eps: float = DEFAULT_ISOTONIC_EPS,
+    ) -> IsotonicCalibrator:
+        """Fit isotonic ``s -> P(label == +1 | label != 0)`` on held-out ``cal`` tokens.
+
+        Outputs are clipped to ``[eps, 1 - eps]`` so calibrated probabilities never collapse
+        to exact ``0.0`` or ``1.0`` (Wave 4).
+        """
+        eps_f = float(eps)
+        if not (0.0 <= eps_f < 0.5):
+            raise ValueError(f"isotonic_eps must be in [0.0, 0.5), got {eps_f}")
         s = np.asarray(scores, dtype=np.float64).reshape(-1)
         y = np.asarray(labels, dtype=np.int64).reshape(-1)
         keep = np.isfinite(s) & (y != 0)
@@ -98,37 +115,49 @@ class IsotonicCalibrator:
             return cls(
                 x_thresholds=np.array([0.0], dtype=np.float64),
                 y_thresholds=np.array([0.5], dtype=np.float64),
+                eps=eps_f,
             )
         if len(s_k) == 1:
-            p = float(np.clip(y_up[0], 0.0, 1.0))
+            p = float(np.clip(y_up[0], eps_f, 1.0 - eps_f))
             return cls(
                 x_thresholds=np.array([float(s_k[0])], dtype=np.float64),
                 y_thresholds=np.array([p], dtype=np.float64),
+                eps=eps_f,
             )
         iso = fit_isotonic(s_k, y_up)
         return cls(
             x_thresholds=np.asarray(iso.X_thresholds_, dtype=np.float64),
-            y_thresholds=np.clip(np.asarray(iso.y_thresholds_, dtype=np.float64), 0.0, 1.0),
+            y_thresholds=np.clip(
+                np.asarray(iso.y_thresholds_, dtype=np.float64), eps_f, 1.0 - eps_f
+            ),
+            eps=eps_f,
         )
 
     def predict(self, scores: np.ndarray) -> np.ndarray:
-        """Map raw scalar scores ``s`` monotonically to calibrated ``c in [0, 1]``."""
+        """Map raw scalar scores ``s`` monotonically to calibrated ``c in [eps, 1 - eps]``."""
         s = np.asarray(scores, dtype=np.float64)
         c = np.interp(s, self.x_thresholds, self.y_thresholds)
-        c = np.clip(c, 0.0, 1.0)
+        c = np.clip(c, self.eps, 1.0 - self.eps)
         return np.where(np.isfinite(s), c, np.nan)
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("wb") as f:
-            np.savez(f, x_thresholds=self.x_thresholds, y_thresholds=self.y_thresholds)
+            np.savez(
+                f,
+                x_thresholds=self.x_thresholds,
+                y_thresholds=self.y_thresholds,
+                eps=np.array(self.eps, dtype=np.float64),
+            )
 
     @classmethod
     def load(cls, path: Path) -> IsotonicCalibrator:
         with np.load(path) as z:
+            eps = float(z["eps"]) if "eps" in z else DEFAULT_ISOTONIC_EPS
             return cls(
                 x_thresholds=z["x_thresholds"].astype(np.float64),
                 y_thresholds=z["y_thresholds"].astype(np.float64),
+                eps=eps,
             )
 
 
@@ -155,6 +184,28 @@ def _autocast_ctx(plan: DevicePlan, device: torch.device):
     if plan.autocast == "bfloat16" and device.type == "cuda":
         return torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16)
     return contextlib.nullcontext()
+
+
+def _build_warmup_cosine_scheduler(
+    optimizer: torch.optim.Optimizer,
+    total_steps: int,
+    warmup_frac: float = 0.1,
+    min_lr_ratio: float = 0.01,
+) -> torch.optim.lr_scheduler.LambdaLR:
+    """Linear warmup over ``warmup_frac`` of ``total_steps``, followed by cosine annealing."""
+    total = max(1, int(total_steps))
+    frac = float(np.clip(warmup_frac, 0.0, 0.99))
+    warmup = min(total - 1, max(1, int(round(total * frac)))) if (frac > 0.0 and total > 1) else 0
+
+    def _lr_lambda(step: int) -> float:
+        if warmup > 0 and step < warmup:
+            return float(step + 1) / float(warmup)
+        denom = max(1, total - warmup)
+        progress = min(1.0, max(0.0, float(step - warmup) / float(denom)))
+        cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+        return min_lr_ratio + (1.0 - min_lr_ratio) * cosine
+
+    return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=_lr_lambda)
 
 
 def _eval_huber_loss(
@@ -228,6 +279,11 @@ def train_meta_seed(
     }
     bad_epochs = 0
     accum_steps = max(1, int(ms.accum_steps))
+    n_batches = max(1, math.ceil(len(inner.fit) / max(1, batch_size)))
+    steps_per_epoch = max(1, math.ceil(n_batches / accum_steps))
+    total_steps = max(1, int(ms.max_epochs) * steps_per_epoch)
+    warmup_frac = float(getattr(meta_cfg, "warmup_frac", 0.1))
+    scheduler = _build_warmup_cosine_scheduler(optimizer, total_steps, warmup_frac=warmup_frac)
 
     for epoch in range(1, int(ms.max_epochs) + 1):
         model.train()
@@ -254,6 +310,7 @@ def train_meta_seed(
                 if ms.grad_clip > 0:
                     torch.nn.utils.clip_grad_norm_(model.parameters(), float(ms.grad_clip))
                 optimizer.step()
+                scheduler.step()
                 optimizer.zero_grad(set_to_none=True)
                 step_in_accum = 0
 
@@ -261,6 +318,7 @@ def train_meta_seed(
             if ms.grad_clip > 0:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), float(ms.grad_clip))
             optimizer.step()
+            scheduler.step()
             optimizer.zero_grad(set_to_none=True)
 
         val_loss = _eval_huber_loss(
@@ -290,32 +348,68 @@ def predict_ensemble_days(
     dataset: MetaDayDataset,
     indices: np.ndarray | Sequence[int],
     batch_size: int = 16,
+    *,
+    plan: DevicePlan | None = None,
 ) -> list[np.ndarray]:
-    """Predict seed-averaged raw scores ``s`` for each day index in ``indices`` (CPU)."""
+    """Predict seed-averaged raw scores ``s`` for each day index in ``indices``.
+
+    Runs on GPU with ``torch.amp.autocast("cuda", dtype=torch.bfloat16)`` when CUDA is
+    available (targeting ``plan.device`` or ``cuda:0``; never ``cuda:1``), falling back to
+    CPU fp32 when running on CPU. Restores each seed model to its original device afterward.
+    """
     idx_list = [int(i) for i in indices]
     if not idx_list:
         return []
-    out: list[np.ndarray] = []
-    for start in range(0, len(idx_list), batch_size):
-        chunk = idx_list[start : start + batch_size]
-        batch = dataset.get_batch(chunk)
-        x = batch["x"]
-        cls = batch["asset_class"]
-        mask = batch["mask"]
+    if not seeds:
+        raise ValueError("seeds must be non-empty")
 
-        acc: torch.Tensor | None = None
-        with torch.no_grad():
-            for fit in seeds:
-                fit.model.eval()
-                x_s = fit.scaler.transform_tensor(x, mask)
-                s = fit.model(x_s, cls, mask)
-                acc = s if acc is None else (acc + s)
-        assert acc is not None
-        mean_s = (acc / float(len(seeds))).cpu().numpy()
-        for b, day_i in enumerate(chunk):
-            n_tok = len(dataset.samples[day_i].asset_ids)
-            out.append(mean_s[b, :n_tok].astype(np.float64))
-    return out
+    if plan is not None:
+        device = torch.device(plan.device)
+        use_bf16 = device.type == "cuda" and plan.autocast == "bfloat16"
+    elif torch.cuda.is_available():
+        device = torch.device("cuda:0")
+        use_bf16 = True
+    else:
+        device = torch.device("cpu")
+        use_bf16 = False
+
+    acc_days: list[np.ndarray] = [
+        np.zeros(len(dataset.samples[day_i].asset_ids), dtype=np.float64) for day_i in idx_list
+    ]
+    n_seeds = float(len(seeds))
+
+    for fit in seeds:
+        first_param = next(fit.model.parameters(), None)
+        orig_device = first_param.device if first_param is not None else torch.device("cpu")
+        fit.model.to(device)
+        fit.model.eval()
+        try:
+            with torch.no_grad():
+                for start in range(0, len(idx_list), batch_size):
+                    chunk = idx_list[start : start + batch_size]
+                    batch = dataset.get_batch(chunk)
+                    x = batch["x"].to(device)
+                    cls = batch["asset_class"].to(device)
+                    mask = batch["mask"].to(device)
+                    x_s = fit.scaler.transform_tensor(x, mask)
+                    amp_ctx = (
+                        torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16)
+                        if use_bf16
+                        else contextlib.nullcontext()
+                    )
+                    with amp_ctx:
+                        s = fit.model(x_s, cls, mask)
+                    s_np = s.float().cpu().numpy()
+                    for b, day_i in enumerate(chunk):
+                        n_tok = len(dataset.samples[day_i].asset_ids)
+                        acc_days[start + b] += s_np[b, :n_tok]
+        finally:
+            fit.model.to(orig_device)
+
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+
+    return [arr / n_seeds for arr in acc_days]
 
 
 def predict_day_scores(
@@ -485,20 +579,33 @@ def fit_meta(
             dropout=float(ms.dropout),
         )
 
+    isotonic_eps = float(getattr(meta_cfg, "isotonic_eps", DEFAULT_ISOTONIC_EPS))
     oos_s_parts: list[np.ndarray] = []
     oos_c_parts: list[np.ndarray] = []
     oos_t_parts: list[np.ndarray] = []
     oos_y_parts: list[np.ndarray] = []
+    completed_folds = 0
 
     for fold in folds:
-        inner = inner_split(
-            dataset.decision,
-            dataset.known,
-            fold.train_idx,
-            ms.val_frac,
-            ms.cal_frac,
-            val_cfg.holdout,
-        )
+        if len(fold.train_idx) == 0:
+            log.info("meta_skip_empty_train_fold", extra={"fold_id": fold.id})
+            continue
+        try:
+            inner = inner_split(
+                dataset.decision,
+                dataset.known,
+                fold.train_idx,
+                ms.val_frac,
+                ms.cal_frac,
+                val_cfg.holdout,
+            )
+        except ValueError as exc:
+            log.info(
+                "meta_skip_short_fold",
+                extra={"fold_id": fold.id, "n_train": len(fold.train_idx), "reason": str(exc)},
+            )
+            continue
+        completed_folds += 1
         fold_seeds = [
             train_meta_seed(
                 _build_model,
@@ -512,17 +619,24 @@ def fit_meta(
             )
             for k in range(int(ms.seeds))
         ]
-        cal_day_scores = predict_ensemble_days(fold_seeds, dataset, inner.cal, micro_batch)
+        cal_day_scores = predict_ensemble_days(
+            fold_seeds, dataset, inner.cal, micro_batch, plan=plan
+        )
         cal_s, _, cal_y = _collect_labeled_tokens(dataset, inner.cal, cal_day_scores)
-        calibrator = IsotonicCalibrator.fit(cal_s, cal_y)
+        calibrator = IsotonicCalibrator.fit(cal_s, cal_y, eps=isotonic_eps)
 
-        test_day_scores = predict_ensemble_days(fold_seeds, dataset, fold.test_idx, micro_batch)
+        test_day_scores = predict_ensemble_days(
+            fold_seeds, dataset, fold.test_idx, micro_batch, plan=plan
+        )
         test_s, test_t, test_y = _collect_labeled_tokens(dataset, fold.test_idx, test_day_scores)
         if len(test_s) > 0:
             oos_s_parts.append(test_s)
             oos_c_parts.append(calibrator.predict(test_s))
             oos_t_parts.append(test_t)
             oos_y_parts.append(test_y)
+
+    if completed_folds == 0:
+        raise RuntimeError("walk_forward produced 0 trainable folds for meta learner")
 
     if oos_s_parts:
         metrics = _evaluate_oos_tokens(
@@ -536,7 +650,7 @@ def fit_meta(
         metrics = _evaluate_oos_tokens(
             np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0, dtype=np.int64), meta_cfg.huber_delta
         )
-    metrics["n_folds"] = float(len(folds))
+    metrics["n_folds"] = float(completed_folds)
     metrics["device"] = plan.device  # type: ignore[assignment]
     log.info("meta_oof_done", extra={"model": model_name, **metrics})
 
@@ -566,11 +680,13 @@ def fit_meta(
         )
         for k in range(int(ms.seeds))
     ]
-    final_cal_scores = predict_ensemble_days(final_seeds, dataset, final_inner.cal, micro_batch)
+    final_cal_scores = predict_ensemble_days(
+        final_seeds, dataset, final_inner.cal, micro_batch, plan=plan
+    )
     final_cal_s, _, final_cal_y = _collect_labeled_tokens(
         dataset, final_inner.cal, final_cal_scores
     )
-    final_calibrator = IsotonicCalibrator.fit(final_cal_s, final_cal_y)
+    final_calibrator = IsotonicCalibrator.fit(final_cal_s, final_cal_y, eps=isotonic_eps)
 
     conf = {
         "slot": META_SLOT,
@@ -630,7 +746,7 @@ def fit_meta(
         "slot": META_SLOT,
         "model": model_name,
         "version": version,
-        "n_folds": len(folds),
+        "n_folds": completed_folds,
         "metrics": metrics,
         "model_dir": str(out_dir),
     }
@@ -705,7 +821,8 @@ def score_day(
     regime_rows = load_regime_rows(conn, max_asof=asof_utc) if cfg.include_regime else []
     regime_row = regime_rows[-1] if regime_rows else None
 
-    if compact_inputs:
+    use_compact_asset = compact_inputs and bool(select_compact_asset_feature_indices(p))
+    if compact_inputs and not use_compact_asset:
         digests = []
     else:
         digests = load_digest_events(
@@ -715,7 +832,7 @@ def score_day(
             max_asof=asof_utc,
         )
 
-    weights = portfolio_weights
+    weights = portfolio_weights if cfg.include_portfolio_weight else None
     if weights is None and cfg.include_portfolio_weight and not compact_inputs:
         weights = load_reconciled_portfolio_weights(conn, asof_utc)
 

@@ -1598,6 +1598,8 @@ class VoteMlpCfg(_Strict):
     activation: Literal["tanh", "relu", "gelu"] = "tanh"
     init: Literal["xavier_normal", "kaiming_normal"] = "xavier_normal"
     skip_connections: bool = False
+    input_mode: Literal["cross_section", "full"] = "cross_section"
+    separate_market_heads: bool = True
     micro_batch: int = Field(ge=1)
 
 
@@ -1613,6 +1615,8 @@ class VoteCnn1Cfg(_Strict):
     row_order: Literal["family", "correlation"] = "family"
     row_mode: Literal["cross_section", "full"] = "cross_section"
     conv_dim: Literal[1, 2] = 2
+    class_weight_mode: Literal["none", "balanced"] = "none"
+    directional_loss_weight: float = Field(default=0.0, ge=0.0)
     micro_batch: int = Field(ge=1)
 
 
@@ -1656,6 +1660,9 @@ class VotePolymarketCfg(_Strict):
     activation: Literal["tanh", "relu", "gelu"] = "tanh"
     init: Literal["xavier_normal", "kaiming_normal"] = "xavier_normal"
     skip_connections: bool = False
+    input_mode: Literal["cross_section", "full"] = "cross_section"
+    separate_market_heads: bool = True
+    poly_branch_dim: int = Field(default=64, ge=1)
     min_months: int = Field(ge=0)
     micro_batch: int = Field(ge=1)
 
@@ -1675,8 +1682,11 @@ class MetaModelCfg(_Strict):
     d: int = Field(ge=1)
     activation: Literal["relu", "gelu"] = "relu"
     huber_delta: float = Field(gt=0)
+    warmup_frac: float = Field(default=0.1, ge=0.0, lt=0.5)
     include_regime: bool = True
     include_portfolio_weight: bool = True
+    align_to_oof_votes: bool = True
+    isotonic_eps: float = Field(default=0.02, ge=0.0, lt=0.5)
     screened_only_equities: bool = True
     crypto_bypass_screen: bool = True
     micro_batch: int = Field(ge=1)
@@ -1695,7 +1705,9 @@ class MarketTransformerCfg(_Strict):
     activation: Literal["relu", "gelu"] = "relu"
     quantiles: list[float] = Field(min_length=1)
     target_quantile: float = Field(gt=0, lt=1)
+    target_mode: Literal["favorable", "signed"] = "favorable"
     aux_side_weight: float = Field(ge=0)
+    warmup_frac: float = Field(default=0.1, ge=0.0, lt=0.5)
     min_paper_fills: int = Field(ge=0)
     fill_rate_tol: float = Field(gt=0, le=1)
     lookback_bars: int = Field(ge=1)

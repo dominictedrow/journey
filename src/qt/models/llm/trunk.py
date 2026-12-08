@@ -226,13 +226,17 @@ class DecoderTrunk(nn.Module):
         """Run the trunk on pre-embedded tokens ``x`` of shape ``(B, T, d)``.
 
         ``valid_mask`` is an optional ``(B, T)`` boolean mask (``True`` = real token, ``False`` =
-        pad/masked). When ``None``, fast causal SDPA runs with ``is_causal=True``.
+        pad/masked). When ``None`` or all-``True``, fast causal SDPA runs with ``is_causal=True``.
         """
         use_ckpt = self.spec.checkpointing if checkpointing is None else checkpointing
         use_ckpt = use_ckpt and self.training
         t = x.shape[1]
         cos, sin = self._rope(t, x.device, x.dtype)
-        attn_mask = build_causal_mask(valid_mask) if valid_mask is not None else None
+        attn_mask = (
+            None
+            if valid_mask is None or bool(valid_mask.all())
+            else build_causal_mask(valid_mask)
+        )
 
         if self.attn_res_gates is None:
             for blk in self.blocks:

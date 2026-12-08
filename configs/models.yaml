@@ -29,13 +29,13 @@ defaults:                   # shared trainer settings; a slot overrides any key
 slots:                      # exactly these nine; kind = relevance|llm|vote|meta|price
   svm:                { kind: relevance, cal_frac: 0.0 }                    # binary MSE: no calibration slice
   llm:                { kind: llm, seeds: 1, gpu: 0 }                       # split pp/ep is a candidate here
-  mlp:                { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }  # ~345M input-layer params (~6 GB VRAM) -> 12 GB 5070
-  cnn1:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0, accum_steps: 1, max_epochs: 30, patience: 5 }  # D-090: cross_section 1017x32 on 5070
+  mlp:                { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }  # compact cross_section (~5k dims) on 5070
+  cnn1:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0, accum_steps: 1, max_epochs: 30, patience: 5 }  # D-090: cross_section on 5070
   cnn2:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }
   transformer:        { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }
-  polymarket:         { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }  # 9a MLP clone (~6 GB VRAM) -> 12 GB 5070
-  meta:               { kind: meta, seeds: 3, calibration: isotonic, gpu: 0, dropout: 0.25, weight_decay: 5.0e-2 }  # D-090: stronger reg for compact v2
-  market_transformer: { kind: price, seeds: 1, gpu: 0, max_epochs: 12, patience: 3 }  # Stage 1 bars on 5070
+  polymarket:         { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }  # compact cross_section + poly branch on 5070
+  meta:               { kind: meta, seeds: 3, calibration: isotonic, gpu: 0, lr: 3.0e-4, dropout: 0.25, weight_decay: 5.0e-2 }  # Wave 4: 3L x 128d + warmup/cosine
+  market_transformer: { kind: price, seeds: 1, gpu: 0, lr: 3.0e-4, max_epochs: 12, patience: 3 }  # Wave 4: y_fav + monotone quantiles on 5070
 
 resources:
   ram_cap_gb: 4             # RAM guard refuses to start over this
@@ -158,6 +158,8 @@ votes:
     activation: tanh
     init: xavier_normal
     skip_connections: false
+    input_mode: cross_section  # Wave 4: compact cross-sectional + market (~5k dims) vs legacy full
+    separate_market_heads: true
     micro_batch: 16
   cnn1:
     window_days: 32            # shortened 64 -> 32 per Dom (D-089) for practical training time
@@ -169,9 +171,11 @@ votes:
     spp_levels: [1, 2, 4]
     use_spp: true
     row_order: family          # family | correlation (EXP-005)
-    row_mode: cross_section    # cross_section (1017x32, D-090) | full (133kx32)
+    row_mode: cross_section    # cross_section (D-090) | full
     conv_dim: 2                # 2 | 1 (EXP-005)
-    micro_batch: 16            # cross_section 1017x32 fits easily at bs=16 on 5070
+    class_weight_mode: balanced  # Wave 4: counter 83% flat-prior collapse
+    directional_loss_weight: 0.5
+    micro_batch: 16            # cross_section fits easily at bs=16 on 5070
   transformer:
     window_days: 64
     layers: 8
@@ -202,18 +206,24 @@ votes:
     activation: tanh
     init: xavier_normal
     skip_connections: false
+    input_mode: cross_section  # Wave 4: compact cross-sectional + dedicated poly branch
+    separate_market_heads: true
+    poly_branch_dim: 64
     min_months: 6
     micro_batch: 16
 
 # Phase 10 Meta Learner (10a) & Market Transformer (10b) (docs/components/10_meta_market.md §6; D-084, D-087)
 meta:
-  layers: 12
-  heads: 8
-  d: 256
+  layers: 3                    # Wave 4: downsized from 12L x 256d (9.6M) -> 3L x 128d
+  heads: 4
+  d: 128
   activation: relu
   huber_delta: 0.5
+  warmup_frac: 0.1
   include_regime: true
-  include_portfolio_weight: true
+  include_portfolio_weight: false  # Wave 4: disable until trained with real live weights
+  align_to_oof_votes: true     # Wave 4: drop pre-OOF years (2016-2020) when votes are all neutral
+  isotonic_eps: 0.02           # Wave 4: smooth calibrated probs away from exact 0.0 / 1.0
   screened_only_equities: true
   crypto_bypass_screen: true
   micro_batch: 16
@@ -225,7 +235,9 @@ market_transformer:
   activation: relu
   quantiles: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
   target_quantile: 0.7
-  aux_side_weight: 0.1
+  target_mode: favorable       # Wave 4: non-negative favorable excursion y_fav >= 0
+  aux_side_weight: 0.0         # Wave 4: disabled side_head input-copying leakage
+  warmup_frac: 0.1
   min_paper_fills: 300
   fill_rate_tol: 0.05
   lookback_bars: 20

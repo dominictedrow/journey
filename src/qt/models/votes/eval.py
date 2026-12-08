@@ -132,13 +132,22 @@ def evaluate_oof_votes(
         # Constant class-frequency prior for reference
         prior_p = np.array([(yc == c).mean() for c in range(3)], dtype=np.float64)
         prior_mat = np.broadcast_to(prior_p, p.shape)
+        pred_cls = np.argmax(p, axis=1)
+        non_flat = yt != 0
+        dir_acc = (
+            float(((p[non_flat, 2] > p[non_flat, 0]) == (yt[non_flat] > 0)).mean())
+            if np.any(non_flat)
+            else 0.0
+        )
         return {
             "n": n,
             "log_loss": _log_loss(p, yc),
             "prior_log_loss": _log_loss(prior_mat, yc),
             "brier": _brier(p, yc),
             "ece": _ece(p, yc),
-            "accuracy": float((np.argmax(p, axis=1) == yc).mean()),
+            "accuracy": float((pred_cls == yc).mean()),
+            "flat_pred_rate": float((pred_cls == 1).mean()),
+            "directional_accuracy": dir_acc,
             "rank_ic": _rank_ic(votes, yt),
         }
 
