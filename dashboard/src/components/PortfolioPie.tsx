@@ -6,7 +6,6 @@ import { fmtUsd } from "../api";
 interface PortfolioPieProps {
   holdings: HoldingSlice[];
   sectors: SectorSlice[];
-  compact?: boolean;
 }
 
 const COLORS = [
@@ -23,7 +22,7 @@ const COLORS = [
   "#64748B",
 ];
 
-export function PortfolioPie({ holdings, sectors, compact = false }: PortfolioPieProps) {
+export function PortfolioPie({ holdings, sectors }: PortfolioPieProps) {
   const [view, setView] = useState<"holdings" | "sector">("holdings");
 
   const data = useMemo(() => {

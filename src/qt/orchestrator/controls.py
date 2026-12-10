@@ -39,6 +39,7 @@ MANAGED_COMPONENTS: tuple[str, ...] = (
     "backup",
     "model:svm",
     "model:llm",
+    "model:delta_mlp",
     "model:mlp",
     "model:cnn1",
     "model:cnn2",

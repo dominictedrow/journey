@@ -57,6 +57,13 @@ def send_command(body: CommandBody, request: Request) -> dict:
             cmd = controls.issue_command(conn, body.command)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        if controls._is_missing_table(exc):
+            raise HTTPException(
+                status_code=503,
+                detail="pipeline_commands table missing — run python -m qt.db.migrate",
+            ) from exc
+        raise
     return {
         "id": cmd.id,
         "command": cmd.command,
@@ -67,9 +74,20 @@ def send_command(body: CommandBody, request: Request) -> dict:
 
 @router.post("/{component:path}")
 def set_control(component: str, body: ToggleBody, request: Request) -> dict:
+    clean = component.strip()
+    if not clean or len(clean) > 128:
+        raise HTTPException(status_code=400, detail="invalid component name")
     st = get_state(request)
-    with st.connect() as conn:
-        updated = controls.set_component_enabled(conn, component, body.enabled, body.reason)
+    try:
+        with st.connect() as conn:
+            updated = controls.set_component_enabled(conn, clean, body.enabled, body.reason)
+    except Exception as exc:
+        if controls._is_missing_table(exc):
+            raise HTTPException(
+                status_code=503,
+                detail="pipeline_controls table missing — run python -m qt.db.migrate",
+            ) from exc
+        raise
     return {
         "component": updated.component,
         "enabled": updated.enabled,

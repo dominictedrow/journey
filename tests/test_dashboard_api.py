@@ -160,8 +160,10 @@ def test_models_3d_returns_eight_models_and_handles_dict_l2_and_deactivated_slot
     assert models["svm"]["badge"] == "LIVE"
     assert models["mlp"]["badge"] == "OOF"
     assert models["cnn1"]["badge"] == "OOF"
-    # Verify real L2 dict sizes produced non-zero bid/ask elevation
-    l2_row = models["market_transformer_l2"]["surface"][0]
+    # Verify real L2 dict sizes produced non-zero bid/ask elevation and >=2 rows for 3D plane
+    l2_surface = models["market_transformer_l2"]["surface"]
+    assert len(l2_surface) >= 2
+    l2_row = l2_surface[0]
     assert any(v > 0.3 for v in l2_row)
     assert any(v < -0.3 for v in l2_row)
 
@@ -188,3 +190,44 @@ def test_ws_read_complete_lines_waits_for_newline(tmp_path: Path):
     assert len(batch2) == 1
     assert batch2[0]["msg"] == "partial"
     assert offset2 == p.stat().st_size
+
+
+def test_cancelled_order_has_zero_pnl():
+    ts = datetime(2026, 12, 9, 15, 0, tzinfo=UTC)
+    client = _client_with(
+        [
+            # orders query: 1 cancelled order (filled_qty=0) and 1 filled buy order
+            [
+                (
+                    "ord-1", 10, "AAPL", "Apple", "equity", "1", "buy",
+                    10, 0, None, 200.0, "cancelled", ts, None, None,
+                ),
+                (
+                    "ord-2", 10, "AAPL", "Apple", "equity", "1", "buy",
+                    10, 10, 200.0, 200.0, "filled", ts, ts, 200.0,
+                ),
+            ],
+            # _latest_prices
+            [(10, 210.0)],
+        ]
+    )
+    res = client.get("/api/portfolio/orders")
+    assert res.status_code == 200
+    orders = {o["order_id"]: o for o in res.json()["orders"]}
+    assert orders["ord-1"]["pnl_usd"] == 0.0
+    assert orders["ord-2"]["pnl_usd"] == 100.0
+
+
+def test_health_models_includes_all_slot_names():
+    client = _client_with([[], [], [], []])
+    res = client.get("/api/health/models")
+    assert res.status_code == 200
+    slots = [m["slot"] for m in res.json()["models"]]
+    assert slots == list(config.SLOT_NAMES)
+    assert "delta_mlp" in slots
+
+
+def test_controls_rejects_blank_component():
+    client = _client_with([])
+    res = client.post("/api/controls/%20%20", json={"enabled": False})
+    assert res.status_code == 400

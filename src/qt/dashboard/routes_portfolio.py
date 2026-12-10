@@ -454,11 +454,14 @@ def portfolio_orders(
         filled_at,
         pos_avg_cost,
     ) in rows:
-        shares = to_float(filled_qty) if to_float(filled_qty) > 0 else to_float(qty)
+        filled = to_float(filled_qty)
+        shares = filled if filled > 0 else to_float(qty)
         fill_px = to_float(avg_fill) or to_float(limit_price)
         cur_px = prices.get(int(asset_id), fill_px) if asset_id is not None else fill_px
+        status_lc = str(status or "").lower()
+        is_executed = filled > 0 or status_lc in ("filled", "partially_filled")
         pnl_usd = 0.0
-        if fill_px > 0 and shares > 0:
+        if is_executed and fill_px > 0 and shares > 0:
             if str(side or "").lower() == "buy":
                 pnl_usd = shares * (cur_px - fill_px)
             elif pos_avg_cost is not None:

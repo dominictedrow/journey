@@ -399,7 +399,7 @@ function InstancedPointCloud({
   if (points.length === 0) return null;
 
   return (
-    <instancedMesh ref={meshRef} args={[undefined, undefined, points.length]}>
+    <instancedMesh key={points.length} ref={meshRef} args={[undefined, undefined, points.length]}>
       <sphereGeometry args={[radius, 12, 12]} />
       <meshStandardMaterial
         toneMapped={false}
@@ -428,7 +428,7 @@ function ScatterPlaneScene({
   isFallback: boolean;
 }) {
   const grid = useMemo(
-    () => (surface && surface.length > 1 ? surface : fallbackSurface(12, 12, 0.4, 0.35)),
+    () => (hasValidSurface(surface) ? surface : fallbackSurface(12, 12, 0.4, 0.35)),
     [surface],
   );
   const geom = useMemo(() => buildSurfaceGeometry(grid, "plane", 0, 0.55), [grid]);
@@ -575,7 +575,7 @@ function SurfacePointsScene({
   isFallback: boolean;
 }) {
   const grid = useMemo(
-    () => (surface && surface.length > 1 ? surface : fallbackSurface(16, 16, 1.1, 0.85)),
+    () => (hasValidSurface(surface) ? surface : fallbackSurface(16, 16, 1.1, 0.85)),
     [surface],
   );
   const geom = useMemo(() => buildSurfaceGeometry(grid, "cga", -0.1, 0.72), [grid]);
@@ -631,7 +631,7 @@ function RibbonScene({
   isFallback: boolean;
 }) {
   const grid = useMemo(
-    () => (surface && surface.length > 1 ? surface : fallbackSurface(14, 14, 1.9, 0.65)),
+    () => (hasValidSurface(surface) ? surface : fallbackSurface(14, 14, 1.9, 0.65)),
     [surface],
   );
   const geom = useMemo(() => buildSurfaceGeometry(grid, "ribbon", -0.15, 0.55), [grid]);
@@ -925,7 +925,7 @@ function CubeScene({
 
 function TerrainScene({ surface }: { surface?: number[][] }) {
   const grid = useMemo(
-    () => (surface && surface.length > 1 ? surface : fallbackSurface(14, 14, 2.2, 0.9)),
+    () => (hasValidSurface(surface) ? surface : fallbackSurface(14, 14, 2.2, 0.9)),
     [surface],
   );
   const geom = useMemo(() => buildSurfaceGeometry(grid, "terrain", -0.05, 0.85), [grid]);
