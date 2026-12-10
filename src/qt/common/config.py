@@ -1628,6 +1628,10 @@ class VoteTransformerCfg(_Strict):
     activation: Literal["gelu", "relu"] = "gelu"
     conv_kernel: int = Field(ge=1)
     attn_residuals: bool = False
+    max_digest_tokens: int = Field(default=512, ge=1)
+    digest_len_bucket: int = Field(default=64, ge=1)
+    vocab_min_df: int = Field(default=5, ge=1)
+    vocab_max_size: int = Field(default=2000, ge=1)
     min_news_months: int = Field(ge=0)
     micro_batch: int = Field(ge=1)
 

@@ -17,8 +17,12 @@ import argparse
 import gc
 import json
 import logging
+import os
 import re
 import shutil
+import subprocess
+import sys
+import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -726,24 +730,208 @@ def fit(
     return NAME, version, res
 
 
+def _partition_ids_for_gpus(
+    article_ids: Sequence[int], gpus: Sequence[int]
+) -> list[tuple[int, list[int]]]:
+    """Partition article IDs across GPUs (62%/38% for asymmetric 2-GPU 5070/5060, else even)."""
+    n = len(article_ids)
+    if n == 0 or not gpus:
+        return []
+    if len(gpus) == 1:
+        return [(int(gpus[0]), list(article_ids))]
+    if len(gpus) == 2:
+        split = int(round(n * 0.62))
+        parts = [list(article_ids[:split]), list(article_ids[split:])]
+        return [(int(g), p) for g, p in zip(gpus, parts, strict=True) if p]
+    out: list[tuple[int, list[int]]] = []
+    k = len(gpus)
+    for idx, g in enumerate(gpus):
+        lo = (n * idx) // k
+        hi = (n * (idx + 1)) // k
+        if hi > lo:
+            out.append((int(g), list(article_ids[lo:hi])))
+    return out
+
+
+def _resolve_backfill_model_version(
+    conn: psycopg.Connection, explicit: int | None
+) -> tuple[str, int]:
+    if explicit is not None:
+        return NAME, int(explicit)
+    active = registry.active(conn, SLOT)
+    if active is not None and not active[0].startswith("stub_"):
+        return active[0], int(active[1])
+    row = conn.execute(
+        "SELECT max(version) FROM model_registry WHERE name = %s", (NAME,)
+    ).fetchone()
+    if row is None or row[0] is None:
+        raise RuntimeError(f"no registered {NAME!r} model found for --backfill-digests")
+    return NAME, int(row[0])
+
+
+def backfill_digests_dual_gpu(
+    conn: psycopg.Connection,
+    settings: Settings,
+    *,
+    model_version: int | None = None,
+    gpus: Sequence[int] = (0, 1),
+    sources: Sequence[str] = ("edgar_8k", "crypto_archive"),
+    micro_batch: int = 48,
+    limit: int | None = None,
+    root: Path | None = None,
+) -> int:
+    """Orchestrate single- or dual-GPU language-pass backfill into ``article_digest``."""
+    import torch
+
+    from qt.models.llm.infer import backfill_language_digests, pending_digest_article_ids
+
+    name, version = _resolve_backfill_model_version(conn, model_version)
+    pending = pending_digest_article_ids(
+        conn, settings, name, version, sources=sources, limit=limit
+    )
+    if not pending:
+        log.info("backfill_digests_complete n_written=0 (nothing pending)")
+        return 0
+
+    avail_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 0
+    valid_gpus = [int(g) for g in gpus if 0 <= int(g) < avail_gpus]
+    if len(valid_gpus) <= 1 or len(pending) < 256:
+        gpu_arg = valid_gpus[0] if valid_gpus else None
+        return backfill_language_digests(
+            conn,
+            settings,
+            name,
+            version,
+            article_ids=pending,
+            sources=sources,
+            gpu=gpu_arg,
+            micro_batch=micro_batch,
+            root=root,
+        )
+
+    shards = _partition_ids_for_gpus(pending, valid_gpus)
+    log.info(
+        "backfill_digests_dual_gpu_launch model=%s version=%d total=%d shards=%s",
+        name,
+        version,
+        len(pending),
+        [(g, len(ids)) for g, ids in shards],
+    )
+    procs: list[tuple[int, subprocess.Popen[str], Path]] = []
+    with tempfile.TemporaryDirectory(prefix="qt_digest_backfill_") as tmp_dir:
+        for gpu_id, shard_ids in shards:
+            ids_path = Path(tmp_dir) / f"ids_gpu{gpu_id}.json"
+            ids_path.write_text(json.dumps(shard_ids), encoding="utf-8")
+            env = os.environ.copy()
+            env["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
+            cmd = [
+                sys.executable,
+                "-m",
+                "qt.models.llm.job",
+                "--backfill-digests",
+                "--model-version",
+                str(version),
+                "--gpus",
+                "0",
+                "--micro-batch",
+                str(micro_batch),
+                "--sources",
+                ",".join(sources),
+                "--_worker-ids-file",
+                str(ids_path),
+            ]
+            if root is not None:
+                cmd.extend(["--_worker-root", str(root)])
+            proc = subprocess.Popen(cmd, env=env, text=True)
+            procs.append((gpu_id, proc, ids_path))
+
+        failed: list[tuple[int, int]] = []
+        for gpu_id, proc, _ in procs:
+            rc = proc.wait()
+            if rc != 0:
+                failed.append((gpu_id, rc))
+        if failed:
+            raise RuntimeError(f"backfill-digests worker(s) failed: {failed}")
+
+    row = conn.execute(
+        "SELECT count(*) FROM article_digest WHERE model = %s AND version = %s "
+        "AND article_id = ANY(%s)",
+        (name, version, pending),
+    ).fetchone()
+    return int(row[0]) if row else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     from qt.common import config
     from qt.common import logging as qtlog
     from qt.db import conn as dbconn
+    from qt.models.llm.infer import backfill_language_digests
     from qt.models.train.resources import check_start
 
     ap = argparse.ArgumentParser(prog="python -m qt.models.llm.job")
     ap.add_argument("--fit", action="store_true", help="fine-tune and register a new LLM version")
+    ap.add_argument(
+        "--backfill-digests",
+        action="store_true",
+        help="run language-pass-only backfill into article_digest for pre-holdout articles",
+    )
     ap.add_argument("--asof", type=datetime.fromisoformat, help="label cutoff (default now)")
     ap.add_argument("--max-articles", type=int, default=None, help="optional cap on articles")
     ap.add_argument("--no-resume", action="store_true", help="ignore existing finetune checkpoint")
+    ap.add_argument("--model-version", type=int, default=None, help="LLM version for backfill")
+    ap.add_argument("--gpus", default="0,1", help="comma-separated GPU indices for backfill")
+    ap.add_argument("--micro-batch", type=int, default=48, help="micro-batch size for backfill")
+    ap.add_argument(
+        "--sources",
+        default="edgar_8k,crypto_archive",
+        help="comma-separated article sources for backfill",
+    )
+    ap.add_argument("--limit", type=int, default=None, help="optional article cap for backfill")
+    ap.add_argument("--_worker-ids-file", default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--_worker-root", default=None, help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
-    if not a.fit:
-        ap.error("nothing to do: pass --fit")
+    if not a.fit and not a.backfill_digests:
+        ap.error("nothing to do: pass --fit or --backfill-digests")
 
     settings = config.load()
     connect = lambda: dbconn.connect(settings)  # noqa: E731
     qtlog.setup(settings, connect=connect)
+
+    if a.backfill_digests:
+        srcs = [s.strip() for s in a.sources.split(",") if s.strip()]
+        root = Path(a._worker_root) if a._worker_root else None
+        with connect() as conn:
+            if a._worker_ids_file:
+                ids = json.loads(Path(a._worker_ids_file).read_text(encoding="utf-8"))
+                name, version = _resolve_backfill_model_version(conn, a.model_version)
+                gpu_val = int(a.gpus.split(",")[0]) if a.gpus.strip() else None
+                n_written = backfill_language_digests(
+                    conn,
+                    settings,
+                    name,
+                    version,
+                    article_ids=ids,
+                    sources=srcs,
+                    gpu=gpu_val,
+                    micro_batch=a.micro_batch,
+                    root=root,
+                )
+                print(f"worker gpu={gpu_val} wrote {n_written} digests for {name}@{version}")
+            else:
+                gpu_list = [int(g.strip()) for g in a.gpus.split(",") if g.strip()]
+                n_written = backfill_digests_dual_gpu(
+                    conn,
+                    settings,
+                    model_version=a.model_version,
+                    gpus=gpu_list,
+                    sources=srcs,
+                    micro_batch=a.micro_batch,
+                    limit=a.limit,
+                    root=root,
+                )
+                print(f"backfill-digests complete: {n_written} rows in article_digest")
+        return 0
+
     now = datetime.now(UTC)
     check_start(settings.config.models.resources, now)
     asof = a.asof.replace(tzinfo=a.asof.tzinfo or UTC) if a.asof else now

@@ -22,6 +22,7 @@ import hashlib
 import json
 import logging
 import os
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -291,13 +292,35 @@ def _digests_to_cnn2_records(
     return by_day
 
 
+class _EmptyNewsFoldError(RuntimeError):
+    """Raised when a pre-news walk-forward fold has no usable digest keywords."""
+
+
 def _fit_transformer_keyword_vocab(
     raw_digests: Sequence[_RawDigestRow],
     fit_days: set[int],
+    *,
+    min_df: int = 5,
+    max_vocab: int = 2000,
 ) -> dict[str, int]:
-    """Fit 1-based closed keyword vocabulary strictly on ``fit_days`` (0 = padding)."""
-    terms = sorted({kw for r in raw_digests if r.day_idx in fit_days for kw in r.keywords})
-    return {t: i + 1 for i, t in enumerate(terms)}
+    """Fit 1-based closed keyword vocabulary strictly on ``fit_days`` (0 = padding).
+
+    Caps hapax bloat via ``min_df`` (falling back to ``min_df=1`` if no term reaches ``min_df``)
+    and ``max_vocab`` ordered by descending document frequency, then alphabetically.
+    """
+    df: Counter[str] = Counter()
+    for r in raw_digests:
+        if r.day_idx in fit_days:
+            df.update(set(r.keywords))
+    if not df:
+        return {}
+    kept = [t for t, c in df.items() if c >= max(1, int(min_df))]
+    if not kept:
+        kept = list(df.keys())
+    kept.sort(key=lambda t: (-df[t], t))
+    if max_vocab > 0:
+        kept = kept[: int(max_vocab)]
+    return {t: i + 1 for i, t in enumerate(kept)}
 
 
 def _build_transformer_day_digests(
@@ -305,13 +328,30 @@ def _build_transformer_day_digests(
     keyword_to_id: dict[str, int],
     events: Sequence[str],
     n_sentiment_bins: int,
+    *,
+    roll_to_sessions: np.ndarray | None = None,
 ) -> dict[int, DigestWordTokens]:
-    """Encode all keywords per day into ``DigestWordTokens`` (no top-K truncation)."""
+    """Encode keywords per day into ``DigestWordTokens``.
+
+    When ``roll_to_sessions`` (sorted equity session day indices) is provided, digests on
+    non-session days (e.g. Saturday/Sunday) roll forward PIT-safely into the next session.
+    """
     event_to_id = {e: i for i, e in enumerate(events)}
     default_event = event_to_id.get("other", 0)
     buckets: dict[int, tuple[list[int], list[int], list[int], list[float]]] = {}
+    sess = (
+        np.asarray(roll_to_sessions, dtype=np.int64)
+        if roll_to_sessions is not None and len(roll_to_sessions) > 0
+        else None
+    )
 
     for row in raw_digests:
+        target_day = row.day_idx
+        if sess is not None:
+            pos = int(np.searchsorted(sess, target_day, side="left"))
+            if pos >= len(sess):
+                continue
+            target_day = int(sess[pos])
         ev_id = event_to_id.get(row.event_type, default_event)
         s_norm = (float(np.clip(row.sentiment, -1.0, 1.0)) + 1.0) * 0.5
         sent_id = int(np.clip(np.floor(s_norm * n_sentiment_bins), 0, n_sentiment_bins - 1))
@@ -320,7 +360,7 @@ def _build_transformer_day_digests(
             kw_id = keyword_to_id.get(kw)
             if kw_id is None:
                 continue
-            kw_l, ev_l, se_l, tf_l = buckets.setdefault(row.day_idx, ([], [], [], []))
+            kw_l, ev_l, se_l, tf_l = buckets.setdefault(target_day, ([], [], [], []))
             kw_l.append(kw_id)
             ev_l.append(ev_id)
             se_l.append(sent_id)
@@ -407,6 +447,8 @@ def _prepare_fold(
     fit_row_indices: np.ndarray,
     dropout: float,
     aux: dict[str, Any],
+    *,
+    targets_y: np.ndarray | None = None,
 ) -> _FoldArtifacts:
     """Build fold-local dataset & model factory using only ``fit_row_indices`` for fitting."""
     cfg = _slot_cfg(settings, slot)
@@ -530,10 +572,27 @@ def _prepare_fold(
         events = list(settings.config.models.llm.events)
         n_sentiment_bins = int(settings.config.models.llm.sentiment_bins)
         fit_days = {int(d) for d in day_indices[fit_row_indices]}
-        kw_to_id = _fit_transformer_keyword_vocab(raw_digests, fit_days)
+        kw_to_id = _fit_transformer_keyword_vocab(
+            raw_digests,
+            fit_days,
+            min_df=cfg.vocab_min_df,
+            max_vocab=cfg.vocab_max_size,
+        )
         vocab_size = max(2, len(kw_to_id) + 1)
         day_digests = _build_transformer_day_digests(
             raw_digests, kw_to_id, events, n_sentiment_bins
+        )
+        eq_sessions = panel.equity_session_indices()
+        equity_day_digests = (
+            _build_transformer_day_digests(
+                raw_digests,
+                kw_to_id,
+                events,
+                n_sentiment_bins,
+                roll_to_sessions=eq_sessions,
+            )
+            if len(eq_sessions) < panel.n_days
+            else day_digests
         )
         asset_means = aux.get("transformer_asset_means")
         if asset_means is None and panel.n_asset_features > 0:
@@ -546,6 +605,9 @@ def _prepare_fold(
             markets,
             window_days=cfg.window_days,
             precomputed_asset_means=asset_means,
+            equity_day_digests=equity_day_digests,
+            max_digest_tokens=cfg.max_digest_tokens,
+            digest_len_bucket=cfg.digest_len_bucket,
         )
         n_num = ds.n_num_features
         n_events = len(events)
@@ -566,6 +628,8 @@ def _prepare_fold(
                 "n_sentiment_bins": n_sentiment_bins,
                 "events": events,
                 "window_days": cfg.window_days,
+                "max_digest_tokens": cfg.max_digest_tokens,
+                "digest_len_bucket": cfg.digest_len_bucket,
             },
             transformer_vocab=kw_to_id,
         )
@@ -576,9 +640,38 @@ def _prepare_fold(
         records_by_day: dict[int, list[ArticleDigestRecord]] = aux["records_by_day"]
         fit_days = {int(d) for d in day_indices[fit_row_indices]}
         fit_records = [rec for d in sorted(fit_days) for rec in records_by_day.get(d, ())]
-        vocab = ClosedKeywordVocab.fit(fit_records, top_k=cfg.vocab_top_k)
+
+        # Align per-record targets for chi² keyword selection when labels are available.
+        fit_y: np.ndarray | None = None
+        if targets_y is not None and fit_records:
+            crypto_aids = {a.asset_id for a in ordered_assets if a.asset_class.lower() == "crypto"}
+            day_mkt_y: dict[tuple[int, str], int] = {}
+            day_any_y: dict[int, int] = {}
+            for ri in fit_row_indices:
+                r_i = int(ri)
+                di_i = int(day_indices[r_i])
+                mkt_i = str(markets[r_i]).lower()
+                yi = int(targets_y[r_i])
+                day_mkt_y[(di_i, mkt_i)] = yi
+                day_any_y.setdefault(di_i, yi)
+            aligned_recs: list[ArticleDigestRecord] = []
+            aligned_y: list[int] = []
+            for rec in fit_records:
+                is_crypto = bool(rec.asset_ids) and all(aid in crypto_aids for aid in rec.asset_ids)
+                pref_mkt = "crypto" if is_crypto else "equity"
+                yi_opt = day_mkt_y.get((rec.day_idx, pref_mkt), day_any_y.get(rec.day_idx))
+                if yi_opt is not None:
+                    aligned_recs.append(rec)
+                    aligned_y.append(yi_opt)
+            if aligned_recs:
+                fit_records = aligned_recs
+                fit_y = np.asarray(aligned_y, dtype=np.int64)
+
+        vocab = ClosedKeywordVocab.fit(fit_records, top_k=cfg.vocab_top_k, y=fit_y)
         if len(vocab) == 0:
-            raise RuntimeError("cnn2 fit fold has no closed-vocab keywords in article_digest")
+            raise _EmptyNewsFoldError(
+                "cnn2 fit fold has no closed-vocab keywords in article_digest"
+            )
         ds = Cnn2VoteDataset(
             vocab=vocab,
             ordered_assets=ordered_assets,
@@ -703,6 +796,7 @@ def fit_slot(
     if not folds:
         raise RuntimeError(f"walk_forward produced 0 folds for vote slot {slot!r}")
 
+    used_folds: list[Any] = []
     fold_preds: list[np.ndarray] = []
     oof_rows: list[tuple[int, datetime, str, float, float, float]] = []
 
@@ -789,16 +883,29 @@ def fit_slot(
                 ms.cal_frac,
                 val_cfg.holdout,
             )
-            fold_art = _prepare_fold(
-                slot,
-                settings,
-                panel,
-                targets.day_indices,
-                targets.markets,
-                inner.fit,
-                ms.dropout,
-                aux,
-            )
+            try:
+                fold_art = _prepare_fold(
+                    slot,
+                    settings,
+                    panel,
+                    targets.day_indices,
+                    targets.markets,
+                    inner.fit,
+                    ms.dropout,
+                    aux,
+                    targets_y=targets.y,
+                )
+            except _EmptyNewsFoldError as exc:
+                log.warning(
+                    "vote_fold_skipped_empty_news",
+                    extra={"slot": slot, "fold_id": fold.id, "reason": str(exc)},
+                )
+                print(
+                    f"vote_fold_skipped slot={slot} fold={fold_pos}/{len(folds)} "
+                    f"id={fold.id} reason=empty_news",
+                    flush=True,
+                )
+                continue
             fits = _train_seeds(fold_art, inner, base_seed=fold.id * ms.seeds)
             preds = predict_streaming_ensemble(fits, fold_art.dataset, fold.test_idx, micro_batch)
             # Free fold models & dataset references promptly so weights don't accumulate in RAM.
@@ -814,6 +921,7 @@ def fit_slot(
                 f"id={fold.id} n_test={len(fold.test_idx)}",
                 flush=True,
             )
+        used_folds.append(fold)
         fold_preds.append(preds)
         for row_idx, prob_row in zip(fold.test_idx, preds, strict=True):
             ri = int(row_idx)
@@ -828,9 +936,13 @@ def fit_slot(
                 )
             )
 
-    oof_probs = build_oof(folds, fold_preds, len(targets), targets.decision, val_cfg)
+    if not used_folds:
+        raise RuntimeError(f"all {len(folds)} folds were skipped for vote slot {slot!r}")
+
+    oof_probs = build_oof(used_folds, fold_preds, len(targets), targets.decision, val_cfg)
     metrics = evaluate_oof_votes(oof_probs, targets.y, targets.markets)
-    metrics["n_folds"] = len(folds)
+    metrics["n_folds"] = len(used_folds)
+    metrics["n_folds_skipped"] = len(folds) - len(used_folds)
     metrics["device"] = plan.device
     log.info("vote_slot_oof", extra={"slot": slot, "model": model_name, **metrics})
 
@@ -861,6 +973,7 @@ def fit_slot(
         final_inner.fit,
         ms.dropout,
         aux,
+        targets_y=targets.y,
     )
     final_fits = _train_seeds(final_art, final_inner, base_seed=0)
 
@@ -1061,7 +1174,7 @@ def score_slot(
             resolved = _resolve_llm_model_version(conn)
             if resolved is not None:
                 llm_model, llm_version = resolved
-        min_idx = max(0, day_idx - 1)
+        min_idx = max(0, day_idx - 4)
         min_asof = pd.Timestamp(panel.dates[min_idx]).tz_localize("UTC").to_pydatetime()
         raw_digests = _load_raw_digests(
             conn,
@@ -1074,8 +1187,27 @@ def score_slot(
         day_digests = _build_transformer_day_digests(
             raw_digests, kw_to_id, meta["events"], int(meta["n_sentiment_bins"])
         )
+        eq_sessions = panel.equity_session_indices()
+        equity_day_digests = (
+            _build_transformer_day_digests(
+                raw_digests,
+                kw_to_id,
+                meta["events"],
+                int(meta["n_sentiment_bins"]),
+                roll_to_sessions=eq_sessions,
+            )
+            if len(eq_sessions) < panel.n_days
+            else day_digests
+        )
         dataset = TransformerVoteDataset(
-            panel, day_digests, day_indices, markets, window_days=window_days
+            panel,
+            day_digests,
+            day_indices,
+            markets,
+            window_days=window_days,
+            equity_day_digests=equity_day_digests,
+            max_digest_tokens=meta.get("max_digest_tokens"),
+            digest_len_bucket=int(meta.get("digest_len_bucket", 1)),
         )
     elif slot == "cnn2":
         vocab = ClosedKeywordVocab.load(model_path / "vocab.json")

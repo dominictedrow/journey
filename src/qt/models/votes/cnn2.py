@@ -62,17 +62,27 @@ class ArticleDigestRecord:
     sentiment: float  # in [-1, 1]
 
 
+_NON_TRADABLE_CLASSES = frozenset(
+    {"index", "future", "futures", "fx", "macro", "rate", "commodity"}
+)
+
+
 def order_cnn2_assets(
     assets: Sequence[AssetMeta],
     include_crypto_rows: bool = True,
 ) -> list[AssetMeta]:
-    """Order equity rows by ``(gics_sector or 'ZZZ', ticker)`` then append crypto rows."""
+    """Order equity/ETF rows by ``(gics_sector or 'ZZZ', ticker)`` then append crypto rows.
+
+    Excludes non-tradable market/macro classes (``index``, ``future``, ``fx``, etc.) from the
+    equity block.
+    """
     equities: list[AssetMeta] = []
     cryptos: list[AssetMeta] = []
     for asset in assets:
-        if asset.asset_class.lower() == "crypto":
+        cls = asset.asset_class.lower()
+        if cls == "crypto":
             cryptos.append(asset)
-        else:
+        elif cls not in _NON_TRADABLE_CLASSES:
             equities.append(asset)
 
     equities.sort(key=lambda a: (a.gics_sector or "ZZZ", a.ticker))
@@ -234,6 +244,85 @@ class Cnn2VoteDataset:
         self.window_days = int(window_days)
         self.decay_half_life = float(decay_half_life)
         self._asset_to_row = {a.asset_id: i for i, a in enumerate(self.ordered_assets)}
+        self._day_sparse: dict[
+            int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+        ] = self._preindex_days()
+
+    def _preindex_days(
+        self,
+    ) -> dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+        """Pre-aggregate each day's records into compact sparse COO arrays once per fold."""
+        n_rows = len(self.ordered_assets)
+        n_cols = len(self.vocab.terms)
+        if n_rows == 0 or n_cols == 0:
+            return {}
+
+        term_to_idx = self.vocab.term_to_idx
+        idf = self.vocab.idf
+        asset_to_row = self._asset_to_row
+        out: dict[
+            int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+        ] = {}
+
+        for day_key, recs in self.records_by_day.items():
+            if not recs:
+                continue
+            # Cell map: (row, col) -> [count, sent_sum, tfidf_sum, max_abs_sent]
+            cells: dict[tuple[int, int], list[float]] = {}
+            for rec in recs:
+                # Strict PIT guard: only include records stamped for this day.
+                if rec.day_idx != day_key:
+                    continue
+                rows = [asset_to_row[aid] for aid in set(rec.asset_ids) if aid in asset_to_row]
+                if not rows:
+                    continue
+                cleaned = _clean_keywords(rec.keywords)
+                doc_len = len(cleaned)
+                if doc_len == 0:
+                    continue
+                kw_counts: dict[int, int] = {}
+                for kw in cleaned:
+                    col = term_to_idx.get(kw)
+                    if col is not None:
+                        kw_counts[col] = kw_counts.get(col, 0) + 1
+                if not kw_counts:
+                    continue
+
+                sent = float(rec.sentiment)
+                abs_sent = abs(sent)
+                inv_len = 1.0 / float(doc_len)
+                for col, cnt in kw_counts.items():
+                    tfidf = (cnt * inv_len) * float(idf[col])
+                    for row in rows:
+                        key = (row, col)
+                        acc = cells.get(key)
+                        if acc is None:
+                            cells[key] = [1.0, sent, tfidf, abs_sent]
+                        else:
+                            acc[0] += 1.0
+                            acc[1] += sent
+                            acc[2] += tfidf
+                            if abs_sent > acc[3]:
+                                acc[3] = abs_sent
+
+            if not cells:
+                continue
+            m = len(cells)
+            r_arr = np.empty(m, dtype=np.int32)
+            c_arr = np.empty(m, dtype=np.int32)
+            cnt_arr = np.empty(m, dtype=np.float32)
+            sent_arr = np.empty(m, dtype=np.float32)
+            tfidf_arr = np.empty(m, dtype=np.float32)
+            maxabs_arr = np.empty(m, dtype=np.float32)
+            for idx, ((r_i, c_i), vals) in enumerate(cells.items()):
+                r_arr[idx] = r_i
+                c_arr[idx] = c_i
+                cnt_arr[idx] = vals[0]
+                sent_arr[idx] = vals[1]
+                tfidf_arr[idx] = vals[2]
+                maxabs_arr[idx] = vals[3]
+            out[int(day_key)] = (r_arr, c_arr, cnt_arr, sent_arr, tfidf_arr, maxabs_arr)
+        return out
 
     def __len__(self) -> int:
         return int(len(self.day_indices))
@@ -246,49 +335,19 @@ class Cnn2VoteDataset:
             return grid
 
         start_day = day_idx - self.window_days + 1
-        term_to_idx = self.vocab.term_to_idx
-        idf = self.vocab.idf
-        asset_to_row = self._asset_to_row
         half_life = self.decay_half_life
 
         for d in range(start_day, day_idx + 1):
-            recs = self.records_by_day.get(d)
-            if not recs:
+            sp = self._day_sparse.get(d)
+            if sp is None:
                 continue
-            for rec in recs:
-                # Strict PIT guard: ignore anything outside [start_day, day_idx]
-                if rec.day_idx > day_idx or rec.day_idx < start_day:
-                    continue
-                rows = [asset_to_row[aid] for aid in set(rec.asset_ids) if aid in asset_to_row]
-                if not rows:
-                    continue
-                cleaned = _clean_keywords(rec.keywords)
-                doc_len = len(cleaned)
-                if doc_len == 0:
-                    continue
-
-                kw_counts: dict[int, int] = {}
-                for kw in cleaned:
-                    col = term_to_idx.get(kw)
-                    if col is not None:
-                        kw_counts[col] = kw_counts.get(col, 0) + 1
-                if not kw_counts:
-                    continue
-
-                sent = float(rec.sentiment)
-                abs_sent = abs(sent)
-                age_days = float(day_idx - rec.day_idx)
-                recency = 0.5 ** (age_days / half_life)
-
-                for col, cnt in kw_counts.items():
-                    tfidf = (cnt / float(doc_len)) * float(idf[col])
-                    for row in rows:
-                        grid[0, row, col] += 1.0
-                        grid[1, row, col] += sent
-                        grid[2, row, col] += tfidf
-                        if abs_sent > grid[3, row, col]:
-                            grid[3, row, col] = abs_sent
-                        grid[4, row, col] += recency
+            r_arr, c_arr, cnt_arr, sent_arr, tfidf_arr, maxabs_arr = sp
+            recency = np.float32(0.5 ** (float(day_idx - d) / half_life))
+            grid[0, r_arr, c_arr] += cnt_arr
+            grid[1, r_arr, c_arr] += sent_arr
+            grid[2, r_arr, c_arr] += tfidf_arr
+            grid[3, r_arr, c_arr] = np.maximum(grid[3, r_arr, c_arr], maxabs_arr)
+            grid[4, r_arr, c_arr] += cnt_arr * recency
 
         return grid
 
@@ -322,14 +381,14 @@ def _make_activation(name: str) -> nn.Module:
 
 
 class _SpatialLayerNorm(nn.Module):
-    """Channel-wise LayerNorm over ``(B, C, H, W)`` tensors (spatial-size agnostic)."""
+    """Channel-wise LayerNorm over ``(B, C, H, W)`` tensors via zero-copy GroupNorm(1, C)."""
 
     def __init__(self, num_channels: int) -> None:
         super().__init__()
-        self.norm = nn.LayerNorm(num_channels)
+        self.norm = nn.GroupNorm(1, num_channels)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.norm(x.permute(0, 2, 3, 1)).permute(0, 3, 1, 2)
+        return self.norm(x)
 
 
 class _ConvBlock(nn.Module):
