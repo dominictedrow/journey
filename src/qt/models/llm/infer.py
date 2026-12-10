@@ -34,9 +34,15 @@ from qt.models import registry
 from qt.models.llm.data import encode_article_text
 from qt.models.llm.heads import DeltaOutputs, LanguageOutputs
 from qt.models.llm.numeric import ContextMode
-from qt.models.llm.passes import NewsLLM, NewsLlmSpec
+from qt.models.llm.passes import (
+    DigestLlmSpec,
+    MoENewsLLM,
+    NewsLLM,
+    NewsLlmSpec,
+    route_article_domain,
+)
 from qt.models.svm.vocab import Vocab
-from qt.models.train.device import detect
+from qt.models.train.device import available_devices, detect
 
 log = logging.getLogger(__name__)
 RISK_EVENT_TYPE = "news_delta_dominance"
@@ -514,7 +520,7 @@ def write_adjusted_features(
 # ---------------------------------------------------------------- model loading + live score_day
 @dataclass(frozen=True)
 class LoadedLlm:
-    model: NewsLLM
+    model: NewsLLM | MoENewsLLM
     tokenizer: Tokenizer
     vocab: Vocab
     cfg: LlmCfg
@@ -528,6 +534,8 @@ class LoadedLlm:
     asset_mean: np.ndarray | None = None
     market_mean: np.ndarray | None = None
     active_context: ContextMode | None = None
+    is_moe: bool = False
+    crypto_tickers: frozenset[str] = frozenset()
 
 
 def load_registered_llm(
@@ -535,9 +543,10 @@ def load_registered_llm(
     version: int,
     *,
     gpu: int | None = None,
+    devices: Sequence[int] | None = None,
     root: Path | None = None,
 ) -> LoadedLlm:
-    """Load a registered LLM artifact bundle from ``registry.model_dir(name, version, root)``."""
+    """Load a registered LLM artifact bundle (legacy 2-pass or Stage B2 2-expert MoE)."""
     d = registry.model_dir(name, version, root)
     meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
     schema = json.loads((d / "schema.json").read_text(encoding="utf-8"))
@@ -548,6 +557,57 @@ def load_registered_llm(
     tok = Tokenizer.from_file(str(d / "tokenizer.json"))
     voc = Vocab.load(d)
 
+    asset_ids = [int(x) for x in schema["asset_ids"]]
+    asset_tickers = [str(x) for x in schema["asset_tickers"]]
+    asset_feature_keys = [(str(k[0]), int(k[1])) for k in schema.get("asset_feature_keys", [])]
+    market_feature_keys = [(str(k[0]), int(k[1])) for k in schema.get("market_feature_keys", [])]
+    raw_crypto = schema.get("crypto_tickers") or [t for t in asset_tickers if "/USD" in t]
+    crypto_set = frozenset(
+        tok_s.upper()
+        for t in raw_crypto
+        for tok_s in (str(t), str(t).removesuffix("/USD"))
+    )
+
+    is_moe = (
+        meta_cfg.get("architecture") == "moe_2expert"
+        or ((d / "stock_expert.pt").exists() and (d / "crypto_expert.pt").exists())
+    )
+    if is_moe:
+        digest_spec = DigestLlmSpec.from_cfg(
+            cfg,
+            vocab_size=tok.get_vocab_size(),
+            n_assets=len(asset_ids),
+            n_keywords=len(voc.terms),
+            dropout=0.0,
+            checkpointing=False,
+        )
+        if devices is not None:
+            dev_strs = available_devices(devices)
+        elif gpu is not None:
+            dev_strs = [detect(gpu, "off").device]
+        else:
+            dev_strs = available_devices([0, 1])
+        moe_devs = [dev_strs[0], dev_strs[1] if len(dev_strs) > 1 else dev_strs[0]]
+        moe_model = MoENewsLLM.load_experts(d, digest_spec, devices=moe_devs).eval()
+        return LoadedLlm(
+            model=moe_model,
+            tokenizer=tok,
+            vocab=voc,
+            cfg=cfg,
+            asset_ids=asset_ids,
+            asset_tickers=asset_tickers,
+            asset_feature_keys=asset_feature_keys,
+            market_feature_keys=market_feature_keys,
+            asset_std=np.ones((len(asset_feature_keys),), dtype=np.float32),
+            market_std=np.ones((len(market_feature_keys),), dtype=np.float32),
+            device=moe_model.home,
+            asset_mean=None,
+            market_mean=None,
+            active_context=active_context,
+            is_moe=True,
+            crypto_tickers=crypto_set,
+        )
+
     stds = np.load(d / "feature_std.npz")
     asset_std = stds["asset_std"].astype(np.float32)
     market_std = stds["market_std"].astype(np.float32)
@@ -557,11 +617,6 @@ def load_registered_llm(
     market_mean = (
         stds["market_mean"].astype(np.float32) if "market_mean" in stds.files else None
     )
-
-    asset_ids = [int(x) for x in schema["asset_ids"]]
-    asset_tickers = [str(x) for x in schema["asset_tickers"]]
-    asset_feature_keys = [(str(k[0]), int(k[1])) for k in schema["asset_feature_keys"]]
-    market_feature_keys = [(str(k[0]), int(k[1])) for k in schema["market_feature_keys"]]
 
     spec_cfg = cfg.model_copy(update={"context": active_context})
     spec = NewsLlmSpec.from_cfg(
@@ -596,6 +651,8 @@ def load_registered_llm(
         asset_mean=asset_mean,
         market_mean=market_mean,
         active_context=active_context,
+        is_moe=False,
+        crypto_tickers=crypto_set,
     )
 
 
@@ -714,6 +771,75 @@ def score_day(
         n_af = len(loaded.asset_feature_keys)
         n_mf = len(loaded.market_feature_keys)
 
+        if loaded.is_moe:
+            # Stage B2 text-only 2-expert MoE: writes article_digest; delta_mlp handles Δ/features.
+            assert isinstance(loaded.model, MoENewsLLM)
+            digests_moe: list[ArticleDigest] = []
+            if not arts.empty:
+                pad_id = loaded.tokenizer.token_to_id("<pad>") or 0
+                encoded_moe: list[tuple[int, list[int], int]] = []
+                for row in arts.itertuples(index=False):
+                    clean = sanitize_article_text(str(row.text or ""))
+                    ids_l = encode_article_text(
+                        loaded.tokenizer, clean, max_tokens=cfg.finetune.max_text_tokens
+                    )
+                    dom = route_article_domain(
+                        str(row.source or ""), row.tickers, loaded.crypto_tickers
+                    )
+                    encoded_moe.append((int(row.article_id), ids_l, dom))
+                for start in range(0, len(encoded_moe), mb):
+                    chunk = encoded_moe[start : start + mb]
+                    b = len(chunk)
+                    max_t = max(len(ids_l) for _, ids_l, _ in chunk)
+                    ids_t = torch.full((b, max_t), pad_id, dtype=torch.long, device=loaded.device)
+                    text_mask = torch.zeros((b, max_t), dtype=torch.bool, device=loaded.device)
+                    route_t = torch.tensor(
+                        [dom for _, _, dom in chunk], dtype=torch.long, device=loaded.device
+                    )
+                    for i, (_, ids_l, _) in enumerate(chunk):
+                        n_tok = len(ids_l)
+                        ids_t[i, :n_tok] = torch.tensor(
+                            ids_l, dtype=torch.long, device=loaded.device
+                        )
+                        text_mask[i, :n_tok] = True
+                    if use_cuda:
+                        with torch.autocast("cuda", dtype=torch.bfloat16):
+                            lang_out = loaded.model.language_pass(
+                                ids_t, text_mask=text_mask, route_ids=route_t
+                            )
+                    else:
+                        lang_out = loaded.model.language_pass(
+                            ids_t, text_mask=text_mask, route_ids=route_t
+                        )
+                    for i, (aid_i, _, _) in enumerate(chunk):
+                        digests_moe.append(
+                            decode_digest(
+                                aid_i,
+                                lang_out,
+                                asset_tickers=loaded.asset_tickers,
+                                vocab_terms=loaded.vocab.terms,
+                                cfg=cfg,
+                                batch_index=i,
+                            )
+                        )
+            write_article_digests(
+                conn,
+                name,
+                version,
+                digests_moe,
+                closed_vocab=set(loaded.vocab.terms),
+                allowed_events=set(cfg.events),
+            )
+            return DayDeltaResult(
+                asset_delta=np.zeros((n_a, n_af), dtype=np.float32),
+                market_delta=np.zeros((n_mf,), dtype=np.float32),
+                news_shock=np.zeros((n_a,), dtype=np.float32),
+                catalyst_today=np.zeros((n_a,), dtype=bool),
+                news_available=bool(digests_moe),
+                risk_events=[],
+            )
+
+        assert isinstance(loaded.model, NewsLLM)
         digests: list[ArticleDigest] = []
         a_deltas: list[np.ndarray] = []
         m_deltas: list[np.ndarray] = []
@@ -969,38 +1095,58 @@ def backfill_language_digests(
             if arts.empty:
                 continue
 
-            encoded: list[tuple[int, list[int]]] = []
+            encoded: list[tuple[int, list[int], int]] = []
             for row in arts.itertuples(index=False):
                 clean = sanitize_article_text(str(row.text or ""))
                 ids_list = encode_article_text(loaded.tokenizer, clean, max_tokens=max_tokens)
-                encoded.append((int(row.article_id), ids_list))
+                dom = route_article_domain(
+                    str(row.source or ""), row.tickers, loaded.crypto_tickers
+                )
+                encoded.append((int(row.article_id), ids_list, dom))
 
             # Length-sort within the chunk to minimize padding overhead per micro-batch.
-            encoded.sort(key=lambda pair: len(pair[1]))
+            encoded.sort(key=lambda triple: len(triple[1]))
 
             digests: list[ArticleDigest] = []
             for start in range(0, len(encoded), mb):
                 batch = encoded[start : start + mb]
                 b = len(batch)
-                max_t = max(len(ids_l) for _, ids_l in batch)
+                max_t = max(len(ids_l) for _, ids_l, _ in batch)
                 ids_np = np.full((b, max_t), pad_id, dtype=np.int64)
                 mask_np = np.zeros((b, max_t), dtype=bool)
-                for i, (_, ids_l) in enumerate(batch):
+                route_np = np.empty((b,), dtype=np.int64)
+                for i, (_, ids_l, dom) in enumerate(batch):
                     n_tok = len(ids_l)
                     ids_np[i, :n_tok] = ids_l
                     mask_np[i, :n_tok] = True
+                    route_np[i] = dom
                 ids_t = torch.from_numpy(ids_np).to(device=loaded.device, non_blocking=use_cuda)
                 text_mask = torch.from_numpy(mask_np).to(
+                    device=loaded.device, non_blocking=use_cuda
+                )
+                route_t = torch.from_numpy(route_np).to(
                     device=loaded.device, non_blocking=use_cuda
                 )
 
                 if use_cuda:
                     with torch.autocast("cuda", dtype=torch.bfloat16):
-                        lang_out = loaded.model.language_pass(ids_t, text_mask=text_mask)
+                        if loaded.is_moe:
+                            assert isinstance(loaded.model, MoENewsLLM)
+                            lang_out = loaded.model.language_pass(
+                                ids_t, text_mask=text_mask, route_ids=route_t
+                            )
+                        else:
+                            lang_out = loaded.model.language_pass(ids_t, text_mask=text_mask)
                 else:
-                    lang_out = loaded.model.language_pass(ids_t, text_mask=text_mask)
+                    if loaded.is_moe:
+                        assert isinstance(loaded.model, MoENewsLLM)
+                        lang_out = loaded.model.language_pass(
+                            ids_t, text_mask=text_mask, route_ids=route_t
+                        )
+                    else:
+                        lang_out = loaded.model.language_pass(ids_t, text_mask=text_mask)
 
-                for i, (aid_i, _) in enumerate(batch):
+                for i, (aid_i, _, _) in enumerate(batch):
                     digests.append(
                         decode_digest(
                             aid_i,

@@ -22,6 +22,7 @@ import hashlib
 import json
 import logging
 import os
+import sys
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -48,6 +49,7 @@ from qt.features.polymarket import compute_polymarket_features
 from qt.models import registry
 from qt.models.slots import MARKETS
 from qt.models.train.device import detect
+from qt.models.train.parallel import FoldWorkQueue, parse_gpu_list, run_worker_processes
 from qt.models.train.resources import check_start
 from qt.models.train.split import inner_split
 from qt.models.train.streaming import (
@@ -717,6 +719,10 @@ def fit_slot(
     skip_resource_check: bool = False,
     panel: VotePanel | None = None,
     targets: VoteTargets | None = None,
+    gpus: Sequence[int] | None = None,
+    fold_worker: bool = False,
+    ckpt_dir_override: Path | None = None,
+    llm_version_override: int | None = None,
 ) -> dict[str, Any]:
     """Run walk-forward OOF training, evaluate, and register artifacts (never activates)."""
     model_name = model_name_for_slot(slot)
@@ -766,7 +772,11 @@ def fit_slot(
         aux["poly_features"] = poly_features
         aux["buckets"] = buckets
     elif slot in ("transformer", "cnn2"):
-        llm_pin = _resolve_llm_model_version(conn)
+        llm_pin = (
+            ("llm_news", int(llm_version_override))
+            if llm_version_override is not None
+            else _resolve_llm_model_version(conn)
+        )
         raw_digests = _load_raw_digests(
             conn,
             panel,
@@ -806,6 +816,8 @@ def fit_slot(
         hashlib.sha256(meta_path.read_bytes()).hexdigest() if meta_path.exists() else ""
     )
     raw_stat = raw_asset_path.stat() if raw_asset_path.exists() else None
+    adj_asset_path = resolved_panel_dir / "adj_asset.npy"
+    adj_stat = adj_asset_path.stat() if adj_asset_path.exists() else None
     ckpt_key = hashlib.sha256(
         json.dumps(
             {
@@ -819,12 +831,20 @@ def fit_slot(
                 "panel_meta_sha": panel_meta_sha,
                 "raw_asset_size": raw_stat.st_size if raw_stat is not None else 0,
                 "raw_asset_mtime_ns": raw_stat.st_mtime_ns if raw_stat is not None else 0,
+                "adj_asset_mtime_ns": adj_stat.st_mtime_ns if adj_stat is not None else 0,
+                "llm_pin": list(llm_pin) if llm_pin is not None else None,
             },
             sort_keys=True,
         ).encode("utf-8")
     ).hexdigest()[:12]
-    ckpt_dir = resolved_panel_dir.parent / "vote_ckpt" / f"{slot}_{ckpt_key}"
+    ckpt_dir = (
+        ckpt_dir_override
+        if ckpt_dir_override is not None
+        else resolved_panel_dir.parent / "vote_ckpt" / f"{slot}_{ckpt_key}"
+    )
     ckpt_dir.mkdir(parents=True, exist_ok=True)
+    fold_queue = FoldWorkQueue(ckpt_dir, [f.id for f in folds], done_suffix=".npy")
+    folds_by_id = {f.id: (pos, f) for pos, f in enumerate(folds, 1)}
 
     def _train_seeds(
         art: _FoldArtifacts,
@@ -834,7 +854,8 @@ def fit_slot(
         if slot == "cnn1":
             cw_mode = str(getattr(cfg, "class_weight_mode", "none"))
             dir_w = float(getattr(cfg, "directional_loss_weight", 0.0))
-            if cw_mode != "none" or dir_w > 0.0:
+            focal_g = float(getattr(cfg, "focal_gamma", 0.0))
+            if cw_mode != "none" or dir_w > 0.0 or focal_g > 0.0:
                 return train_cnn1_seeds(
                     art.build_model,
                     art.dataset,
@@ -847,6 +868,7 @@ def fit_slot(
                     use_scaler=use_scaler,
                     class_weight_mode=cw_mode,
                     directional_loss_weight=dir_w,
+                    focal_gamma=focal_g,
                     resources_cfg=res_cfg,
                 )
         return train_streaming_seeds(
@@ -862,8 +884,108 @@ def fit_slot(
             resources_cfg=res_cfg,
         )
 
+    def _run_one_fold(fold_pos: int, fold: Any) -> np.ndarray | None:
+        fold_ckpt = fold_queue.done_path(fold.id)
+        inner = inner_split(
+            targets.decision,
+            targets.known,
+            fold.train_idx,
+            ms.val_frac,
+            ms.cal_frac,
+            val_cfg.holdout,
+        )
+        try:
+            fold_art = _prepare_fold(
+                slot,
+                settings,
+                panel,
+                targets.day_indices,
+                targets.markets,
+                inner.fit,
+                ms.dropout,
+                aux,
+                targets_y=targets.y,
+            )
+        except _EmptyNewsFoldError as exc:
+            log.warning(
+                "vote_fold_skipped_empty_news",
+                extra={"slot": slot, "fold_id": fold.id, "reason": str(exc)},
+            )
+            fold_queue.mark_skipped(fold.id, str(exc))
+            print(
+                f"vote_fold_skipped slot={slot} fold={fold_pos}/{len(folds)} "
+                f"id={fold.id} reason=empty_news",
+                flush=True,
+            )
+            return None
+        fits = _train_seeds(fold_art, inner, base_seed=fold.id * ms.seeds)
+        preds = predict_streaming_ensemble(fits, fold_art.dataset, fold.test_idx, micro_batch)
+        # Free fold models & dataset references promptly so weights don't accumulate in RAM.
+        del fits, fold_art
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        tmp_ckpt = fold_ckpt.with_name(fold_ckpt.name + f".tmp{os.getpid()}.npy")
+        np.save(tmp_ckpt, preds)
+        tmp_ckpt.replace(fold_ckpt)
+        print(
+            f"vote_fold_done slot={slot} fold={fold_pos}/{len(folds)} "
+            f"id={fold.id} n_test={len(fold.test_idx)} pid={os.getpid()}",
+            flush=True,
+        )
+        return preds
+
+    if fold_worker:
+        worker_done: list[int] = []
+        while (fid := fold_queue.claim_next()) is not None:
+            fold_pos, fold = folds_by_id[fid]
+            try:
+                _run_one_fold(fold_pos, fold)
+                worker_done.append(fid)
+            finally:
+                fold_queue.release(fid)
+        return {
+            "slot": slot,
+            "fold_worker": True,
+            "completed_folds": worker_done,
+            "ckpt_dir": str(ckpt_dir),
+        }
+
+    if gpus is not None and len(gpus) > 1 and len(fold_queue.pending_ids()) > 1:
+        worker_cmd = [
+            sys.executable,
+            "-m",
+            "qt.models.votes.job",
+            "--slot",
+            slot,
+            "--fit",
+            "--fold-worker",
+            "--panel-dir",
+            str(resolved_panel_dir),
+            "--ckpt-dir",
+            str(ckpt_dir),
+        ]
+        if allow_short_history:
+            worker_cmd.append("--allow-short-history")
+        if skip_resource_check:
+            worker_cmd.append("--skip-resource-check")
+        if llm_version_override is not None:
+            worker_cmd.extend(["--llm-version", str(int(llm_version_override))])
+        print(
+            f"vote_dual_gpu_dispatch slot={slot} gpus={list(gpus)} "
+            f"pending_folds={len(fold_queue.pending_ids())} ckpt_dir={ckpt_dir}",
+            flush=True,
+        )
+        worker_results = run_worker_processes([(worker_cmd, int(g)) for g in gpus])
+        for res in worker_results:
+            for line in str(res.get("stdout", "")).splitlines():
+                if line.strip():
+                    print(f"[gpu{res['gpu']}] {line}", flush=True)
+
     for fold_pos, fold in enumerate(folds, 1):
-        fold_ckpt = ckpt_dir / f"fold_{fold.id:03d}.npy"
+        if fold_queue.skip_path(fold.id).exists():
+            continue
+        fold_ckpt = fold_queue.done_path(fold.id)
         preds: np.ndarray | None = None
         if fold_ckpt.exists():
             loaded = np.load(fold_ckpt)
@@ -875,52 +997,9 @@ def fit_slot(
                     flush=True,
                 )
         if preds is None:
-            inner = inner_split(
-                targets.decision,
-                targets.known,
-                fold.train_idx,
-                ms.val_frac,
-                ms.cal_frac,
-                val_cfg.holdout,
-            )
-            try:
-                fold_art = _prepare_fold(
-                    slot,
-                    settings,
-                    panel,
-                    targets.day_indices,
-                    targets.markets,
-                    inner.fit,
-                    ms.dropout,
-                    aux,
-                    targets_y=targets.y,
-                )
-            except _EmptyNewsFoldError as exc:
-                log.warning(
-                    "vote_fold_skipped_empty_news",
-                    extra={"slot": slot, "fold_id": fold.id, "reason": str(exc)},
-                )
-                print(
-                    f"vote_fold_skipped slot={slot} fold={fold_pos}/{len(folds)} "
-                    f"id={fold.id} reason=empty_news",
-                    flush=True,
-                )
+            preds = _run_one_fold(fold_pos, fold)
+            if preds is None:
                 continue
-            fits = _train_seeds(fold_art, inner, base_seed=fold.id * ms.seeds)
-            preds = predict_streaming_ensemble(fits, fold_art.dataset, fold.test_idx, micro_batch)
-            # Free fold models & dataset references promptly so weights don't accumulate in RAM.
-            del fits, fold_art
-            gc.collect()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-            tmp_ckpt = fold_ckpt.with_name(fold_ckpt.name + f".tmp{os.getpid()}.npy")
-            np.save(tmp_ckpt, preds)
-            tmp_ckpt.replace(fold_ckpt)
-            print(
-                f"vote_fold_done slot={slot} fold={fold_pos}/{len(folds)} "
-                f"id={fold.id} n_test={len(fold.test_idx)}",
-                flush=True,
-            )
         used_folds.append(fold)
         fold_preds.append(preds)
         for row_idx, prob_row in zip(fold.test_idx, preds, strict=True):
@@ -1339,6 +1418,34 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="registered model version for --score (default: latest registered)",
     )
+    ap.add_argument(
+        "--gpus",
+        type=str,
+        default=None,
+        help="comma-separated GPU indices for multi-GPU fold workers (e.g. 0,1)",
+    )
+    ap.add_argument(
+        "--fold-worker",
+        action="store_true",
+        help="internal worker mode: claim & run folds from --ckpt-dir then exit",
+    )
+    ap.add_argument(
+        "--ckpt-dir",
+        type=Path,
+        default=None,
+        help="override fold checkpoint directory (used by --fold-worker)",
+    )
+    ap.add_argument(
+        "--skip-resource-check",
+        action="store_true",
+        help="skip blackout/RAM pre-check (used by spawned fold workers)",
+    )
+    ap.add_argument(
+        "--llm-version",
+        type=int,
+        default=None,
+        help="override llm_news version for transformer/cnn2 article_digest lookup",
+    )
     return ap
 
 
@@ -1371,6 +1478,11 @@ def main(argv: list[str] | None = None) -> int:
                 args.slot,
                 panel_dir=resolved_panel,
                 allow_short_history=args.allow_short_history,
+                skip_resource_check=bool(args.skip_resource_check),
+                gpus=parse_gpu_list(args.gpus),
+                fold_worker=bool(args.fold_worker),
+                ckpt_dir_override=args.ckpt_dir,
+                llm_version_override=args.llm_version,
             )
             print(json.dumps(summary, indent=2, sort_keys=True, default=str))
 

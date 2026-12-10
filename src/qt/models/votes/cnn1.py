@@ -557,6 +557,10 @@ def _make_activation(name: str) -> nn.Module:
         return nn.ReLU()
     if name == "tanh":
         return nn.Tanh()
+    if name == "silu":
+        return nn.SiLU()
+    if name == "mish":
+        return nn.Mish()
     raise ValueError(f"unsupported activation: {name!r}")
 
 
@@ -693,15 +697,61 @@ def compute_balanced_class_weights(
     return weights.astype(np.float32)
 
 
+def _compute_class_weights(
+    y_fit: np.ndarray,
+    mode: str,
+    num_classes: int = NUM_CLASSES,
+) -> np.ndarray | None:
+    """Compute class weights strictly from fit split ``y_fit`` in ``{-1,0,1}``.
+
+    Modes:
+    - ``"none"``: returns ``None``.
+    - ``"balanced"``: inverse-frequency ``N / (K * count[c])``.
+    - ``"sqrt_balanced"``: ``sqrt(N / (K * count[c]))`` for present classes, normalized so
+      the mean over present classes is ``1.0`` (absent classes get ``1.0``).
+    """
+    if mode == "none":
+        return None
+    if mode == "balanced":
+        return compute_balanced_class_weights(y_fit, num_classes=num_classes)
+    if mode == "sqrt_balanced":
+        y_cls = np.asarray(y_fit, dtype=np.int64) + 1
+        if len(y_cls) == 0:
+            return np.ones(num_classes, dtype=np.float32)
+        counts = np.bincount(y_cls, minlength=num_classes).astype(np.float64)
+        total = float(counts.sum())
+        if total <= 0.0:
+            return np.ones(num_classes, dtype=np.float32)
+        present = counts > 0.0
+        inv_freq = np.where(present, total / (float(num_classes) * np.maximum(counts, 1.0)), 0.0)
+        sqrt_w = np.sqrt(inv_freq)
+        mean_present = float(sqrt_w[present].mean())
+        weights = np.where(present, sqrt_w / mean_present, 1.0)
+        return weights.astype(np.float32)
+    raise ValueError(f"unsupported class_weight_mode {mode!r}")
+
+
 def cnn1_vote_loss(
     logits: torch.Tensor,
     y_cls: torch.Tensor,
     *,
     class_weights: torch.Tensor | None = None,
     directional_loss_weight: float = 0.0,
+    focal_gamma: float = 0.0,
 ) -> torch.Tensor:
-    """Weighted cross-entropy + optional auxiliary directional BCE on non-flat (``y != 0``) rows."""
-    ce = F.cross_entropy(logits, y_cls, weight=class_weights)
+    """Weighted CE (or focal loss when ``focal_gamma > 0``) + optional directional BCE."""
+    if focal_gamma < 0.0:
+        raise ValueError(f"focal_gamma must be >= 0.0, got {focal_gamma}")
+    if focal_gamma > 0.0:
+        ce_raw = F.cross_entropy(logits, y_cls, reduction="none")
+        pt = torch.exp(-ce_raw).clamp(min=1e-7, max=1.0)
+        focal_mod = (1.0 - pt) ** float(focal_gamma)
+        per_sample = focal_mod * ce_raw
+        if class_weights is not None:
+            per_sample = per_sample * class_weights[y_cls]
+        ce = per_sample.mean()
+    else:
+        ce = F.cross_entropy(logits, y_cls, weight=class_weights)
     if directional_loss_weight <= 0.0:
         return ce
     non_flat = y_cls != 1
@@ -727,11 +777,12 @@ def train_cnn1_one(
     scaler: StreamingScaler | None = None,
     class_weight_mode: str = "balanced",
     directional_loss_weight: float = 0.0,
+    focal_gamma: float = 0.0,
     resources_cfg: ResourcesCfg | None = None,
     clock: Callable[[], datetime] | None = None,
 ) -> FittedStreaming:
-    """Train one CNN #1 seed with fit-only balanced class weights and optional directional BCE."""
-    if class_weight_mode not in ("none", "balanced"):
+    """Train one CNN #1 seed with fit-only class weights, focal loss, and directional BCE."""
+    if class_weight_mode not in ("none", "balanced", "sqrt_balanced"):
         raise ValueError(f"unsupported class_weight_mode {class_weight_mode!r}")
     _set_seed(seed)
     rng = np.random.default_rng(seed)
@@ -745,10 +796,10 @@ def train_cnn1_one(
     elif not use_scaler:
         scaler = None
 
-    cw_tensor: torch.Tensor | None = None
-    if class_weight_mode == "balanced":
-        cw_np = compute_balanced_class_weights(y_arr[inner.fit])
-        cw_tensor = torch.as_tensor(cw_np, dtype=torch.float32, device=dev)
+    cw_np = _compute_class_weights(y_arr[inner.fit], class_weight_mode)
+    cw_tensor: torch.Tensor | None = (
+        torch.as_tensor(cw_np, dtype=torch.float32, device=dev) if cw_np is not None else None
+    )
 
     model = build_model().to(dev)
     opt = torch.optim.AdamW(
@@ -789,6 +840,7 @@ def train_cnn1_one(
                         yb,
                         class_weights=cw_tensor,
                         directional_loss_weight=directional_loss_weight,
+                        focal_gamma=focal_gamma,
                     )
                     / ms.accum_steps
                 )
@@ -813,6 +865,7 @@ def train_cnn1_one(
                     yb,
                     class_weights=cw_tensor,
                     directional_loss_weight=directional_loss_weight,
+                    focal_gamma=focal_gamma,
                 )
                 val_loss_acc += (batch_loss * len(idx)).to(acc_dtype)
                 val_n += len(idx)
@@ -861,9 +914,10 @@ def train_cnn1_seeds(
     use_scaler: bool = True,
     class_weight_mode: str = "balanced",
     directional_loss_weight: float = 0.0,
+    focal_gamma: float = 0.0,
     resources_cfg: ResourcesCfg | None = None,
 ) -> list[FittedStreaming]:
-    """Train ``ms.seeds`` independent CNN #1 seeds with balanced/directional loss."""
+    """Train ``ms.seeds`` independent CNN #1 seeds with balanced/focal/directional loss."""
     bs = batch_size or ms.batch_size
     scaler_bs = max(bs, 8)
     shared_scaler = (
@@ -883,6 +937,7 @@ def train_cnn1_seeds(
             scaler=shared_scaler,
             class_weight_mode=class_weight_mode,
             directional_loss_weight=directional_loss_weight,
+            focal_gamma=focal_gamma,
             resources_cfg=resources_cfg,
         )
         for k in range(ms.seeds)

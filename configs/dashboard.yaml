@@ -1,0 +1,15 @@
+# Dashboard backend and UI configuration.
+host: "127.0.0.1"
+port: 8420
+ws_poll_ms: 500
+status_push_ms: 5000
+command_poll_s: 10
+benchmark_ticker: "SPY"
+log_tail_lines: 400
+max_3d_points: 600
+default_mode: "portfolio"
+cors_origins:
+  - "http://localhost:5173"
+  - "http://127.0.0.1:5173"
+  - "http://localhost:8420"
+  - "http://127.0.0.1:8420"

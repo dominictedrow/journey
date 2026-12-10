@@ -1423,7 +1423,16 @@ class ExecutionCfg(_Strict):
 
 # ---------------------------------------------------------------- models (Phase 7)
 SLOT_NAMES = (
-    "svm", "llm", "mlp", "cnn1", "cnn2", "transformer", "polymarket", "meta", "market_transformer",
+    "svm",
+    "llm",
+    "delta_mlp",
+    "mlp",
+    "cnn1",
+    "cnn2",
+    "transformer",
+    "polymarket",
+    "meta",
+    "market_transformer",
 )
 
 
@@ -1460,7 +1469,7 @@ class ModelDefaults(_Strict):
 class ModelSettings(ModelDefaults):
     """A slot's resolved settings: defaults merged with its overrides."""
 
-    kind: Literal["relevance", "llm", "vote", "meta", "price"]
+    kind: Literal["relevance", "llm", "delta", "vote", "meta", "price"]
 
 
 class ResourcesCfg(_Strict):
@@ -1468,11 +1477,19 @@ class ResourcesCfg(_Strict):
     train_blackout_et: list[str] = Field(min_length=2, max_length=2)
     num_workers: NonNegativeInt
     pin_memory_mb: PositiveInt
+    devices: list[NonNegativeInt] = Field(default_factory=lambda: [0], min_length=1)
 
     @field_validator("train_blackout_et")
     @classmethod
     def _hhmm(cls, v: list[str]) -> list[str]:
         return [_check_hhmm(t) for t in v]
+
+    @field_validator("devices")
+    @classmethod
+    def _unique_devices(cls, v: list[int]) -> list[int]:
+        if len(set(v)) != len(v):
+            raise ValueError(f"resources.devices must be unique, got {v}")
+        return v
 
 
 class ModelsNewsCfg(_Strict):
@@ -1608,14 +1625,15 @@ class VoteCnn1Cfg(_Strict):
     channels: list[int] = Field(min_length=1)
     kernel: int = Field(ge=1)
     pool: int = Field(ge=1)
-    activation: Literal["gelu", "relu", "tanh"] = "gelu"
+    activation: Literal["gelu", "relu", "tanh", "silu", "mish"] = "gelu"
     init: Literal["xavier_normal", "kaiming_normal"] = "xavier_normal"
     spp_levels: list[int] = Field(min_length=1)
     use_spp: bool = True
     row_order: Literal["family", "correlation"] = "family"
     row_mode: Literal["cross_section", "full"] = "cross_section"
     conv_dim: Literal[1, 2] = 2
-    class_weight_mode: Literal["none", "balanced"] = "none"
+    class_weight_mode: Literal["none", "balanced", "sqrt_balanced"] = "none"
+    focal_gamma: float = Field(default=0.0, ge=0.0)
     directional_loss_weight: float = Field(default=0.0, ge=0.0)
     micro_batch: int = Field(ge=1)
 
@@ -1733,6 +1751,28 @@ class MarketTransformerCfg(_Strict):
         return self
 
 
+class DeltaMlpCfg(_Strict):
+    """Standalone Stage B3 price-modification MLP (decoupled from LLM weights)."""
+
+    hidden: PositiveInt = 256
+    layers: PositiveInt = 3
+    digest_dim: PositiveInt = 64
+    keyword_hash_dim: PositiveInt = 128
+    activation: Literal["gelu", "silu", "relu"] = "silu"
+    delta_clip: PositiveFloat = 1.0
+    huber_delta: PositiveFloat = 0.1
+    delta_top_frac: float = Field(default=0.2, gt=0, le=1)
+    catalyst_top_frac: float = Field(default=0.05, gt=0, le=1)
+    catalyst_days: PositiveInt = 5
+    risk_article_share: float = Field(default=0.25, gt=0, le=1)
+    news_feature_version_offset: PositiveInt = 1000
+    lookback_days: PositiveInt = 5
+    micro_batch: PositiveInt = 32
+    val_frac: float = Field(default=0.15, gt=0, lt=0.5)
+    embargo_days: NonNegativeInt = 5
+    seed: NonNegativeInt = 42
+
+
 class ModelsCfg(_Strict):
     defaults: ModelDefaults
     slots: dict[str, dict[str, Any]]  # raw overrides; validated eagerly below
@@ -1741,6 +1781,7 @@ class ModelsCfg(_Strict):
     tokenizer: TokenizerCfg
     svm: SvmCfg
     llm: LlmCfg
+    delta_mlp: DeltaMlpCfg = DeltaMlpCfg()
     votes: VotesCfg
     meta: MetaModelCfg
     market_transformer: MarketTransformerCfg
@@ -1802,6 +1843,19 @@ class GoLiveCfg(_Strict):
         return self
 
 
+class DashboardCfg(_Strict):
+    host: str = "127.0.0.1"
+    port: int = Field(default=8420, ge=1, le=65535)
+    ws_poll_ms: int = Field(default=500, ge=50, le=10000)
+    status_push_ms: int = Field(default=5000, ge=500, le=60000)
+    command_poll_s: int = Field(default=10, ge=1, le=300)
+    benchmark_ticker: str = Field(default="SPY", min_length=1)
+    log_tail_lines: int = Field(default=400, ge=10, le=5000)
+    max_3d_points: int = Field(default=600, ge=50, le=5000)
+    default_mode: Literal["portfolio", "day_trading"] = "portfolio"
+    cors_origins: list[str] = Field(default_factory=list)
+
+
     # ---------------------------------------------------------------- root
 class Config(_Strict):
     db: DbCfg
@@ -1820,6 +1874,7 @@ class Config(_Strict):
     execution: ExecutionCfg
     models: ModelsCfg
     go_live: GoLiveCfg
+    dashboard: DashboardCfg = Field(default_factory=DashboardCfg)
 
 
 # ---------------------------------------------------------------- secrets

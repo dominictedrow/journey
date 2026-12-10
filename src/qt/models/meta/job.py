@@ -12,10 +12,12 @@ from __future__ import annotations
 import argparse
 import contextlib
 import gc
+import hashlib
 import json
 import logging
 import math
 import os
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -55,6 +57,7 @@ from qt.models.meta.model import MetaLearner, masked_huber_loss
 from qt.models.slots import MARKETS, VOTE_SLOTS, load_meta_scores, write_meta_scores
 from qt.models.train.calibrate import fit_isotonic
 from qt.models.train.device import DevicePlan, detect
+from qt.models.train.parallel import FoldWorkQueue, parse_gpu_list, run_worker_processes
 from qt.models.train.resources import check_start
 from qt.models.train.split import Inner, inner_split
 from qt.models.votes.data import VotePanel, open_vote_panel
@@ -535,6 +538,9 @@ def fit_meta(
     now: datetime | None = None,
     skip_resource_check: bool = False,
     device_plan: DevicePlan | None = None,
+    gpus: Sequence[int] | None = None,
+    fold_worker: bool = False,
+    ckpt_dir_override: Path | None = None,
 ) -> dict[str, Any]:
     """Run walk-forward Huber training + held-out isotonic calibration and save artifacts.
 
@@ -582,16 +588,42 @@ def fit_meta(
         )
 
     isotonic_eps = float(getattr(meta_cfg, "isotonic_eps", DEFAULT_ISOTONIC_EPS))
-    oos_s_parts: list[np.ndarray] = []
-    oos_c_parts: list[np.ndarray] = []
-    oos_t_parts: list[np.ndarray] = []
-    oos_y_parts: list[np.ndarray] = []
-    completed_folds = 0
+    resolved_panel = resolve_panel_dir(settings, panel_dir)
+    use_ckpt = ckpt_dir_override is not None or (gpus is not None and len(gpus) > 1) or fold_worker
+    fold_queue: FoldWorkQueue | None = None
+    ckpt_dir: Path | None = None
+    if use_ckpt:
+        ckpt_key = hashlib.sha256(
+            json.dumps(
+                {
+                    "model_name": model_name,
+                    "meta_cfg": meta_cfg.model_dump(mode="json"),
+                    "ms": ms.model_dump(mode="json"),
+                    "val_cfg": val_cfg.model_dump(mode="json"),
+                    "drop_vote_slots": sorted(drop_vote_slots or ()),
+                    "compact_inputs": bool(compact_inputs),
+                    "n_days": len(dataset),
+                    "in_dim": int(in_dim),
+                },
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest()[:12]
+        ckpt_dir = (
+            ckpt_dir_override
+            if ckpt_dir_override is not None
+            else resolved_panel.parent / "meta_ckpt" / f"{model_name}_{ckpt_key}"
+        )
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        fold_queue = FoldWorkQueue(ckpt_dir, [f.id for f in folds], done_suffix=".npz")
 
-    for fold in folds:
+    folds_by_id = {f.id: f for f in folds}
+
+    def _run_meta_fold(
+        fold: Any,
+    ) -> tuple[bool, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         if len(fold.train_idx) == 0:
             log.info("meta_skip_empty_train_fold", extra={"fold_id": fold.id})
-            continue
+            return False, np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0, dtype=np.int64)
         try:
             inner = inner_split(
                 dataset.decision,
@@ -606,8 +638,7 @@ def fit_meta(
                 "meta_skip_short_fold",
                 extra={"fold_id": fold.id, "n_train": len(fold.train_idx), "reason": str(exc)},
             )
-            continue
-        completed_folds += 1
+            return False, np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0, dtype=np.int64)
         fold_seeds = [
             train_meta_seed(
                 _build_model,
@@ -631,9 +662,117 @@ def fit_meta(
             fold_seeds, dataset, fold.test_idx, micro_batch, plan=plan
         )
         test_s, test_t, test_y = _collect_labeled_tokens(dataset, fold.test_idx, test_day_scores)
+        test_c = calibrator.predict(test_s) if len(test_s) > 0 else np.zeros(0, dtype=np.float64)
+        del fold_seeds
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        return True, test_s, test_c, test_t, test_y
+
+    def _save_meta_fold_ckpt(
+        fold_id: int,
+        test_s: np.ndarray,
+        test_c: np.ndarray,
+        test_t: np.ndarray,
+        test_y: np.ndarray,
+    ) -> None:
+        assert fold_queue is not None
+        dst = fold_queue.done_path(fold_id)
+        tmp = dst.with_name(dst.name + f".tmp{os.getpid()}.npz")
+        np.savez(tmp, test_s=test_s, test_c=test_c, test_t=test_t, test_y=test_y)
+        tmp.replace(dst)
+
+    if fold_worker:
+        assert fold_queue is not None
+        worker_done: list[int] = []
+        while (fid := fold_queue.claim_next()) is not None:
+            fold = folds_by_id[fid]
+            try:
+                ran, ts, tc, tt, ty = _run_meta_fold(fold)
+                if ran:
+                    _save_meta_fold_ckpt(fid, ts, tc, tt, ty)
+                    print(
+                        f"meta_fold_done model={model_name} id={fid} "
+                        f"n_tokens={len(ts)} pid={os.getpid()}",
+                        flush=True,
+                    )
+                else:
+                    fold_queue.mark_skipped(fid, "short_or_empty")
+                worker_done.append(fid)
+            finally:
+                fold_queue.release(fid)
+        return {
+            "slot": META_SLOT,
+            "model": model_name,
+            "fold_worker": True,
+            "completed_folds": worker_done,
+            "ckpt_dir": str(ckpt_dir),
+        }
+
+    if (
+        fold_queue is not None
+        and gpus is not None
+        and len(gpus) > 1
+        and len(fold_queue.pending_ids()) > 1
+    ):
+        worker_cmd = [
+            sys.executable,
+            "-m",
+            "qt.models.meta.job",
+            "--fit",
+            "--fold-worker",
+            "--panel-dir",
+            str(resolved_panel),
+            "--model-name",
+            model_name,
+            "--ckpt-dir",
+            str(ckpt_dir),
+        ]
+        if compact_inputs:
+            worker_cmd.append("--compact")
+        for ds_slot in sorted(drop_vote_slots or ()):
+            worker_cmd.extend(["--drop-slot", ds_slot])
+        if skip_resource_check:
+            worker_cmd.append("--skip-resource-check")
+        print(
+            f"meta_dual_gpu_dispatch model={model_name} gpus={list(gpus)} "
+            f"pending_folds={len(fold_queue.pending_ids())} ckpt_dir={ckpt_dir}",
+            flush=True,
+        )
+        worker_results = run_worker_processes([(worker_cmd, int(g)) for g in gpus])
+        for res in worker_results:
+            for line in str(res.get("stdout", "")).splitlines():
+                if line.strip():
+                    print(f"[gpu{res['gpu']}] {line}", flush=True)
+
+    oos_s_parts: list[np.ndarray] = []
+    oos_c_parts: list[np.ndarray] = []
+    oos_t_parts: list[np.ndarray] = []
+    oos_y_parts: list[np.ndarray] = []
+    completed_folds = 0
+
+    for fold in folds:
+        if fold_queue is not None and fold_queue.skip_path(fold.id).exists():
+            continue
+        if fold_queue is not None and fold_queue.done_path(fold.id).exists():
+            with np.load(fold_queue.done_path(fold.id)) as z:
+                test_s = z["test_s"]
+                test_c = z["test_c"]
+                test_t = z["test_t"]
+                test_y = z["test_y"]
+            completed_folds += 1
+        else:
+            ran, test_s, test_c, test_t, test_y = _run_meta_fold(fold)
+            if not ran:
+                if fold_queue is not None:
+                    fold_queue.mark_skipped(fold.id, "short_or_empty")
+                continue
+            if fold_queue is not None:
+                _save_meta_fold_ckpt(fold.id, test_s, test_c, test_t, test_y)
+            completed_folds += 1
         if len(test_s) > 0:
             oos_s_parts.append(test_s)
-            oos_c_parts.append(calibrator.predict(test_s))
+            oos_c_parts.append(test_c)
             oos_t_parts.append(test_t)
             oos_y_parts.append(test_y)
 
@@ -934,6 +1073,28 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="run_id for --score (default: generated UTC id)",
     )
+    ap.add_argument(
+        "--gpus",
+        type=str,
+        default=None,
+        help="comma-separated GPU indices for multi-GPU fold workers (e.g. 0,1)",
+    )
+    ap.add_argument(
+        "--fold-worker",
+        action="store_true",
+        help="internal worker mode: claim & run folds from --ckpt-dir then exit",
+    )
+    ap.add_argument(
+        "--ckpt-dir",
+        type=Path,
+        default=None,
+        help="override fold checkpoint directory (used by --fold-worker)",
+    )
+    ap.add_argument(
+        "--skip-resource-check",
+        action="store_true",
+        help="skip blackout/RAM pre-check (used by spawned fold workers)",
+    )
     return ap
 
 
@@ -963,6 +1124,10 @@ def main(argv: list[str] | None = None) -> int:
                 model_name=args.model_name,
                 drop_vote_slots=drop_slots,
                 compact_inputs=bool(args.compact),
+                skip_resource_check=bool(args.skip_resource_check),
+                gpus=parse_gpu_list(args.gpus),
+                fold_worker=bool(args.fold_worker),
+                ckpt_dir_override=args.ckpt_dir,
             )
             print(json.dumps(summary, indent=2, sort_keys=True, default=str))
 

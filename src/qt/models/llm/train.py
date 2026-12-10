@@ -31,9 +31,9 @@ from torch import Tensor
 from qt.common import config
 from qt.common.config import LlmCfg, LlmFinetuneCfg, LlmPretrainCfg, ResourcesCfg
 from qt.models.llm.data import FineTuneSample, collate_finetune
-from qt.models.llm.heads import delta_loss, language_loss, lm_loss
+from qt.models.llm.heads import LanguageTargets, delta_loss, language_loss, lm_loss
 from qt.models.llm.numeric import ContextMode
-from qt.models.llm.passes import NewsLLM, NewsLlmSpec
+from qt.models.llm.passes import DigestExpert, DigestLlmSpec, NewsLLM, NewsLlmSpec
 from qt.models.llm.trunk import DecoderTrunk, TrunkSpec
 from qt.models.train import device as dev_mod
 from qt.models.train import memmap, resources
@@ -666,6 +666,332 @@ def finetune_llm(
         active_context=active_context,
         fallback_to_hybrid=fallback_to_hybrid,
         fallback_reason=fallback_reason,
+        best_val_loss=best_val,
+        val_metrics=last_val_metrics,
+        ckpt_path=ckpt_path,
+        best_ckpt_path=best_path,
+        history_path=history_path,
+    )
+
+
+# ---------------------------------------------------------------- Stage B2: 1-pass text-only expert
+@dataclass(frozen=True)
+class TextOnlySample:
+    """Lightweight 1-pass text-only training sample for ``DigestExpert`` (no numeric panels)."""
+
+    article_id: int
+    released_at: datetime
+    known_at: datetime
+    text_ids: list[int]
+    tickers_target: np.ndarray     # (A,) float32
+    keywords_target: np.ndarray    # (K,) float32
+    sentiment_target: int
+    event_target: int
+
+
+@dataclass(frozen=True)
+class TextOnlyBatch:
+    text_ids: Tensor
+    text_mask: Tensor
+    lang_targets: LanguageTargets
+
+    def to(self, device: torch.device, *, non_blocking: bool = False) -> TextOnlyBatch:
+        return TextOnlyBatch(
+            text_ids=self.text_ids.to(device, non_blocking=non_blocking),
+            text_mask=self.text_mask.to(device, non_blocking=non_blocking),
+            lang_targets=LanguageTargets(
+                tickers=self.lang_targets.tickers.to(device, non_blocking=non_blocking),
+                keywords=self.lang_targets.keywords.to(device, non_blocking=non_blocking),
+                sentiment=self.lang_targets.sentiment.to(device, non_blocking=non_blocking),
+                event=self.lang_targets.event.to(device, non_blocking=non_blocking),
+            ),
+        )
+
+
+def collate_text_only(samples: Sequence[TextOnlySample], *, pad_id: int = 0) -> TextOnlyBatch:
+    if not samples:
+        raise ValueError("collate_text_only requires at least one sample")
+    b = len(samples)
+    max_t = max(max(1, len(s.text_ids)) for s in samples)
+    ids = np.full((b, max_t), pad_id, dtype=np.int64)
+    mask = np.zeros((b, max_t), dtype=bool)
+    for i, s in enumerate(samples):
+        n_tok = len(s.text_ids)
+        if n_tok > 0:
+            ids[i, :n_tok] = s.text_ids
+            mask[i, :n_tok] = True
+    tickers = np.stack([s.tickers_target for s in samples], axis=0).astype(np.float32, copy=False)
+    keywords = np.stack([s.keywords_target for s in samples], axis=0).astype(np.float32, copy=False)
+    sentiment = np.asarray([s.sentiment_target for s in samples], dtype=np.int64)
+    event = np.asarray([s.event_target for s in samples], dtype=np.int64)
+    return TextOnlyBatch(
+        text_ids=torch.from_numpy(ids),
+        text_mask=torch.from_numpy(mask),
+        lang_targets=LanguageTargets(
+            tickers=torch.from_numpy(tickers),
+            keywords=torch.from_numpy(keywords),
+            sentiment=torch.from_numpy(sentiment),
+            event=torch.from_numpy(event),
+        ),
+    )
+
+
+@torch.no_grad()
+def evaluate_digest_expert(
+    model: DigestExpert,
+    samples: Sequence[TextOnlySample],
+    *,
+    micro_batch: int,
+    pad_id: int,
+    dev: torch.device,
+    use_bf16: bool,
+) -> dict[str, float]:
+    """Compute per-head validation losses and accuracies for a 1-pass ``DigestExpert``."""
+    was_training = model.training
+    model.eval()
+    totals: dict[str, float] = {
+        "tickers_bce": 0.0,
+        "keywords_bce": 0.0,
+        "sentiment_ce": 0.0,
+        "event_ce": 0.0,
+        "total_loss": 0.0,
+    }
+    sent_correct = 0
+    ev_correct = 0
+    n_items = 0
+    n_batches = 0
+
+    for start in range(0, len(samples), micro_batch):
+        batch = collate_text_only(samples[start : start + micro_batch], pad_id=pad_id).to(
+            dev, non_blocking=(dev.type == "cuda")
+        )
+        if use_bf16:
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                lang_out = model.language_pass(batch.text_ids, text_mask=batch.text_mask)
+        else:
+            lang_out = model.language_pass(batch.text_ids, text_mask=batch.text_mask)
+        l_lang, parts = language_loss(lang_out, batch.lang_targets)
+
+        totals["tickers_bce"] += float(parts["tickers"].item())
+        totals["keywords_bce"] += float(parts["keywords"].item())
+        totals["sentiment_ce"] += float(parts["sentiment"].item())
+        totals["event_ce"] += float(parts["event"].item())
+        totals["total_loss"] += float(l_lang.item())
+
+        sent_correct += int(
+            (lang_out.sentiment.argmax(dim=-1) == batch.lang_targets.sentiment).sum().item()
+        )
+        ev_correct += int((lang_out.event.argmax(dim=-1) == batch.lang_targets.event).sum().item())
+        n_items += batch.text_ids.shape[0]
+        n_batches += 1
+
+    if was_training:
+        model.train()
+    denom = max(1, n_batches)
+    out = {k: v / denom for k, v in totals.items()}
+    out["sentiment_acc"] = sent_correct / max(1, n_items)
+    out["event_acc"] = ev_correct / max(1, n_items)
+    return out
+
+
+def finetune_digest_expert(
+    spec: DigestLlmSpec,
+    ft_cfg: LlmFinetuneCfg,
+    res_cfg: ResourcesCfg,
+    train_samples: Sequence[TextOnlySample],
+    val_samples: Sequence[TextOnlySample],
+    *,
+    ckpt_dir: Path,
+    expert_name: str = "stock",
+    pretrain_ckpt: Path | None = None,
+    pad_id: int = 0,
+    gpu: int | None = 0,
+    compile_mode: str = "off",
+    micro_batch_override: int | None = None,
+    grad_accum_override: int | None = None,
+    resume: bool = True,
+    check_resources: bool = True,
+    check_start_ram: bool = True,
+    now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
+    free_ram: int | None = None,
+) -> FineTuneResult:
+    """Fine-tune one 1-pass text-only ``DigestExpert`` from the pretrained trunk checkpoint."""
+    if not train_samples or not val_samples:
+        raise ValueError("finetune_digest_expert requires non-empty train_samples and val_samples")
+    if check_resources and check_start_ram:
+        resources.check_start(res_cfg, now_fn(), free_ram=free_ram)
+    elif check_resources and resources.in_blackout(now_fn(), res_cfg.train_blackout_et):
+        raise resources.ResourceError("training blackout (evening builds)")
+
+    plan = dev_mod.detect(gpu, compile_mode)
+    dev = torch.device(plan.device)
+    use_bf16 = plan.autocast == "bfloat16"
+
+    mb = max(1, int(micro_batch_override or ft_cfg.micro_batch))
+    ga = max(1, int(grad_accum_override or ft_cfg.grad_accum))
+
+    torch.manual_seed(ft_cfg.seed)
+    model = DigestExpert(spec).to(dev)
+    if pretrain_ckpt is not None and pretrain_ckpt.exists():
+        pt = torch.load(pretrain_ckpt, map_location=dev, weights_only=False)
+        model.trunk.load_state_dict(pt["model"], strict=True)
+
+    opt = torch.optim.AdamW(
+        model.parameters(),
+        lr=ft_cfg.lr,
+        weight_decay=ft_cfg.weight_decay,
+        fused=plan.fused_adamw,
+    )
+
+    ckpt_path = ckpt_dir / CKPT_FILE
+    best_path = ckpt_dir / BEST_CKPT_FILE
+    history_path = ckpt_dir / HISTORY_FILE
+
+    start_epoch = 0
+    best_val = float("inf")
+    last_val_metrics: dict[str, float] = {}
+
+    if resume and ckpt_path.exists():
+        st = torch.load(ckpt_path, map_location=dev, weights_only=False)
+        model.load_state_dict(st["model"])
+        opt.load_state_dict(st["optimizer"])
+        start_epoch = int(st["epoch"])
+        best_val = float(st.get("best_val_loss", float("inf")))
+        last_val_metrics = dict(st.get("val_metrics", {}))
+
+    eff_bs = mb * ga
+    steps_per_epoch = max(1, math.ceil(len(train_samples) / eff_bs))
+    total_opt_steps = steps_per_epoch * ft_cfg.epochs
+    warmup_steps = int(round(total_opt_steps * ft_cfg.warmup_frac))
+    rng = np.random.default_rng(ft_cfg.seed)
+    global_step = start_epoch * steps_per_epoch
+
+    for epoch in range(start_epoch, ft_cfg.epochs):
+        if check_resources and resources.in_blackout(now_fn(), res_cfg.train_blackout_et):
+            _save_ckpt(
+                ckpt_path,
+                {
+                    "epoch": epoch,
+                    "best_val_loss": best_val,
+                    "val_metrics": last_val_metrics,
+                    "model": model.state_dict(),
+                    "optimizer": opt.state_dict(),
+                },
+            )
+            return FineTuneResult(
+                status="paused_blackout",
+                epoch=epoch,
+                total_epochs=ft_cfg.epochs,
+                active_context="hybrid",
+                fallback_to_hybrid=False,
+                fallback_reason=None,
+                best_val_loss=best_val,
+                val_metrics=last_val_metrics,
+                ckpt_path=ckpt_path,
+                best_ckpt_path=best_path,
+                history_path=history_path,
+            )
+
+        model.train()
+        order = rng.permutation(len(train_samples)).tolist()
+        opt.zero_grad(set_to_none=True)
+        accum_count = 0
+        epoch_loss = 0.0
+        n_micro = 0
+        t_ep = time.perf_counter()
+
+        for start in range(0, len(order), mb):
+            idxs = order[start : start + mb]
+            batch = collate_text_only([train_samples[i] for i in idxs], pad_id=pad_id).to(
+                dev, non_blocking=(dev.type == "cuda")
+            )
+            if use_bf16:
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    lang_out = model.language_pass(batch.text_ids, text_mask=batch.text_mask)
+                    l_lang, _ = language_loss(lang_out, batch.lang_targets)
+                    loss = l_lang / ga
+            else:
+                lang_out = model.language_pass(batch.text_ids, text_mask=batch.text_mask)
+                l_lang, _ = language_loss(lang_out, batch.lang_targets)
+                loss = l_lang / ga
+            loss.backward()
+
+            epoch_loss += float(loss.item()) * ga
+            n_micro += 1
+            accum_count += 1
+            is_end = start + mb >= len(order)
+            if accum_count >= ga or is_end:
+                lr = cosine_lr(
+                    global_step, total_opt_steps, ft_cfg.lr, ft_cfg.min_lr, warmup_steps
+                )
+                for pg in opt.param_groups:
+                    pg["lr"] = lr
+                torch.nn.utils.clip_grad_norm_(model.parameters(), ft_cfg.grad_clip)
+                opt.step()
+                opt.zero_grad(set_to_none=True)
+                accum_count = 0
+                global_step += 1
+                if global_step % 100 == 0 or global_step == 1:
+                    ep_steps = global_step - epoch * steps_per_epoch
+                    elapsed = time.perf_counter() - t_ep
+                    s_per_step = elapsed / max(1, ep_steps)
+                    rem_m = s_per_step * max(0, total_opt_steps - global_step) / 60.0
+                    avg_l = epoch_loss / max(1, n_micro)
+                    print(
+                        f"moe[{expert_name}] ep={epoch + 1}/{ft_cfg.epochs} "
+                        f"step={global_step}/{total_opt_steps} loss={avg_l:.4f} "
+                        f"lr={lr:.2e} {s_per_step:.2f}s/step eta={rem_m:.1f}m",
+                        flush=True,
+                    )
+
+        val_metrics = evaluate_digest_expert(
+            model,
+            val_samples,
+            micro_batch=mb,
+            pad_id=pad_id,
+            dev=dev,
+            use_bf16=use_bf16,
+        )
+        last_val_metrics = val_metrics
+        train_avg = epoch_loss / max(1, n_micro)
+        ep_done = epoch + 1
+        _append_history(
+            history_path,
+            {
+                "expert": expert_name,
+                "epoch": ep_done,
+                "train_loss": round(train_avg, 6),
+                "epoch_s": round(time.perf_counter() - t_ep, 2),
+                **{f"val_{k}": round(v, 6) for k, v in val_metrics.items()},
+                "ts": now_fn().isoformat(),
+            },
+        )
+        print(
+            f"moe[{expert_name}] ep={ep_done}/{ft_cfg.epochs} done "
+            f"train={train_avg:.4f} val={val_metrics['total_loss']:.4f} "
+            f"sent_acc={val_metrics['sentiment_acc']:.3f} ev_acc={val_metrics['event_acc']:.3f}",
+            flush=True,
+        )
+
+        payload = {
+            "epoch": ep_done,
+            "best_val_loss": min(best_val, val_metrics["total_loss"]),
+            "val_metrics": val_metrics,
+            "model": {k: v.detach().cpu().clone() for k, v in model.state_dict().items()},
+            "optimizer": opt.state_dict(),
+        }
+        if val_metrics["total_loss"] < best_val:
+            best_val = val_metrics["total_loss"]
+            _save_ckpt(best_path, payload)
+        _save_ckpt(ckpt_path, payload)
+
+    return FineTuneResult(
+        status="completed",
+        epoch=ft_cfg.epochs,
+        total_epochs=ft_cfg.epochs,
+        active_context="hybrid",
+        fallback_to_hybrid=False,
+        fallback_reason=None,
         best_val_loss=best_val,
         val_metrics=last_val_metrics,
         ckpt_path=ckpt_path,

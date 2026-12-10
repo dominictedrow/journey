@@ -32,6 +32,7 @@ from qt.collect.pit import parse_hhmm
 from qt.common.calendar import ET, TradingCalendar
 from qt.common.config import Settings
 from qt.common.paths import repo_path
+from qt.orchestrator.controls import ack_command, poll_pending_command
 from qt.orchestrator.jobs import JobRunner, heartbeat
 
 log = logging.getLogger("qt.scheduler")
@@ -197,6 +198,35 @@ def build_scheduler(
     plan_exec_sweep(sched, runner, cal, now=now)
     wk = settings.config.execution.report.weekly
     add(runner.slippage_weekly, _cron_et(wk.time_et, day_of_week=wk.day), "slippage_weekly")
+
+    started_at = datetime.now(UTC)
+
+    def _poll_commands() -> None:
+        try:
+            with runner.connect() as conn:
+                while True:
+                    cmd = poll_pending_command(conn)
+                    if cmd is None:
+                        return
+                    ack_command(conn, cmd.id)
+                    log.warning(
+                        "scheduler_command_received",
+                        extra={"command": cmd.command, "id": cmd.id},
+                    )
+                    if cmd.command == "stop_scheduler":
+                        if cmd.issued_at is not None and cmd.issued_at < started_at:
+                            log.info(
+                                "scheduler_ignoring_stale_stop",
+                                extra={"id": cmd.id, "issued_at": cmd.issued_at.isoformat()},
+                            )
+                            continue
+                        sched.shutdown(wait=False)
+                        return
+        except Exception:
+            log.debug("command_poll_failed", exc_info=True)
+
+    poll_s = settings.config.dashboard.command_poll_s
+    add(_poll_commands, IntervalTrigger(seconds=poll_s), "dashboard_commands")
 
     sched.add_listener(_on_event, EVENT_JOB_ERROR | EVENT_JOB_MISSED | EVENT_JOB_MAX_INSTANCES)
     return sched

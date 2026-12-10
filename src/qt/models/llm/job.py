@@ -43,7 +43,7 @@ from qt.models.svm.vocab import Vocab
 
 if TYPE_CHECKING:
     from qt.models.llm.data import FineTuneSample
-    from qt.models.llm.train import FineTuneResult
+    from qt.models.llm.train import FineTuneResult, TextOnlySample
 
 log = logging.getLogger(__name__)
 NAME = "llm_news"
@@ -730,6 +730,426 @@ def fit(
     return NAME, version, res
 
 
+# ---------------------------------------------------------------- Stage B2: 2-expert MoE fit
+@dataclass(frozen=True)
+class _TextOnlyRecord:
+    article_id: int
+    released_at: datetime
+    known_at: datetime
+    text_ids: list[int]
+    mentioned_mask: np.ndarray
+    keyword_idx: np.ndarray
+    sentiment_target: int
+    event_target: int
+
+
+class IndexedTextOnlyDataset(Sequence["TextOnlySample"]):
+    """Memory-lean ``Sequence[TextOnlySample]`` for 1-pass ``DigestExpert`` fine-tuning."""
+
+    def __init__(self, records: list[_TextOnlyRecord], n_keywords: int) -> None:
+        self._records = records
+        self._n_keywords = n_keywords
+
+    def __len__(self) -> int:
+        return len(self._records)
+
+    @overload
+    def __getitem__(self, index: int) -> TextOnlySample: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> list[TextOnlySample]: ...
+
+    def __getitem__(self, index: int | slice) -> TextOnlySample | list[TextOnlySample]:
+        if isinstance(index, slice):
+            return [self[i] for i in range(*index.indices(len(self)))]
+        from qt.models.llm.train import TextOnlySample
+
+        rec = self._records[index]
+        kw = np.zeros((self._n_keywords,), dtype=np.float32)
+        if rec.keyword_idx.size > 0:
+            kw[rec.keyword_idx] = 1.0
+        return TextOnlySample(
+            article_id=rec.article_id,
+            released_at=rec.released_at,
+            known_at=rec.known_at,
+            text_ids=rec.text_ids,
+            tickers_target=rec.mentioned_mask.astype(np.float32),
+            keywords_target=kw,
+            sentiment_target=rec.sentiment_target,
+            event_target=rec.event_target,
+        )
+
+
+def _load_asset_schema(
+    conn: psycopg.Connection,
+) -> tuple[list[int], list[str], list[str]]:
+    rows = conn.execute(
+        "SELECT asset_id, ticker, asset_class FROM assets "
+        "WHERE asset_class IN ('equity', 'etf', 'crypto') ORDER BY asset_id"
+    ).fetchall()
+    asset_ids = [int(r[0]) for r in rows]
+    asset_tickers = [str(r[1]) for r in rows]
+    crypto_tickers = [str(r[1]) for r in rows if str(r[2]).lower() == "crypto"]
+    return asset_ids, asset_tickers, crypto_tickers
+
+
+def fit_moe_expert(
+    conn: psycopg.Connection,
+    settings: Settings,
+    asof: datetime,
+    expert_name: str,
+    *,
+    ckpt_root: Path | None = None,
+    root: Path | None = None,
+    gpu: int | None = 0,
+    micro_batch: int | None = None,
+    grad_accum: int | None = None,
+    max_articles: int | None = None,
+    resume: bool = True,
+) -> dict[str, object]:
+    """Fine-tune one 1-pass ``DigestExpert`` ('stock' or 'crypto') strictly pre-holdout."""
+    from qt.labels.build import adjusted_series
+    from qt.models.llm.data import (
+        encode_article_text,
+        event_class,
+        walk_forward_split_articles,
+    )
+    from qt.models.llm.infer import sanitize_article_text
+    from qt.models.llm.passes import (
+        EXPERT_CRYPTO,
+        EXPERT_STOCK,
+        DigestLlmSpec,
+        route_article_domain,
+    )
+    from qt.models.llm.train import CKPT_FILE, finetune_digest_expert
+    from qt.models.svm.job import load_articles
+    from qt.models.svm.label import return_frame
+    from qt.validation.holdout import check_training
+
+    if expert_name not in ("stock", "crypto"):
+        raise ValueError(f"expert_name must be 'stock' or 'crypto', got {expert_name!r}")
+    target_domain = EXPERT_CRYPTO if expert_name == "crypto" else EXPERT_STOCK
+
+    cfg: LlmCfg = settings.config.models.llm
+    ms = settings.config.models.for_slot(SLOT)
+    holdout = settings.config.validation.holdout
+
+    tok_path = Path(cfg.pretrain.corpus_dir) / "tokenizer.json"
+    if not tok_path.exists():
+        raise FileNotFoundError(f"pretrain tokenizer not found at {tok_path}")
+    tok = Tokenizer.from_file(str(tok_path))
+    voc = _active_svm_vocab(conn, root)
+
+    asset_ids, asset_tickers, crypto_tickers = _load_asset_schema(conn)
+    crypto_set = frozenset(
+        tok_s.upper()
+        for t in crypto_tickers
+        for tok_s in (str(t), str(t).removesuffix("/USD"))
+    )
+
+    arts = load_articles(conn, settings, asof)
+    decision = pd.to_datetime(arts["released_at"], utc=True).dt.tz_convert(ET).dt.date
+    arts = arts[(decision < holdout.start).to_numpy()].reset_index(drop=True)
+    dom_mask = [
+        route_article_domain(str(r.source), r.tickers, crypto_set) == target_domain
+        for r in arts.itertuples(index=False)
+    ]
+    arts = arts[dom_mask].reset_index(drop=True)
+    if max_articles is not None and len(arts) > max_articles:
+        arts = arts.iloc[-max_articles:].reset_index(drop=True)
+    if len(arts) < 4:
+        raise RuntimeError(f"moe[{expert_name}] fit: only {len(arts)} pre-holdout articles")
+
+    tickers = {t for ts in arts["tickers"] for t in ts}
+    assets_df, series, bench = adjusted_series(conn, settings, asof, tickers)
+    rets: dict[str, pd.DataFrame] = {}
+    for aid, s in series.items():
+        a = assets_df.loc[aid]
+        tk = a["ticker"]
+        key = tk if tk in tickers else tk.removesuffix("/USD")
+        if key in tickers:
+            rets[key] = return_frame(s, bench(a["asset_class"], tk), settings.config.labels)
+
+    sent_map = _article_sentiment_and_known(arts, rets, asof, n_bins=cfg.sentiment_bins)
+    del assets_df, series, bench, rets
+    gc.collect()
+    sent_map = {
+        aid: (sbin, known_at)
+        for aid, (sbin, known_at) in sent_map.items()
+        if known_at.astimezone(ET).date() < holdout.start
+    }
+    arts = arts[arts["article_id"].isin(sent_map)].reset_index(drop=True)
+    if len(arts) < 4:
+        raise RuntimeError(f"moe[{expert_name}] fit: only {len(arts)} closed-label articles")
+
+    clean_texts = [sanitize_article_text(str(t or "")) for t in arts["text"]]
+    kw_csr = voc.transform(clean_texts)
+    ticker_to_idx: dict[str, int] = {}
+    for i, tk in enumerate(asset_tickers):
+        ticker_to_idx[tk] = i
+        ticker_to_idx[tk.removesuffix("/USD")] = i
+
+    records: list[_TextOnlyRecord] = []
+    for row_i, row in enumerate(arts.itertuples(index=False)):
+        aid_i = int(row.article_id)
+        sbin, known_at = sent_map[aid_i]
+        ts = pd.Timestamp(row.released_at)
+        ts_utc = ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
+        rel_dt = ts_utc.to_pydatetime()
+        if rel_dt.astimezone(ET).date() >= holdout.start:
+            continue
+        if known_at.astimezone(ET).date() >= holdout.start:
+            continue
+        ment = np.zeros(len(asset_ids), dtype=bool)
+        for tk in row.tickers:
+            idx = ticker_to_idx.get(tk)
+            if idx is not None:
+                ment[idx] = True
+        clean = clean_texts[row_i]
+        text_ids = encode_article_text(tok, clean, max_tokens=cfg.finetune.max_text_tokens)
+        src = str(row.source)
+        items_8k = (
+            extract_8k_items(
+                str(row.text or ""),
+                title=getattr(row, "title", None),
+                items=getattr(row, "items", None),
+            )
+            if src == "edgar_8k"
+            else None
+        )
+        ev_cls = event_class(src, clean, items_8k or None, cfg)
+        kw_idx = kw_csr[row_i].indices.astype(np.int32)
+        records.append(
+            _TextOnlyRecord(
+                article_id=aid_i,
+                released_at=rel_dt,
+                known_at=known_at,
+                text_ids=text_ids,
+                mentioned_mask=ment,
+                keyword_idx=kw_idx,
+                sentiment_target=sbin,
+                event_target=ev_cls,
+            )
+        )
+
+    del clean_texts, kw_csr, arts
+    check_training([r.released_at.astimezone(ET).date() for r in records], holdout)
+    check_training([r.known_at.astimezone(ET).date() for r in records], holdout)
+
+    train_idx, val_idx = walk_forward_split_articles(
+        [r.released_at for r in records],
+        val_frac=cfg.finetune.val_frac,
+        embargo_days=cfg.finetune.embargo_days,
+    )
+    train_ds = IndexedTextOnlyDataset([records[i] for i in train_idx], len(voc.terms))
+    val_ds = IndexedTextOnlyDataset([records[i] for i in val_idx], len(voc.terms))
+
+    spec = DigestLlmSpec.from_cfg(
+        cfg,
+        vocab_size=tok.get_vocab_size(),
+        n_assets=len(asset_ids),
+        n_keywords=len(voc.terms),
+        dropout=ms.dropout,
+        checkpointing=True,
+    )
+    base_ckpt = ckpt_root if ckpt_root is not None else Path(cfg.finetune.ckpt_dir) / "moe"
+    exp_ckpt = base_ckpt / expert_name
+    pretrain_ckpt = Path(cfg.pretrain.ckpt_dir) / CKPT_FILE
+    pad_id = tok.token_to_id("<pad>") or 0
+
+    res = finetune_digest_expert(
+        spec,
+        cfg.finetune,
+        settings.config.models.resources,
+        train_ds,
+        val_ds,
+        ckpt_dir=exp_ckpt,
+        expert_name=expert_name,
+        pretrain_ckpt=pretrain_ckpt if pretrain_ckpt.exists() else None,
+        pad_id=pad_id,
+        gpu=gpu,
+        compile_mode="off",
+        micro_batch_override=micro_batch,
+        grad_accum_override=grad_accum,
+        resume=resume,
+        check_start_ram=False,
+    )
+    summary = {
+        "expert": expert_name,
+        "status": res.status,
+        "epoch": res.epoch,
+        "best_val_loss": res.best_val_loss,
+        "val_metrics": res.val_metrics,
+        "n_train": len(train_ds),
+        "n_val": len(val_ds),
+        "best_ckpt_path": str(res.best_ckpt_path),
+        "ckpt_path": str(res.ckpt_path),
+    }
+    (exp_ckpt / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    return summary
+
+
+def fit_moe(
+    conn: psycopg.Connection,
+    settings: Settings,
+    asof: datetime,
+    *,
+    gpus: Sequence[int] = (0, 1),
+    micro_batch_stock: int = 16,
+    micro_batch_crypto: int = 12,
+    grad_accum: int = 2,
+    ckpt_root: Path | None = None,
+    root: Path | None = None,
+    max_articles: int | None = None,
+    resume: bool = True,
+) -> tuple[str, int | None, dict[str, object]]:
+    """Train both experts in parallel (stock on GPU 0, crypto on GPU 1) and register MoE bundle."""
+    import torch
+
+    cfg: LlmCfg = settings.config.models.llm
+    ms = settings.config.models.for_slot(SLOT)
+    holdout = settings.config.validation.holdout
+    base_ckpt = ckpt_root if ckpt_root is not None else Path(cfg.finetune.ckpt_dir) / "moe"
+    base_ckpt.mkdir(parents=True, exist_ok=True)
+
+    avail = torch.cuda.device_count() if torch.cuda.is_available() else 0
+    valid_gpus = [int(g) for g in gpus if 0 <= int(g) < avail]
+
+    if len(valid_gpus) >= 2:
+        specs = [
+            ("stock", valid_gpus[0], micro_batch_stock),
+            ("crypto", valid_gpus[1], micro_batch_crypto),
+        ]
+        procs: list[tuple[str, int, subprocess.Popen[str]]] = []
+        for exp_name, gpu_id, mb in specs:
+            env = os.environ.copy()
+            env["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
+            cmd = [
+                sys.executable,
+                "-m",
+                "qt.models.llm.job",
+                "--fit-moe",
+                "--expert",
+                exp_name,
+                "--asof",
+                asof.isoformat(),
+                "--gpus",
+                "0",
+                "--micro-batch",
+                str(mb),
+                "--grad-accum",
+                str(grad_accum),
+            ]
+            if max_articles is not None:
+                cmd.extend(["--max-articles", str(max_articles)])
+            if not resume:
+                cmd.append("--no-resume")
+            if root is not None:
+                cmd.extend(["--_worker-root", str(root)])
+            procs.append((exp_name, gpu_id, subprocess.Popen(cmd, env=env, text=True)))
+
+        failed: list[tuple[str, int, int]] = []
+        for exp_name, gpu_id, proc in procs:
+            rc = proc.wait()
+            if rc != 0:
+                failed.append((exp_name, gpu_id, rc))
+        if failed:
+            raise RuntimeError(f"fit-moe worker(s) failed: {failed}")
+
+        stock_sum = json.loads((base_ckpt / "stock" / "summary.json").read_text(encoding="utf-8"))
+        crypto_sum = json.loads((base_ckpt / "crypto" / "summary.json").read_text(encoding="utf-8"))
+    else:
+        gpu0 = valid_gpus[0] if valid_gpus else None
+        stock_sum = fit_moe_expert(
+            conn,
+            settings,
+            asof,
+            "stock",
+            ckpt_root=base_ckpt,
+            root=root,
+            gpu=gpu0,
+            micro_batch=micro_batch_stock,
+            grad_accum=grad_accum,
+            max_articles=max_articles,
+            resume=resume,
+        )
+        crypto_sum = fit_moe_expert(
+            conn,
+            settings,
+            asof,
+            "crypto",
+            ckpt_root=base_ckpt,
+            root=root,
+            gpu=gpu0,
+            micro_batch=micro_batch_crypto,
+            grad_accum=grad_accum,
+            max_articles=max_articles,
+            resume=resume,
+        )
+
+    if stock_sum["status"] != "completed" or crypto_sum["status"] != "completed":
+        return NAME, None, {"stock": stock_sum, "crypto": crypto_sum}
+
+    tok_path = Path(cfg.pretrain.corpus_dir) / "tokenizer.json"
+    voc = _active_svm_vocab(conn, root)
+    asset_ids, asset_tickers, crypto_tickers = _load_asset_schema(conn)
+
+    version = 1 + (
+        conn.execute(
+            "SELECT max(version) FROM model_registry WHERE name = %s", (NAME,)
+        ).fetchone()[0]
+        or 0
+    )
+    conf = {
+        "architecture": "moe_2expert",
+        "llm": cfg.model_dump(mode="json"),
+        "trainer": ms.model_dump(mode="json"),
+        "asof": asof.isoformat(),
+        "holdout_start": str(holdout.start),
+        "experts": ["stock", "crypto"],
+    }
+    metrics = {
+        "architecture": "moe_2expert",
+        "stock_best_val_loss": stock_sum["best_val_loss"],
+        "crypto_best_val_loss": crypto_sum["best_val_loss"],
+        "stock_n_train": stock_sum["n_train"],
+        "stock_n_val": stock_sum["n_val"],
+        "crypto_n_train": crypto_sum["n_train"],
+        "crypto_n_val": crypto_sum["n_val"],
+        **{f"stock_{k}": v for k, v in dict(stock_sum["val_metrics"]).items()},
+        **{f"crypto_{k}": v for k, v in dict(crypto_sum["val_metrics"]).items()},
+    }
+    # Register ONLY — NEVER call registry.activate!
+    d = registry.register(conn, NAME, version, SLOT, conf, {}, metrics, root=root)
+
+    for _exp_name, exp_sum, out_name in (
+        ("stock", stock_sum, "stock_expert.pt"),
+        ("crypto", crypto_sum, "crypto_expert.pt"),
+    ):
+        best_p = Path(str(exp_sum["best_ckpt_path"]))
+        src_p = best_p if best_p.exists() else Path(str(exp_sum["ckpt_path"]))
+        st = torch.load(src_p, map_location="cpu", weights_only=False)
+        torch.save(st["model"], d / out_name)
+
+    shutil.copy2(tok_path, d / "tokenizer.json")
+    voc.save(d)
+    (d / "schema.json").write_text(
+        json.dumps(
+            {
+                "asset_ids": asset_ids,
+                "asset_tickers": asset_tickers,
+                "crypto_tickers": crypto_tickers,
+                "asset_feature_keys": [],
+                "market_feature_keys": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    conn.commit()
+    log.info("llm_moe_fit", extra={"version": version, **metrics})
+    return NAME, version, metrics
+
+
 def _partition_ids_for_gpus(
     article_ids: Sequence[int], gpus: Sequence[int]
 ) -> list[tuple[int, list[int]]]:
@@ -871,6 +1291,17 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m qt.models.llm.job")
     ap.add_argument("--fit", action="store_true", help="fine-tune and register a new LLM version")
     ap.add_argument(
+        "--fit-moe",
+        action="store_true",
+        help="fine-tune Stage B2 2-expert text-only MoE LLM (stock on GPU 0, crypto on GPU 1)",
+    )
+    ap.add_argument(
+        "--expert",
+        choices=("stock", "crypto"),
+        default=None,
+        help="train only one MoE expert (used internally by --fit-moe workers)",
+    )
+    ap.add_argument(
         "--backfill-digests",
         action="store_true",
         help="run language-pass-only backfill into article_digest for pre-holdout articles",
@@ -879,8 +1310,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-articles", type=int, default=None, help="optional cap on articles")
     ap.add_argument("--no-resume", action="store_true", help="ignore existing finetune checkpoint")
     ap.add_argument("--model-version", type=int, default=None, help="LLM version for backfill")
-    ap.add_argument("--gpus", default="0,1", help="comma-separated GPU indices for backfill")
-    ap.add_argument("--micro-batch", type=int, default=48, help="micro-batch size for backfill")
+    ap.add_argument("--gpus", default="0,1", help="comma-separated GPU indices")
+    ap.add_argument("--micro-batch", type=int, default=48, help="micro-batch size")
+    ap.add_argument("--grad-accum", type=int, default=2, help="grad accum steps for --fit-moe")
     ap.add_argument(
         "--sources",
         default="edgar_8k,crypto_archive",
@@ -890,8 +1322,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--_worker-ids-file", default=None, help=argparse.SUPPRESS)
     ap.add_argument("--_worker-root", default=None, help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
-    if not a.fit and not a.backfill_digests:
-        ap.error("nothing to do: pass --fit or --backfill-digests")
+    if not a.fit and not a.fit_moe and not a.backfill_digests:
+        ap.error("nothing to do: pass --fit, --fit-moe, or --backfill-digests")
 
     settings = config.load()
     connect = lambda: dbconn.connect(settings)  # noqa: E731
@@ -935,7 +1367,43 @@ def main(argv: list[str] | None = None) -> int:
     now = datetime.now(UTC)
     check_start(settings.config.models.resources, now)
     asof = a.asof.replace(tzinfo=a.asof.tzinfo or UTC) if a.asof else now
+    root = Path(a._worker_root) if a._worker_root else None
     with connect() as conn:
+        if a.fit_moe:
+            gpu_list = [int(g.strip()) for g in a.gpus.split(",") if g.strip()]
+            if a.expert is not None:
+                res_exp = fit_moe_expert(
+                    conn,
+                    settings,
+                    asof,
+                    a.expert,
+                    root=root,
+                    gpu=gpu_list[0] if gpu_list else None,
+                    micro_batch=a.micro_batch,
+                    grad_accum=a.grad_accum,
+                    max_articles=a.max_articles,
+                    resume=not a.no_resume,
+                )
+                print(json.dumps(res_exp, indent=2, default=str))
+            else:
+                name, version, metrics = fit_moe(
+                    conn,
+                    settings,
+                    asof,
+                    gpus=gpu_list,
+                    grad_accum=a.grad_accum,
+                    root=root,
+                    max_articles=a.max_articles,
+                    resume=not a.no_resume,
+                )
+                print(
+                    json.dumps(
+                        {"name": name, "version": version, "metrics": metrics},
+                        indent=2,
+                        default=str,
+                    )
+                )
+            return 0
         name, version, res = fit(
             conn,
             settings,

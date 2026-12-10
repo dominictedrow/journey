@@ -1,0 +1,100 @@
+@import "tailwindcss";
+
+:root {
+  --bg-obsidian: #030508;
+  --bg-panel: #080c14;
+  --bg-panel-alt: #0b121e;
+  --border-hairline: #1a2436;
+  --border-active: #2c3e5e;
+  --accent-amber: #f59e0b;
+  --accent-yellow: #facc15;
+  --accent-green: #22c55e;
+  --accent-red: #ef4444;
+  --accent-cyan: #06b6d4;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-obsidian);
+  color: #e2e8f0;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  overflow: hidden;
+}
+
+.font-mono-num {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Institutional terminal panel styling */
+.term-panel {
+  background: linear-gradient(180deg, #090e17 0%, #060910 100%);
+  border: 1px solid #1a2436;
+  border-radius: 2px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.term-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px;
+  background: #0c121e;
+  border-bottom: 1px solid #1a2436;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #f59e0b;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+/* Thin obsidian scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #05080f;
+}
+::-webkit-scrollbar-thumb {
+  background: #1e293b;
+  border-radius: 1px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #334155;
+}
+
+/* React Flow overrides for dark terminal */
+.react-flow__node {
+  font-family: "JetBrains Mono", monospace;
+}
+.react-flow__attribution {
+  display: none !important;
+}
+
+@keyframes pulse-yellow {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(250, 204, 21, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 12px 3px rgba(250, 204, 21, 0.3);
+  }
+}
+
+.node-running {
+  animation: pulse-yellow 1.8s infinite;
+}

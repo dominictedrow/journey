@@ -4,7 +4,31 @@
 
 ---
 
-## CURRENT CHECKPOINT: v30 / 2026-12-07 (Session 25, Phase 8 gate passed + Phases 9 & 10 built & v1/v2 trained — Phase 11 next)
+## CURRENT CHECKPOINT: v31 / 2026-12-09 (Session 26, Quant Pipeline Terminal Dashboard built & live)
+
+| | |
+|---|---|
+| **Phase** | **Dashboard built & live** (`http://127.0.0.1:8420`, D-092): FastAPI + WebSocket backend (`src/qt/dashboard/`), React/TypeScript/Three.js terminal SPA (`dashboard/`), migration **018** (`pipeline_controls` + `pipeline_commands`). **Next:** Dom review + commit; then Phase 11 / v3 model upgrades. |
+| **Last session** | S26 ([handoff](docs/handoffs/2026-12-09_s26_dashboard.md)) |
+| **DB / Live** | Migrations through **018** (`pipeline_controls` + `pipeline_commands`). Active slots: `svm_relevance@1`, `llm_news@1`. Dashboard launcher: `python scripts/run_dashboard.py`. |
+| **Git** | `vibe/quant_trader` has uncommitted dashboard files + 32 prior local commits ahead of `origin` — NOT pushed (needs Dom's OK) |
+
+### Next exact task
+1. **Dashboard check & commit:** Dom inspects `http://127.0.0.1:8420` across `HOME`, `PORTFOLIO`, `HEALTH`, `QUANT MODELS`, then commit dashboard files cleanly.
+2. **Push check:** Get Dom's OK to push local commits on `vibe/quant_trader` to `origin`.
+3. **Optional v3 model upgrades:** `market_transformer v3` (unified `y_fav >= 0` target) and `meta_learner v3` (lean `QuantileRankGauss` per-asset subset + 3 OOF votes + HMM regime).
+4. **Operational carry-overs:** Market-hours (`10:00–15:15 ET`) `$1` live smoke test (`QT_LIVE_SMOKE=1 python -m pytest tests/test_live_smoke.py -s`); confirm first `exec_preopen` with equity holdings (D-075).
+
+### Open questions for Dom
+- [ ] Any visual or data tweaks wanted on the dashboard before committing?
+- [ ] OK to push local commits on `vibe/quant_trader`?
+- [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; crypto volume source
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v30 / 2026-12-07 (Session 25, Phase 8 gate passed + Phases 9 & 10 built & v1/v2 trained — Phase 11 next)
 
 | | |
 |---|---|

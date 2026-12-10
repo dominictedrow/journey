@@ -26,9 +26,10 @@ defaults:                   # shared trainer settings; a slot overrides any key
   checkpointing: false
   fused_ce: false
 
-slots:                      # exactly these nine; kind = relevance|llm|vote|meta|price
+slots:                      # ten slots (Stage B3 adds delta_mlp); kind = relevance|llm|delta|vote|meta|price
   svm:                { kind: relevance, cal_frac: 0.0 }                    # binary MSE: no calibration slice
-  llm:                { kind: llm, seeds: 1, gpu: 0 }                       # split pp/ep is a candidate here
+  llm:                { kind: llm, seeds: 1, gpu: 0 }                       # Stage B2: 2-expert article-level MoE
+  delta_mlp:          { kind: delta, seeds: 1, gpu: 0, lr: 1.0e-3, max_epochs: 25, patience: 5, dropout: 0.15 }  # Stage B3: standalone Δ MLP
   mlp:                { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }  # compact cross_section (~5k dims) on 5070
   cnn1:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0, accum_steps: 1, max_epochs: 30, patience: 5 }  # D-090: cross_section on 5070
   cnn2:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }
@@ -41,7 +42,8 @@ resources:
   ram_cap_gb: 4             # RAM guard refuses to start over this
   train_blackout_et: ["18:00", "19:45"]   # no training while the evening rules run
   num_workers: 0
-  pin_memory_mb: 64
+  pin_memory_mb: 512        # Stage B1: bumped 64 -> 512 MB for dual-GPU pinned staging
+  devices: [0, 1]           # Stage B1: cuda:0 (RTX 5070 12 GB) + cuda:1 (RTX 5060 8 GB)
 
 news:
   quota_per_day: 150
@@ -148,6 +150,26 @@ llm:
     analyst_rating: ["upgrade to", "downgrade", "price target", "initiates coverage"]
     bankruptcy_delisting: ["bankruptcy", "chapter 11", "delist"]
 
+# Stage B3 standalone price-modification MLP (decoupled from LLM weights)
+delta_mlp:
+  hidden: 256
+  layers: 3
+  digest_dim: 64
+  keyword_hash_dim: 128
+  activation: silu
+  delta_clip: 1.0
+  huber_delta: 0.1
+  delta_top_frac: 0.2
+  catalyst_top_frac: 0.05
+  catalyst_days: 5
+  risk_article_share: 0.25
+  news_feature_version_offset: 1000
+  lookback_days: 5
+  micro_batch: 32
+  val_frac: 0.15
+  embargo_days: 5
+  seed: 42
+
 # Phase 9 vote models (docs/components/09_vote_models.md §8; D-083, D-085)
 votes:
   panel_dir: data/vote_panel
@@ -163,19 +185,20 @@ votes:
     micro_batch: 16
   cnn1:
     window_days: 32            # shortened 64 -> 32 per Dom (D-089) for practical training time
-    channels: [32, 64, 128, 256]
+    channels: [64, 128, 256, 512]  # Stage B4: 2x scale (1.77M -> 7.06M params)
     kernel: 3
     pool: 2
-    activation: gelu
+    activation: silu           # Stage B4: silu/mish smooth non-monotonic activations
     init: xavier_normal
     spp_levels: [1, 2, 4]
     use_spp: true
     row_order: family          # family | correlation (EXP-005)
     row_mode: cross_section    # cross_section (D-090) | full
     conv_dim: 2                # 2 | 1 (EXP-005)
-    class_weight_mode: balanced  # Wave 4: counter 83% flat-prior collapse
-    directional_loss_weight: 0.5
-    micro_batch: 16            # cross_section fits easily at bs=16 on 5070
+    class_weight_mode: sqrt_balanced  # Stage B4: gentler sqrt inverse-freq weighting vs over-penalized balanced
+    focal_gamma: 1.5           # Stage B4: focal modulation to recover log_loss without flat collapse
+    directional_loss_weight: 0.25
+    micro_batch: 32            # Stage B4: bumped 16 -> 32 (~0.9 GB VRAM on 5070/5060)
   transformer:
     window_days: 64
     layers: 8

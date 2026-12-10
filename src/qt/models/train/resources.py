@@ -48,6 +48,19 @@ def check_vram(gpu: int, need_gb: float) -> None:
         raise ResourceError(f"cuda:{gpu} has {free / GB:.1f} GB free < {need_gb} GB needed")
 
 
+def check_vram_multi(gpus: Sequence[int], need_gb: float | Sequence[float]) -> None:
+    """Verify free VRAM on each GPU in ``gpus``."""
+    needs = (
+        [float(need_gb)] * len(gpus)
+        if isinstance(need_gb, (int, float))
+        else [float(x) for x in need_gb]
+    )
+    if len(needs) != len(gpus):
+        raise ValueError(f"need_gb length ({len(needs)}) != gpus length ({len(gpus)})")
+    for gpu, req in zip(gpus, needs, strict=True):
+        check_vram(int(gpu), req)
+
+
 def peak_rss_gb() -> float:
     """This process's peak resident memory (Windows peak working set; current RSS elsewhere)."""
     mi = psutil.Process().memory_info()
@@ -59,3 +72,10 @@ def launch(args: Sequence[str], gpu: int | None) -> subprocess.Popen:
     env = {**os.environ, "CUDA_VISIBLE_DEVICES": "" if gpu is None else str(gpu)}
     return subprocess.Popen(list(args), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True)  # fmt: skip
+
+
+def launch_multi(
+    worker_specs: Sequence[tuple[Sequence[str], int | None]],
+) -> list[subprocess.Popen]:
+    """Launch multiple GPU-pinned worker processes concurrently."""
+    return [launch(args, gpu) for args, gpu in worker_specs]
