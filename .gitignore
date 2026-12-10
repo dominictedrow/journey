@@ -34,6 +34,11 @@ reports/*
 # notebooks
 .ipynb_checkpoints/
 
+# dashboard frontend
+dashboard/node_modules/
+dashboard/dist/
+*.tsbuildinfo
+
 # os / editor
 .DS_Store
 ._*

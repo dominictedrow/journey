@@ -6,6 +6,8 @@ no-op stub, so the daily cycle decides exactly as the momentum baseline does tod
 - svm (8a): P(relevant) per article -> ``article_relevance``. Stub: 1.0 for every article;
   a trained SVM (``qt.models.svm.job``) once one is activated.
 - llm (8b): a delta per feature, clipped to +-1. Stub: 0 for every feature (adjusted = raw).
+- delta_mlp (Stage B3): standalone price-modification MLP mapping ``article_digest`` + raw
+  features to per-asset and market deltas. Stub: 0 for every feature (adjusted = raw).
 - vote slots (9): per run, an ``equity`` and a ``crypto`` vote, each P(up/flat/down)
   -> ``model_votes``. Stub: the class frequencies of the market_cash label (a constant prior).
 - meta (10a): score s and conviction c per asset -> ``meta_scores``. Stub: passes the
@@ -70,6 +72,12 @@ def svm_stub(conn: psycopg.Connection, article_ids: Iterable[int]) -> int:
 
 # ---------------------------------------------------------------- llm (8b)
 def llm_stub(feature_names: Iterable[str]) -> dict[str, float]:
+    """Delta 0 for every feature: the adjusted feature version equals the raw one."""
+    return dict.fromkeys(feature_names, 0.0)
+
+
+# ---------------------------------------------------------------- delta_mlp (Stage B3)
+def delta_mlp_stub(feature_names: Iterable[str]) -> dict[str, float]:
     """Delta 0 for every feature: the adjusted feature version equals the raw one."""
     return dict.fromkeys(feature_names, 0.0)
 
@@ -178,14 +186,21 @@ def load_meta_scores_asof(conn: psycopg.Connection, asof: datetime, model: str,
 
 def run_chain(conn: psycopg.Connection, settings: Settings, run_id: str, asof: datetime,
               baseline_scores: pd.DataFrame) -> pd.DataFrame:  # fmt: skip
-    """The 18:30 slot chain (doc 07 §4): news quota -> svm -> llm -> votes -> meta. Every slot
-    runs its active model. The svm (8a), llm (8b), vote (9), and meta (10a) slots dispatch to
-    their active runners when non-stub; market_transformer (10b) runs during exec_place.
-    Returns the meta slot's (s, c)."""
+    """The 18:30 slot chain (doc 07 §4): news quota -> svm -> llm -> delta_mlp -> votes -> meta.
+    Every slot runs its active model. The svm (8a), llm (8b), delta_mlp (Stage B3), vote (9), and
+    meta (10a) slots dispatch to their active runners when non-stub; market_transformer (10b) runs
+    during exec_place. Returns the meta slot's (s, c)."""
     ensure_stubs(conn)
     for slot in SLOT_NAMES:
         a = registry.active(conn, slot)
-        if slot not in ("svm", "llm", *VOTE_SLOTS, "meta", "market_transformer") and a != (
+        if slot not in (
+            "svm",
+            "llm",
+            "delta_mlp",
+            *VOTE_SLOTS,
+            "meta",
+            "market_transformer",
+        ) and a != (
             stub_name(slot),
             STUB_VERSION,
         ):
@@ -207,6 +222,12 @@ def run_chain(conn: psycopg.Connection, settings: Settings, run_id: str, asof: d
         from qt.models.llm.infer import score_day
 
         score_day(conn, settings, llm[0], llm[1], run_id, asof, selected)
+
+    delta_mlp = registry.active(conn, "delta_mlp")
+    if delta_mlp != (stub_name("delta_mlp"), STUB_VERSION):
+        from qt.models.delta_mlp.job import score_day as score_delta_mlp
+
+        score_delta_mlp(conn, settings, delta_mlp[0], delta_mlp[1], run_id, asof)
 
     # Phase 9 per-slot vote dispatch (D-085 (b)): active trained slots run their runner;
     # remaining slots write their prior stub.

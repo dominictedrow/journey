@@ -40,6 +40,7 @@ from qt.common.calendar import ET, TradingCalendar
 from qt.common.config import Settings
 from qt.common.paths import repo_path
 from qt.common.reports import write_daily_summary
+from qt.orchestrator.controls import is_component_enabled
 
 log = logging.getLogger("qt.orchestrator")
 
@@ -80,7 +81,19 @@ class JobRunner:
     _stale: set[str] = field(default_factory=set)  # feeds already alerted as stale
     _broker: object = None  # Broker, built on the first exec job via make_broker
 
+    def _is_enabled(self, component: str) -> bool:
+        try:
+            with self.connect() as conn:
+                if not is_component_enabled(conn, component):
+                    log.info("job_skipped_maintenance", extra={"component": component})
+                    return False
+        except Exception:
+            log.debug("controls_check_failed", extra={"component": component}, exc_info=True)
+        return True
+
     def run_job(self, job: str) -> list[Outcome]:
+        if not self._is_enabled(job):
+            return []
         collectors = JOB_COLLECTORS[job]()
         if not collectors:
             log.info("job_no_collectors", extra={"job": job})
@@ -155,6 +168,8 @@ class JobRunner:
     def features_daily(self, now: datetime | None = None) -> str:
         """18:00 ET every day: the feature build for today's decision time, unless a gate feed is
         stale (then the run is recorded as ``stale_inputs`` and alerts). Returns the status."""
+        if not self._is_enabled("features_daily"):
+            return "skipped_maintenance"
         from qt.common import alerts
         from qt.common.runs import run_context
 
@@ -170,10 +185,14 @@ class JobRunner:
 
     def hmm_refit(self) -> str:
         """First Sunday of the month: fit the new monthly HMM (and any missed ones)."""
+        if not self._is_enabled("hmm_refit"):
+            return "skipped_maintenance"
         return self._run_build(["--refit-hmm"], "hmm_refit")
 
     def labels_daily(self) -> str:
         """After features_daily: label rows whose horizon closed in the lookback window."""
+        if not self._is_enabled("labels_daily"):
+            return "skipped_maintenance"
         return self._run_build(["--daily"], "labels_daily", module="qt.labels.build")
 
     def _run_build(self, args: list[str], job: str, module: str = "qt.features.build") -> str:
@@ -198,6 +217,8 @@ class JobRunner:
     # ------------------------------------------------------------ executor jobs (Phase 6)
     def exec(self, job: str, now: datetime | None = None) -> str:
         """Run one execution cycle job (``rules_daily`` or ``exec_*``) with the active broker."""
+        if not self._is_enabled(job):
+            return "skipped_maintenance"
         from qt.execution import cycle
 
         if job == "exec_crypto":
@@ -243,6 +264,8 @@ class JobRunner:
                                self.settings.config.execution.crypto_watchdog_min, now)
 
     def backup(self) -> bool:
+        if not self._is_enabled("backup"):
+            return False
         from qt.db.backup import backup_job
 
         return backup_job(self.settings, self.connect)
