@@ -97,7 +97,6 @@ export function HomeView({ logs, wsConnected }: HomeViewProps) {
                       <PortfolioPie
                         holdings={summary?.holdings_pie ?? []}
                         sectors={summary?.sector_pie ?? []}
-                        compact
                       />
                     </Panel>
                     <ResizeHandle orientation="horizontal" />

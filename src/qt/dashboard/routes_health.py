@@ -9,6 +9,7 @@ from typing import Any
 
 from fastapi import APIRouter, Query, Request
 
+from qt.common.config import SLOT_NAMES
 from qt.common.paths import REPO_ROOT, repo_path, visible_files
 from qt.dashboard.db import get_state, to_float, to_iso
 from qt.orchestrator import controls
@@ -44,6 +45,9 @@ EXPECTED_SCHEMA: dict[str, tuple[str, ...]] = {
 }
 
 
+_LOG_TAIL_READ_BYTES = 524_288  # 512 KB tail cap per file
+
+
 def _read_recent_logs(log_dir: Path, limit: int, level: str | None = None) -> list[dict[str, Any]]:
     if not log_dir.exists():
         return []
@@ -52,9 +56,18 @@ def _read_recent_logs(log_dir: Path, limit: int, level: str | None = None) -> li
     wanted = level.upper() if level else None
     for path in files:
         try:
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            size = path.stat().st_size
+            start = max(0, size - _LOG_TAIL_READ_BYTES)
+            with path.open("rb") as fh:
+                fh.seek(start)
+                raw = fh.read()
         except OSError:
             continue
+        if start > 0:
+            first_nl = raw.find(b"\n")
+            if first_nl != -1:
+                raw = raw[first_nl + 1 :]
+        lines = raw.decode("utf-8", errors="replace").splitlines()
         for line in reversed(lines):
             if not line.strip():
                 continue
@@ -483,17 +496,7 @@ def health_models(request: Request) -> dict:
         ctrls = {c.component: c.enabled for c in controls.list_controls(conn)}
 
     out = []
-    for slot_name in (
-        "svm",
-        "llm",
-        "mlp",
-        "cnn1",
-        "cnn2",
-        "transformer",
-        "polymarket",
-        "meta",
-        "market_transformer",
-    ):
+    for slot_name in SLOT_NAMES:
         act = activations.get(slot_name)
         reg = latest_reg.get(slot_name)
         enabled = ctrls.get(f"model:{slot_name}", True) and ctrls.get("__all__", True)
@@ -694,7 +697,19 @@ def pipeline_dag(request: Request) -> dict:
             "col": 2,
             "row": 1.5,
             "status": _norm_status(
-                run_state.get("predict", {}).get("status") or "ok", ctrls.get("model:mlp", True)
+                run_state.get("predict", {}).get("status")
+                or (
+                    "ok"
+                    if any(
+                        s in act_map
+                        for s in ("mlp", "cnn1", "cnn2", "transformer", "polymarket")
+                    )
+                    else "idle"
+                ),
+                all(
+                    ctrls.get(f"model:{s}", True)
+                    for s in ("mlp", "cnn1", "cnn2", "transformer", "polymarket")
+                ),
             ),
             "detail": "5 Specialists (OOF/Live)",
         },
@@ -705,7 +720,13 @@ def pipeline_dag(request: Request) -> dict:
             "col": 2,
             "row": 3,
             "status": _norm_status(
-                run_state.get("meta", {}).get("status") or "ok", ctrls.get("model:meta", True)
+                run_state.get("meta", {}).get("status")
+                or (
+                    "ok"
+                    if ("meta" in act_map or "market_transformer" in act_map)
+                    else "idle"
+                ),
+                ctrls.get("model:meta", True) and ctrls.get("model:market_transformer", True),
             ),
             "detail": "Ensemble + L2",
         },

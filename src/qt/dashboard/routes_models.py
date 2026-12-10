@@ -279,6 +279,8 @@ def models_3d(request: Request) -> dict:
             while len(row_vals) < 14:
                 row_vals.append(round(-0.2 - 0.3 * max(-to_float(imb), 0.0), 4))
             l2_grid.append(row_vals)
+        if len(l2_grid) == 1:
+            l2_grid.append(list(l2_grid[0]))
     else:
         l2_grid = _seeded_surface(14, 14, seed=2.2, amp=0.9)
 
@@ -297,10 +299,10 @@ def models_3d(request: Request) -> dict:
         {
             "id": "llm",
             "title": "02 · LLM News Event Constellation",
-            "subtitle": "Structured sentiment × confidence × event taxonomy",
+            "subtitle": "Structured sentiment × signal density × event taxonomy",
             "badge": _badge("llm"),
             "kind": "constellation",
-            "axes": ["Sentiment", "Confidence", "Event Class"],
+            "axes": ["Sentiment", "Signal Density", "Event Class"],
             "points": llm_points,
             "count": len(llm_points),
         },

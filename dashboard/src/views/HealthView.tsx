@@ -49,6 +49,7 @@ const COLLECTOR_COMPONENTS = new Set([
 const MODEL_SLOT_ORDER = [
   "svm",
   "llm",
+  "delta_mlp",
   "mlp",
   "cnn1",
   "cnn2",
@@ -667,16 +668,16 @@ export function HealthView({ logs, connected, health, onRefreshHealth }: HealthV
             </div>
           </div>
 
-          {/* PANEL 2: MODEL RUNS MATRIX (ALL 9 SLOTS) */}
+          {/* PANEL 2: MODEL RUNS MATRIX */}
           <div className="term-panel shrink-0">
             <div className="term-header">
               <div className="flex items-center gap-1.5">
                 <Cpu className="w-3.5 h-3.5 text-[#F59E0B]" />
-                <span>MODEL RUNS MATRIX (ALL 9 SLOTS)</span>
+                <span>MODEL RUNS MATRIX ({orderedModels.length || MODEL_SLOT_ORDER.length} SLOTS)</span>
               </div>
               <span className="text-[9.5px] text-[#94A3B8] font-normal">
-                {orderedModels.filter((m) => m.status === "ok").length}/{orderedModels.length || 9}{" "}
-                ACTIVE
+                {orderedModels.filter((m) => m.status === "ok").length}/
+                {orderedModels.length || MODEL_SLOT_ORDER.length} ACTIVE
               </span>
             </div>
 
