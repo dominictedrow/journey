@@ -137,6 +137,9 @@ class TransformerVoteDataset:
         window_days: int = 64,
         *,
         precomputed_asset_means: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
+        equity_day_digests: Sequence[DigestWordTokens] | dict[int, DigestWordTokens] | None = None,
+        max_digest_tokens: int | None = None,
+        digest_len_bucket: int = 1,
     ) -> None:
         if window_days < 1:
             raise ValueError(f"window_days must be >= 1, got {window_days}")
@@ -163,6 +166,11 @@ class TransformerVoteDataset:
 
         self.panel = panel
         self.day_digests = day_digests
+        self.equity_day_digests = equity_day_digests
+        self.max_digest_tokens = (
+            int(max_digest_tokens) if max_digest_tokens is not None else None
+        )
+        self.digest_len_bucket = max(1, int(digest_len_bucket))
         self.day_indices = day_arr
         self.market_ids = mkt_ids
         self.window_days = int(window_days)
@@ -183,11 +191,16 @@ class TransformerVoteDataset:
     def __len__(self) -> int:
         return int(len(self.day_indices))
 
-    def _digest_for_day(self, day_idx: int) -> DigestWordTokens:
-        if isinstance(self.day_digests, dict):
-            return self.day_digests.get(day_idx, _EMPTY_DIGEST)
-        if 0 <= day_idx < len(self.day_digests):
-            return self.day_digests[day_idx]
+    def _digest_for_day(self, day_idx: int, market_id: int = 0) -> DigestWordTokens:
+        src = (
+            self.equity_day_digests
+            if (market_id == 0 and self.equity_day_digests is not None)
+            else self.day_digests
+        )
+        if isinstance(src, dict):
+            return src.get(day_idx, _EMPTY_DIGEST)
+        if 0 <= day_idx < len(src):
+            return src[day_idx]
         return _EMPTY_DIGEST
 
     def _numeric_for_day(self, day_idx: int, market_id: int = 0) -> np.ndarray:
@@ -226,22 +239,31 @@ class TransformerVoteDataset:
             di = int(self.day_indices[row_idx])
             mi = int(self.market_ids[row_idx])
             x_arr[i] = self._numeric_for_day(di, mi)
-            digests.append(self._digest_for_day(di))
+            digests.append(self._digest_for_day(di, mi))
 
-        l_max = max((len(d) for d in digests), default=0)
+        cap = self.max_digest_tokens
+        lengths = [min(len(d), cap) if cap is not None else len(d) for d in digests]
+        raw_l_max = max(lengths, default=0)
+        if raw_l_max > 0 and self.digest_len_bucket > 1:
+            bucket = self.digest_len_bucket
+            l_max = ((raw_l_max + bucket - 1) // bucket) * bucket
+            if cap is not None:
+                l_max = min(l_max, cap)
+        else:
+            l_max = raw_l_max
+
         keyword_ids = np.zeros((b, l_max), dtype=np.int64)
         event_ids = np.zeros((b, l_max), dtype=np.int64)
         sentiment_ids = np.zeros((b, l_max), dtype=np.int64)
         ticker_flags = np.zeros((b, l_max), dtype=np.float32)
         word_mask = np.zeros((b, l_max), dtype=bool)
 
-        for i, d in enumerate(digests):
-            n = len(d)
+        for i, (d, n) in enumerate(zip(digests, lengths, strict=True)):
             if n > 0:
-                keyword_ids[i, :n] = d.keyword_ids
-                event_ids[i, :n] = d.event_ids
-                sentiment_ids[i, :n] = d.sentiment_ids
-                ticker_flags[i, :n] = d.ticker_flags
+                keyword_ids[i, :n] = d.keyword_ids[:n]
+                event_ids[i, :n] = d.event_ids[:n]
+                sentiment_ids[i, :n] = d.sentiment_ids[:n]
+                ticker_flags[i, :n] = d.ticker_flags[:n]
                 word_mask[i, :n] = True
 
         market_flag = self.market_ids[idx].copy()

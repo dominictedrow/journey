@@ -184,6 +184,10 @@ votes:
     activation: gelu
     conv_kernel: 5
     attn_residuals: false      # true in EXP-012
+    max_digest_tokens: 512     # cap per-day digest sequence length to bound SDPA memory
+    digest_len_bucket: 64      # pad L_max to fixed multiples to avoid compile recompilation
+    vocab_min_df: 5            # prevent hapax keyword bloat
+    vocab_max_size: 2000
     min_news_months: 6
     micro_batch: 8
   cnn2:

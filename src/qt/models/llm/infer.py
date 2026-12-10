@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import re
 from collections import Counter
 from collections.abc import Iterable, Sequence
@@ -26,6 +27,7 @@ import torch
 from tokenizers import Tokenizer
 
 from qt.collect.edgar_8k import SOURCE as EDGAR_8K
+from qt.common.calendar import ET
 from qt.common.config import LlmCfg, Settings
 from qt.features.matrix import features_asof
 from qt.models import registry
@@ -36,6 +38,7 @@ from qt.models.llm.passes import NewsLLM, NewsLlmSpec
 from qt.models.svm.vocab import Vocab
 from qt.models.train.device import detect
 
+log = logging.getLogger(__name__)
 RISK_EVENT_TYPE = "news_delta_dominance"
 NEWS_SHOCK_FEATURE = "news_shock"
 NEWS_CATALYST_FEATURE = "news_catalyst"
@@ -107,9 +110,12 @@ def sanitize_article_text(text: str) -> str:
     return _WS_RE.sub(" ", s).strip()
 
 
+CRYPTO_ARCHIVE = "crypto_archive"
+
+
 def allowed_sources(settings: Settings) -> set[str]:
-    """Whitelisted news sources: configured RSS feeds plus ``edgar_8k``."""
-    return set(settings.config.collect.news.feeds) | {EDGAR_8K}
+    """Whitelisted news sources: configured RSS feeds, ``edgar_8k``, and ``crypto_archive``."""
+    return set(settings.config.collect.news.feeds) | {EDGAR_8K, CRYPTO_ARCHIVE}
 
 
 def filter_sources(
@@ -844,6 +850,191 @@ def score_day(
             version_offset=offset,
         )
         return result
+    finally:
+        del loaded
+        if use_cuda:
+            torch.cuda.empty_cache()
+
+
+def pending_digest_article_ids(
+    conn: psycopg.Connection,
+    settings: Settings,
+    model: str,
+    version: int,
+    *,
+    sources: Sequence[str] = (EDGAR_8K, CRYPTO_ARCHIVE),
+    limit: int | None = None,
+) -> list[int]:
+    """Return pre-holdout ``article_id`` rows missing from ``article_digest``."""
+    src_list = [str(s) for s in sources if s]
+    if not src_list:
+        return []
+    holdout_start = settings.config.validation.holdout.start
+    cutoff_et = datetime(holdout_start.year, holdout_start.month, holdout_start.day, tzinfo=ET)
+    sql = (
+        "SELECT a.article_id "
+        "FROM articles a "
+        "WHERE a.source = ANY(%s) "
+        "AND a.released_at < %s "
+        "AND NOT EXISTS ("
+        "    SELECT 1 FROM article_digest d "
+        "    WHERE d.article_id = a.article_id AND d.model = %s AND d.version = %s"
+        ") "
+        "ORDER BY a.article_id ASC"
+    )
+    params: list[Any] = [src_list, cutoff_et, model, int(version)]
+    if limit is not None and limit > 0:
+        sql += " LIMIT %s"
+        params.append(int(limit))
+    rows = conn.execute(sql, tuple(params)).fetchall()
+    return [int(r[0]) for r in rows]
+
+
+@torch.no_grad()
+def backfill_language_digests(
+    conn: psycopg.Connection,
+    settings: Settings,
+    name: str,
+    version: int,
+    *,
+    article_ids: Sequence[int] | None = None,
+    sources: Sequence[str] = (EDGAR_8K, CRYPTO_ARCHIVE),
+    gpu: int | None = None,
+    micro_batch: int = 48,
+    flush_every: int = 512,
+    limit: int | None = None,
+    root: Path | None = None,
+) -> int:
+    """Run language-pass-only backfill into ``article_digest`` for pre-holdout articles.
+
+    Loads the registered LLM once, skips ``price_pass`` and ``write_adjusted_features`` (zero
+    ``features`` table bloat), enforces ``released_at < holdout.start`` (ET), and writes
+    idempotently via ``ON CONFLICT DO NOTHING``.
+    """
+    holdout_start = settings.config.validation.holdout.start
+    cutoff_et = datetime(holdout_start.year, holdout_start.month, holdout_start.day, tzinfo=ET)
+
+    if article_ids is None:
+        pending = pending_digest_article_ids(
+            conn, settings, name, version, sources=sources, limit=limit
+        )
+    else:
+        raw_ids = [int(a) for a in article_ids]
+        if not raw_ids:
+            return 0
+        # Enforce strict pre-holdout PIT guard and skip already-scored IDs even on explicit lists.
+        rows = conn.execute(
+            "SELECT a.article_id "
+            "FROM articles a "
+            "WHERE a.article_id = ANY(%s) "
+            "AND a.released_at < %s "
+            "AND NOT EXISTS ("
+            "    SELECT 1 FROM article_digest d "
+            "    WHERE d.article_id = a.article_id AND d.model = %s AND d.version = %s"
+            ") "
+            "ORDER BY a.article_id ASC",
+            (raw_ids, cutoff_et, name, int(version)),
+        ).fetchall()
+        pending = [int(r[0]) for r in rows]
+        if limit is not None and limit > 0:
+            pending = pending[: int(limit)]
+
+    if not pending:
+        log.info("backfill_digests_nothing_pending model=%s version=%d", name, version)
+        return 0
+
+    loaded = load_registered_llm(name, version, gpu=gpu, root=root)
+    use_cuda = loaded.device.type == "cuda"
+    mb = max(1, int(micro_batch))
+    chunk_sz = max(mb, int(flush_every))
+    total_written = 0
+    closed_vocab = set(loaded.vocab.terms)
+    allowed_events = set(loaded.cfg.events)
+    pad_id = loaded.tokenizer.token_to_id("<pad>") or 0
+    max_tokens = int(loaded.cfg.finetune.max_text_tokens)
+    max_chars = int(loaded.cfg.infer.max_chars)
+
+    try:
+        log.info(
+            "backfill_digests_start model=%s version=%d n_pending=%d device=%s micro_batch=%d",
+            name,
+            version,
+            len(pending),
+            loaded.device,
+            mb,
+        )
+        for offset in range(0, len(pending), chunk_sz):
+            id_chunk = pending[offset : offset + chunk_sz]
+            arts = _load_selected_articles(conn, id_chunk, max_chars)
+            if arts.empty:
+                continue
+
+            encoded: list[tuple[int, list[int]]] = []
+            for row in arts.itertuples(index=False):
+                clean = sanitize_article_text(str(row.text or ""))
+                ids_list = encode_article_text(loaded.tokenizer, clean, max_tokens=max_tokens)
+                encoded.append((int(row.article_id), ids_list))
+
+            # Length-sort within the chunk to minimize padding overhead per micro-batch.
+            encoded.sort(key=lambda pair: len(pair[1]))
+
+            digests: list[ArticleDigest] = []
+            for start in range(0, len(encoded), mb):
+                batch = encoded[start : start + mb]
+                b = len(batch)
+                max_t = max(len(ids_l) for _, ids_l in batch)
+                ids_np = np.full((b, max_t), pad_id, dtype=np.int64)
+                mask_np = np.zeros((b, max_t), dtype=bool)
+                for i, (_, ids_l) in enumerate(batch):
+                    n_tok = len(ids_l)
+                    ids_np[i, :n_tok] = ids_l
+                    mask_np[i, :n_tok] = True
+                ids_t = torch.from_numpy(ids_np).to(device=loaded.device, non_blocking=use_cuda)
+                text_mask = torch.from_numpy(mask_np).to(
+                    device=loaded.device, non_blocking=use_cuda
+                )
+
+                if use_cuda:
+                    with torch.autocast("cuda", dtype=torch.bfloat16):
+                        lang_out = loaded.model.language_pass(ids_t, text_mask=text_mask)
+                else:
+                    lang_out = loaded.model.language_pass(ids_t, text_mask=text_mask)
+
+                for i, (aid_i, _) in enumerate(batch):
+                    digests.append(
+                        decode_digest(
+                            aid_i,
+                            lang_out,
+                            asset_tickers=loaded.asset_tickers,
+                            vocab_terms=loaded.vocab.terms,
+                            cfg=loaded.cfg,
+                            batch_index=i,
+                        )
+                    )
+
+            written = write_article_digests(
+                conn,
+                name,
+                version,
+                digests,
+                closed_vocab=closed_vocab,
+                allowed_events=allowed_events,
+            )
+            conn.commit()
+            total_written += written
+
+            done = min(offset + len(id_chunk), len(pending))
+            if done == len(pending) or (done // 2000) > (offset // 2000):
+                log.info(
+                    "backfill_digests_progress model=%s version=%d device=%s done=%d/%d written=%d",
+                    name,
+                    version,
+                    loaded.device,
+                    done,
+                    len(pending),
+                    total_written,
+                )
+        return total_written
     finally:
         del loaded
         if use_cuda:
