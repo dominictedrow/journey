@@ -32,8 +32,8 @@ slots:                      # ten slots (Stage B3 adds delta_mlp); kind = releva
   delta_mlp:          { kind: delta, seeds: 1, gpu: 0, lr: 1.0e-3, max_epochs: 25, patience: 5, dropout: 0.15 }  # Stage B3: standalone Δ MLP
   mlp:                { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }  # compact cross_section (~5k dims) on 5070
   cnn1:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0, accum_steps: 1, max_epochs: 30, patience: 5 }  # D-090: cross_section on 5070
-  cnn2:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }
-  transformer:        { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }
+  cnn2:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0, compile: "off" }  # symbolic SPP shapes trigger Inductor LoweringException
+  transformer:        { kind: vote, seeds: 3, calibration: temperature, gpu: 0, compile: "off" }  # variable digest lengths trigger Inductor AssertionError/recompiles
   polymarket:         { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }  # compact cross_section + poly branch on 5070
   meta:               { kind: meta, seeds: 3, calibration: isotonic, gpu: 0, lr: 3.0e-4, dropout: 0.25, weight_decay: 5.0e-2 }  # Wave 4: 3L x 128d + warmup/cosine
   market_transformer: { kind: price, seeds: 1, gpu: 0, lr: 3.0e-4, max_epochs: 12, patience: 3 }  # Wave 4: y_fav + monotone quantiles on 5070
