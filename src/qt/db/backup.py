@@ -18,6 +18,8 @@ import json
 import logging
 import subprocess
 import sys
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -141,6 +143,38 @@ def prune(dump_dir: Path, keep: int) -> list[Path]:
     return doomed
 
 
+def _connect_retry(
+    settings: Settings,
+    target: str = "primary",
+    dbname: str | None = None,
+    *,
+    retries: int = 3,
+    backoff_s: float = 1.0,
+    sleep: Callable[[float], None] = time.sleep,
+) -> psycopg.Connection:
+    """Connect with short exponential backoff on transient Postgres OperationalError/timeouts."""
+    attempt = 0
+    while True:
+        try:
+            return dbconn.connect(settings, target, dbname)
+        except psycopg.OperationalError as exc:
+            attempt += 1
+            if attempt > retries:
+                raise
+            delay = backoff_s * (2 ** (attempt - 1))
+            log.warning(
+                "backup_db_connect_retry",
+                extra={
+                    "target": target,
+                    "attempt": attempt,
+                    "max_retries": retries,
+                    "delay_s": delay,
+                    "err": str(exc),
+                },
+            )
+            sleep(delay)
+
+
 def run_backup(
     settings: Settings,
     src_db: str | None = None,
@@ -157,7 +191,7 @@ def run_backup(
 
     # Count and dump the same snapshot, so rows written meanwhile (a backfill, the scheduler's
     # own jobs) can't show up as a mismatch.
-    with dbconn.connect(settings, "primary", src_db) as p:
+    with _connect_retry(settings, "primary", src_db) as p:
         p.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
         snap = p.execute("SELECT pg_export_snapshot()").fetchone()[0]
         src_counts = table_counts(p)
@@ -165,7 +199,7 @@ def run_backup(
     log.info("backup_dumped", extra={"file": dump_file.name, "bytes": size})
     restore(settings, dump_file, dst_db)
 
-    with dbconn.connect(settings, "backup", dst_db) as b:
+    with _connect_retry(settings, "backup", dst_db) as b:
         dst_counts = table_counts(b)
     mismatches = {
         t: {"primary": src_counts.get(t, -1), "backup": dst_counts.get(t, -1)}
@@ -178,7 +212,7 @@ def run_backup(
 
 def _record(settings: Settings, run_id: str, res: BackupResult | None, error: str | None) -> None:
     try:
-        with dbconn.connect(settings) as p:
+        with _connect_retry(settings) as p:
             p.execute(
                 "INSERT INTO backup_log (run_id, dump_file, dump_bytes, status, row_counts, "
                 "mismatches, error) VALUES (%s, %s, %s, %s, %s, %s, %s)",

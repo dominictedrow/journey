@@ -232,6 +232,9 @@ def build_scheduler(
     return sched
 
 
+_LOW_PRIORITY_JOBS = frozenset({"dashboard_commands"})
+
+
 def _on_event(event: Any) -> None:
     job = getattr(event, "job_id", "?")
     if event.code == EVENT_JOB_ERROR:
@@ -249,14 +252,16 @@ def _on_event(event: Any) -> None:
             )
     elif event.code == EVENT_JOB_MISSED:
         sched_at = getattr(event, "scheduled_run_time", None)
-        log.error(
+        emit = log.warning if job in _LOW_PRIORITY_JOBS else log.error
+        emit(
             "job_missed: %s\nscheduled=%s",
             job,
             sched_at,
             extra={"job": job, "scheduled_run_time": str(sched_at)},
         )
     else:
-        log.error(
+        emit = log.warning if job in _LOW_PRIORITY_JOBS else log.error
+        emit(
             "job_overlap: %s still running; this run was skipped",
             job,
             extra={"job": job},

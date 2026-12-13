@@ -542,3 +542,115 @@ def test_polymarket_collector_batches_and_db_synced_closed(settings, db, monkeyp
         assert out2.result.cursor["synced_closed_count"] == 2
     finally:
         http.close()
+
+
+@pytest.mark.db
+def test_polymarket_collector_skips_410_gone_closed_markets(settings, db, caplog) -> None:
+    """Closed markets returning HTTP 410 Gone are marked clob_gone=true and skipped on reruns,
+    surviving subsequent Gamma metadata upserts; non-410 errors and open-market 410s still warn
+    and retry."""
+    s = with_collect(
+        settings,
+        polymarket={"max_pages_open": 1, "max_pages_closed": 1, "min_volume_usd": 10_000.0},
+    )
+    open_markets = [
+        {
+            "id": "m_open_410",
+            "question": "Will the Fed cut rates in August?",
+            "slug": "fed-cut-aug",
+            "clobTokenIds": '["tok_open_410", "tok_no_o"]',
+            "outcomes": '["Yes", "No"]',
+            "createdAt": "2025-01-01T00:00:00Z",
+            "endDate": "2025-08-18T18:00:00Z",
+            "closed": False,
+            "volumeNum": 100_000.0,
+        },
+    ]
+    closed_markets = [
+        {
+            "id": "m_closed_410",
+            "question": "Will the Fed cut rates in February?",
+            "slug": "fed-cut-feb",
+            "clobTokenIds": '["tok_closed_410", "tok_no_c1"]',
+            "outcomes": '["Yes", "No"]',
+            "createdAt": "2025-01-01T00:00:00Z",
+            "endDate": "2025-02-19T18:00:00Z",
+            "closed": True,
+            "closedTime": "2025-02-19T18:00:00Z",
+            "volumeNum": 90_000.0,
+        },
+        {
+            "id": "m_closed_404",
+            "question": "Will the Fed cut rates in April?",
+            "slug": "fed-cut-apr",
+            "clobTokenIds": '["tok_closed_404", "tok_no_c2"]',
+            "outcomes": '["Yes", "No"]',
+            "createdAt": "2025-01-01T00:00:00Z",
+            "endDate": "2025-04-19T18:00:00Z",
+            "closed": True,
+            "closedTime": "2025-04-19T18:00:00Z",
+            "volumeNum": 85_000.0,
+        },
+    ]
+
+    clob_calls: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if "gamma-api" in str(req.url):
+            if req.url.params.get("closed") == "false":
+                return httpx.Response(200, json=open_markets)
+            return httpx.Response(200, json=closed_markets)
+        tok = req.url.params["market"]
+        clob_calls.append(tok)
+        if tok in ("tok_closed_410", "tok_open_410"):
+            return httpx.Response(410, text="Gone")
+        if tok == "tok_closed_404":
+            return httpx.Response(404, text="Not Found")
+        return httpx.Response(200, json={"history": []})
+
+    http = HttpClient(
+        s.config.collect.http, transport=httpx.MockTransport(handler), sleep=lambda _: None
+    )
+    try:
+        kw = dict(
+            settings=s,
+            connect=lambda: connect(s, "primary", db),
+            http=http,
+            cal=TradingCalendar(s.config.calendar),
+            clock=lambda: _day(2),
+        )
+        with caplog.at_level("WARNING", logger="qt.collect.polymarket"):
+            out1 = run_collector(PolymarketCollector(), **kw)
+        assert out1.status == "ok", out1.error
+        assert set(clob_calls) == {"tok_open_410", "tok_closed_410", "tok_closed_404"}
+        assert out1.result.cursor["gone_closed_count"] == 1
+        # Closed 410 must NOT log a WARNING; open 410 and closed 404 DO warn.
+        warned_tokens = [
+            rec.__dict__.get("token")
+            for rec in caplog.records
+            if rec.levelname == "WARNING" and rec.message == "polymarket_clob_fetch_failed"
+        ]
+        assert "tok_closed_410" not in warned_tokens
+        assert "tok_open_410" in warned_tokens
+        assert "tok_closed_404" in warned_tokens
+
+        # Second run: upsert_markets refreshes Gamma metadata, yet tok_closed_410 stays skipped
+        # while tok_open_410 and tok_closed_404 are retried.
+        clob_calls.clear()
+        caplog.clear()
+        with caplog.at_level("WARNING", logger="qt.collect.polymarket"):
+            out2 = run_collector(PolymarketCollector(), **kw)
+        assert out2.status == "ok", out2.error
+        assert "tok_closed_410" not in clob_calls
+        assert "tok_open_410" in clob_calls
+        assert "tok_closed_404" in clob_calls
+        assert out2.result.cursor["gone_closed_count"] == 1
+
+        # Verify metadata retains clob_gone=true after the second upsert.
+        with connect(s, "primary", db) as conn:
+            meta = conn.execute(
+                "SELECT metadata FROM polymarket_markets WHERE market_id = 'm_closed_410'"
+            ).fetchone()
+            assert meta is not None and meta[0].get("clob_gone") is True
+    finally:
+        http.close()
