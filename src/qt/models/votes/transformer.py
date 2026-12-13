@@ -367,6 +367,7 @@ class VoteTransformer(nn.Module):
         n_sentiment_bins: int,
         cfg: VoteTransformerCfg,
         dropout: float = 0.1,
+        separate_market_heads: bool | None = None,
     ) -> None:
         super().__init__()
         if n_num_features < 1:
@@ -419,7 +420,19 @@ class VoteTransformer(nn.Module):
             self.attn_res_gates = None
 
         self.ln_f = nn.LayerNorm(d)
-        self.head = nn.Linear(d, 3)
+        if separate_market_heads is None:
+            self.separate_market_heads = bool(getattr(cfg, "separate_market_heads", False))
+        else:
+            self.separate_market_heads = bool(separate_market_heads)
+
+        if self.separate_market_heads:
+            self.head: nn.Linear | None = None
+            self.equity_head: nn.Linear | None = nn.Linear(d, 3)
+            self.crypto_head: nn.Linear | None = nn.Linear(d, 3)
+        else:
+            self.head = nn.Linear(d, 3)
+            self.equity_head = None
+            self.crypto_head = None
 
     def _encode_numeric(self, x: Tensor) -> Tensor:
         # x: (B, N_num, 2, W) -> (B, N_num, d)
@@ -504,4 +517,11 @@ class VoteTransformer(nn.Module):
             h = torch.stack(states, dim=0).sum(dim=0)
 
         cls_out = self.ln_f(h[:, 0])
+        if self.separate_market_heads:
+            assert self.equity_head is not None and self.crypto_head is not None
+            eq_logits = self.equity_head(cls_out)
+            cr_logits = self.crypto_head(cls_out)
+            is_crypto = (market_flag == MARKET_TO_ID["crypto"]).unsqueeze(-1)
+            return torch.where(is_crypto, cr_logits, eq_logits)
+        assert self.head is not None
         return self.head(cls_out)

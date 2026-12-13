@@ -53,7 +53,7 @@ from qt.models.meta.data import (
     load_universe_weekly,
     select_compact_asset_feature_indices,
 )
-from qt.models.meta.model import MetaLearner, masked_huber_loss
+from qt.models.meta.model import MetaLearner, meta_composite_loss
 from qt.models.slots import MARKETS, VOTE_SLOTS, load_meta_scores, write_meta_scores
 from qt.models.train.calibrate import fit_isotonic
 from qt.models.train.device import DevicePlan, detect
@@ -222,8 +222,12 @@ def _eval_huber_loss(
     huber_delta: float,
     device: torch.device,
     plan: DevicePlan,
+    *,
+    rank_loss_weight: float = 0.0,
+    rank_loss_type: str = "listnet",
+    rank_temperature: float = 1.0,
 ) -> float:
-    """Compute token-weighted masked Huber loss over ``indices``."""
+    """Compute token-weighted composite (Huber + optional ranking) loss over ``indices``."""
     model.eval()
     total_loss = 0.0
     total_tokens = 0
@@ -241,7 +245,15 @@ def _eval_huber_loss(
                 continue
             with _autocast_ctx(plan, device):
                 pred = model(x_s, cls, mask)
-                loss = masked_huber_loss(pred, target, valid, delta=huber_delta)
+                loss = meta_composite_loss(
+                    pred,
+                    target,
+                    valid,
+                    huber_delta=huber_delta,
+                    rank_loss_weight=rank_loss_weight,
+                    rank_loss_type=rank_loss_type,
+                    rank_temperature=rank_temperature,
+                )
             total_loss += float(loss.item()) * n_tok
             total_tokens += n_tok
     if total_tokens == 0:
@@ -307,7 +319,15 @@ def train_meta_seed(
 
             with _autocast_ctx(plan, device):
                 pred = model(x_s, cls, mask)
-                loss = masked_huber_loss(pred, target, valid, delta=meta_cfg.huber_delta)
+                loss = meta_composite_loss(
+                    pred,
+                    target,
+                    valid,
+                    huber_delta=meta_cfg.huber_delta,
+                    rank_loss_weight=float(getattr(meta_cfg, "rank_loss_weight", 0.0)),
+                    rank_loss_type=str(getattr(meta_cfg, "rank_loss_type", "listnet")),
+                    rank_temperature=float(getattr(meta_cfg, "rank_temperature", 1.0)),
+                )
 
             (loss / accum_steps).backward()
             step_in_accum += 1
@@ -327,7 +347,17 @@ def train_meta_seed(
             optimizer.zero_grad(set_to_none=True)
 
         val_loss = _eval_huber_loss(
-            model, scaler, dataset, inner.val, batch_size, meta_cfg.huber_delta, device, plan
+            model,
+            scaler,
+            dataset,
+            inner.val,
+            batch_size,
+            meta_cfg.huber_delta,
+            device,
+            plan,
+            rank_loss_weight=float(getattr(meta_cfg, "rank_loss_weight", 0.0)),
+            rank_loss_type=str(getattr(meta_cfg, "rank_loss_type", "listnet")),
+            rank_temperature=float(getattr(meta_cfg, "rank_temperature", 1.0)),
         )
         if val_loss < best_val - float(ms.min_delta):
             best_val = val_loss

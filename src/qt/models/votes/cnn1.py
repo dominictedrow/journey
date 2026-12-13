@@ -1,9 +1,11 @@
 """Phase 9a CNN #1 vote model & streaming dataset (docs/components/09_vote_models.md §3.2; D-083).
 
-Builds ``(B, 3, H, W)`` 2D numeric-feature tables over ``W = 64`` trading days:
+Builds ``(B, 3, H, W)`` (combined market) or ``(B, 2, H, W)`` (per-market split,
+``include_market_flag=False``) 2D numeric-feature tables over ``W = 64`` trading days:
 - channel 0: LLM-adjusted numeric value (``NaN -> 0.0``)
 - channel 1: finite validity mask (``1.0`` where finite, ``0.0`` where ``NaN``)
-- channel 2: constant market flag (``0.0`` for ``equity``, ``1.0`` for ``crypto``)
+- channel 2 (optional, when ``include_market_flag=True``): constant market flag
+  (``0.0`` for ``equity``, ``1.0`` for ``crypto``)
 
 Architecture:
 - 4 conv blocks (``channels = [32, 64, 128, 256]``): ``Conv -> spatial LayerNorm -> GELU -> Pool``
@@ -319,8 +321,34 @@ def build_market_cross_section_tables(
     return {"equity": eq_tbl, "crypto": cr_tbl}
 
 
+def active_market_row_indices(
+    table: np.ndarray,
+    day_indices: Sequence[int] | np.ndarray,
+) -> np.ndarray:
+    """Return column indices of ``table`` ``(T, H)`` with any finite value in ``day_indices``.
+
+    Computed strictly on fit/train day indices to avoid any validation/test leakage when dropping
+    all-NaN rows for a single-market model.
+    """
+    arr = np.asarray(table)
+    if arr.ndim != 2:
+        raise ValueError(f"table must be 2D (T, H), got shape {arr.shape}")
+    days = np.asarray(day_indices, dtype=np.int64)
+    if days.ndim != 1 or len(days) == 0:
+        raise ValueError("day_indices must be a non-empty 1D sequence of day indices")
+    if int(days.min()) < 0 or int(days.max()) >= arr.shape[0]:
+        raise ValueError(
+            f"day_indices out of bounds for table with {arr.shape[0]} days: "
+            f"[{int(days.min())}, {int(days.max())}]"
+        )
+    if arr.shape[1] == 0:
+        return np.empty(0, dtype=np.int64)
+    has_finite = np.any(np.isfinite(arr[days]), axis=0)
+    return np.flatnonzero(has_finite).astype(np.int64)
+
+
 class Cnn1VoteDataset:
-    """Streaming dataset producing ``(B, 3, H, W)`` float32 tensors for CNN #1."""
+    """Streaming dataset producing ``(B, 3, H, W)`` or ``(B, 2, H, W)`` float32 tensors."""
 
     def __init__(
         self,
@@ -334,6 +362,8 @@ class Cnn1VoteDataset:
         row_mode: str = "full",
         cs_table: tuple[np.ndarray, list[tuple[str, str, int]]] | None = None,
         cs_tables: dict[str, tuple[np.ndarray, list[tuple[str, str, int]]]] | None = None,
+        include_market_flag: bool = True,
+        active_row_mask: np.ndarray | None = None,
     ) -> None:
         if window_days < 1:
             raise ValueError(f"window_days must be >= 1, got {window_days}")
@@ -366,6 +396,7 @@ class Cnn1VoteDataset:
         self.row_order = row_order
         self.row_mode = row_mode
         self.return_dict = bool(return_dict)
+        self.include_market_flag = bool(include_market_flag)
         self._cs_mats: dict[str, np.ndarray] | None = None
         self._eq_sessions = panel.equity_session_indices()
 
@@ -376,15 +407,28 @@ class Cnn1VoteDataset:
                 tables = {"equity": cs_table, "crypto": cs_table}
             else:
                 tables = build_market_cross_section_tables(panel)
-            specs = list(tables["equity"][1])
-            n_cs = len(specs)
+            base_specs_cs = list(
+                tables["equity"][1] if "equity" in tables else next(iter(tables.values()))[1]
+            )
+            n_cs = len(base_specs_cs)
             if custom_row_perm is not None:
                 perm = np.asarray(custom_row_perm, dtype=np.int64)
-                mats = {mkt: tbl[0][:, perm] for mkt, tbl in tables.items()}
-                specs = [specs[int(i)] for i in perm]
             else:
                 perm = np.arange(n_cs, dtype=np.int64)
+            if active_row_mask is not None:
+                mask_arr = np.asarray(active_row_mask, dtype=bool)
+                if mask_arr.ndim != 1 or len(mask_arr) != n_cs:
+                    raise ValueError(
+                        f"active_row_mask must be a 1D bool array of length {n_cs}, "
+                        f"got shape {mask_arr.shape}"
+                    )
+                perm = perm[mask_arr[perm]]
+            if custom_row_perm is not None or active_row_mask is not None:
+                mats = {mkt: tbl[0][:, perm] for mkt, tbl in tables.items()}
+                specs = [base_specs_cs[int(i)] for i in perm]
+            else:
                 mats = {mkt: tbl[0] for mkt, tbl in tables.items()}
+                specs = base_specs_cs
             self._cs_mats = mats
             self._row_perm = perm
             self._row_specs = list(specs)
@@ -406,8 +450,21 @@ class Cnn1VoteDataset:
         else:
             perm = _family_row_order(panel)
 
+        if active_row_mask is not None:
+            mask_arr = np.asarray(active_row_mask, dtype=bool)
+            if mask_arr.ndim != 1 or len(mask_arr) != n_rows:
+                raise ValueError(
+                    f"active_row_mask must be a 1D bool array of length {n_rows}, "
+                    f"got shape {mask_arr.shape}"
+                )
+            perm = perm[mask_arr[perm]]
+
         self._row_perm = perm
         self._row_specs = [base_specs[int(i)] for i in perm]
+
+    @property
+    def in_channels(self) -> int:
+        return 3 if self.include_market_flag else 2
 
     @property
     def n_rows(self) -> int:
@@ -458,34 +515,43 @@ class Cnn1VoteDataset:
         return base[self._row_perm]
 
     def get_batch(self, indices: np.ndarray) -> torch.Tensor | dict[str, torch.Tensor]:
-        """Return ``(B, 3, H, W)`` tensor, or dict ``{x, mask, market_flag}`` if ``return_dict``."""
+        """Return ``(B, C, H, W)`` tensor (``C=3`` or ``2``), or dict when ``return_dict``."""
         idx_arr = np.asarray(indices, dtype=np.int64)
         bsz = len(idx_arr)
         if self.return_dict:
             ch0 = np.empty((bsz, 1, self.n_rows, self.window_days), dtype=np.float32)
             ch1 = np.empty((bsz, 1, self.n_rows, self.window_days), dtype=np.float32)
-            ch2 = np.empty((bsz, 1, self.n_rows, self.window_days), dtype=np.float32)
+            ch2 = (
+                np.empty((bsz, 1, self.n_rows, self.window_days), dtype=np.float32)
+                if self.include_market_flag
+                else None
+            )
             for b, i in enumerate(idx_arr):
                 mkt = self._markets[i]
                 rows = self._slice_day_rows(int(self._day_indices[i]), mkt)
                 valid = np.isfinite(rows)
                 ch0[b, 0] = rows
                 ch1[b, 0] = valid.astype(np.float32)
-                ch2[b, 0] = 1.0 if mkt == "crypto" else 0.0
-            return {
+                if ch2 is not None:
+                    ch2[b, 0] = 1.0 if mkt == "crypto" else 0.0
+            out_dict: dict[str, torch.Tensor] = {
                 "x": torch.from_numpy(ch0),
                 "mask": torch.from_numpy(ch1),
-                "market_flag": torch.from_numpy(ch2),
             }
+            if ch2 is not None:
+                out_dict["market_flag"] = torch.from_numpy(ch2)
+            return out_dict
 
-        out = np.empty((bsz, 3, self.n_rows, self.window_days), dtype=np.float32)
+        n_ch = 3 if self.include_market_flag else 2
+        out = np.empty((bsz, n_ch, self.n_rows, self.window_days), dtype=np.float32)
         for b, i in enumerate(idx_arr):
             mkt = self._markets[i]
             rows = self._slice_day_rows(int(self._day_indices[i]), mkt)
             valid = np.isfinite(rows)
             out[b, 0] = np.where(valid, rows, 0.0)
             out[b, 1] = valid.astype(np.float32)
-            out[b, 2] = 1.0 if mkt == "crypto" else 0.0
+            if self.include_market_flag:
+                out[b, 2] = 1.0 if mkt == "crypto" else 0.0
         return torch.from_numpy(out)
 
 
@@ -576,6 +642,7 @@ class VoteCnn1(nn.Module):
         super().__init__()
         if in_channels < 1:
             raise ValueError(f"in_channels must be >= 1, got {in_channels}")
+        self.in_channels = int(in_channels)
         self.cfg = cfg
         self.conv_dim = cfg.conv_dim
         self.use_spp = cfg.use_spp
@@ -645,13 +712,14 @@ class VoteCnn1(nn.Module):
         mask: torch.Tensor | None = None,
         market_flag: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        if (mask is None) != (market_flag is None):
-            raise ValueError("mask and market_flag must both be provided or both be None")
-        if mask is not None and market_flag is not None:
-            x = torch.cat(
-                [torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0), mask, market_flag],
-                dim=1,
-            )
+        if mask is None and market_flag is not None:
+            raise ValueError("market_flag cannot be provided without mask")
+        if mask is not None:
+            clean_x = torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+            if market_flag is not None:
+                x = torch.cat([clean_x, mask, market_flag], dim=1)
+            else:
+                x = torch.cat([clean_x, mask], dim=1)
         if x.ndim != 4:
             raise ValueError(f"VoteCnn1 expects 4D input (B, C, H, W), got {tuple(x.shape)}")
         use_ckpt = self.training and torch.is_grad_enabled() and x.is_cuda and x.shape[-2] > 4096
@@ -949,6 +1017,7 @@ __all__ = [
     "SpatialLayerNorm2d",
     "SpatialPyramidPool2d",
     "VoteCnn1",
+    "active_market_row_indices",
     "build_cross_section_table",
     "build_market_cross_section_tables",
     "cnn1_vote_loss",

@@ -236,3 +236,85 @@ def masked_huber_loss(
     if denom.item() == 0.0:
         return pred.sum() * 0.0
     return (elem * m).sum() / denom
+
+
+def cross_sectional_rank_loss(
+    pred: torch.Tensor,
+    target: torch.Tensor,
+    valid_mask: torch.Tensor,
+    *,
+    kind: str = "listnet",
+    temperature: float = 1.0,
+) -> torch.Tensor:
+    """Per-day cross-sectional ranking loss across valid assets (``>= 2`` assets/day).
+
+    Computes in float32 for numerical stability under bf16 autocast:
+    - ``"listnet"``: cross-entropy between ``softmax(target / T)`` and ``log_softmax(pred / T)``
+      over each day's valid asset cross-section.
+    - ``"corr"``: ``1 - Pearson(pred, target)`` per day (differentiable IC proxy).
+    Returns a zero tensor attached to ``pred`` if no day has ``>= 2`` valid assets.
+    """
+    if temperature <= 0.0:
+        raise ValueError(f"temperature must be > 0, got {temperature}")
+    mask = valid_mask.to(dtype=torch.bool) & torch.isfinite(target)
+    counts = mask.sum(dim=-1)  # (B,)
+    valid_days = counts >= 2
+    if not torch.any(valid_days):
+        return pred.sum() * 0.0
+
+    p = pred[valid_days].float()
+    y = target[valid_days].float()
+    m = mask[valid_days]
+
+    if kind == "listnet":
+        neg_inf = torch.tensor(float("-inf"), dtype=torch.float32, device=p.device)
+        inv_t = 1.0 / float(temperature)
+        y_masked = torch.where(m, y * inv_t, neg_inf)
+        p_masked = torch.where(m, p * inv_t, neg_inf)
+        q = torch.softmax(y_masked, dim=-1)
+        log_p = torch.log_softmax(p_masked, dim=-1)
+        q_safe = torch.where(m, q, torch.zeros_like(q))
+        log_p_safe = torch.where(m, log_p, torch.zeros_like(log_p))
+        ce = -(q_safe * log_p_safe).sum(dim=-1)
+        return ce.mean()
+
+    if kind == "corr":
+        mf = m.to(dtype=torch.float32)
+        cnt = mf.sum(dim=-1, keepdim=True).clamp_min(1.0)
+        p_zero = torch.where(m, p, torch.zeros_like(p))
+        y_zero = torch.where(m, y, torch.zeros_like(y))
+        p_mean = p_zero.sum(dim=-1, keepdim=True) / cnt
+        y_mean = y_zero.sum(dim=-1, keepdim=True) / cnt
+        dp = torch.where(m, p - p_mean, torch.zeros_like(p))
+        dy = torch.where(m, y - y_mean, torch.zeros_like(y))
+        cov = (dp * dy).sum(dim=-1)
+        p_std = torch.sqrt((dp * dp).sum(dim=-1) + 1e-8)
+        y_std = torch.sqrt((dy * dy).sum(dim=-1) + 1e-8)
+        corr = (cov / (p_std * y_std)).clamp(-1.0, 1.0)
+        return (1.0 - corr).mean()
+
+    raise ValueError(f"unsupported rank_loss_type {kind!r}; expected 'listnet' or 'corr'")
+
+
+def meta_composite_loss(
+    pred: torch.Tensor,
+    target: torch.Tensor,
+    valid_mask: torch.Tensor,
+    *,
+    huber_delta: float = 0.5,
+    rank_loss_weight: float = 0.0,
+    rank_loss_type: str = "listnet",
+    rank_temperature: float = 1.0,
+) -> torch.Tensor:
+    """Combined masked Huber + optional cross-sectional ranking loss for ``MetaLearner``."""
+    huber = masked_huber_loss(pred, target, valid_mask, delta=huber_delta)
+    if rank_loss_weight <= 0.0:
+        return huber
+    rank = cross_sectional_rank_loss(
+        pred,
+        target,
+        valid_mask,
+        kind=rank_loss_type,
+        temperature=rank_temperature,
+    )
+    return huber + float(rank_loss_weight) * rank

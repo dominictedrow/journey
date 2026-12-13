@@ -4,7 +4,31 @@
 
 ---
 
-## CURRENT CHECKPOINT: v32 / 2026-12-10 (Session 27, Full-System Upgrade Stage A + Stage B complete)
+## CURRENT CHECKPOINT: v33 / 2026-12-12 (Session 28, Stage B promoted on paper + EXP-025 stubbed-model tuning + collector dive)
+
+| | |
+|---|---|
+| **Phase** | **Stage B promoted + EXP-025 complete:** Committed & pushed Stage B (`e81ab25`), activated 4 winning Stage B models on paper (`llm_news@2`, `delta_mlp@1`, `vote_mlp@3`, `vote_polymarket@3`), implemented & trained targeted upgrades for the 4 stubbed models (`vote_cnn1@4`, `vote_cnn2@3`, `vote_transformer@3`, `meta_learner@6`; `EXP-025`), and investigated today's collector notifications (root cause: 2h Alpaca Saturday outage 19:11–21:23 UTC; all 26 collectors currently `ok`). |
+| **Last session** | S28 ([handoff](docs/handoffs/2026-12-12_s28_stubbed_tuning_and_collector_dive.md)) |
+| **DB / Live** | Migrations through **018**. **Active paper slots (5 trained + 5 stubs):** `svm_relevance@1`, **`llm_news@2`**, **`delta_mlp@1`**, **`vote_mlp@3`**, **`vote_polymarket@3`**; stubs: `stub_cnn1@1`, `stub_cnn2@1`, `stub_transformer@1`, `stub_meta@1`, `stub_market_transformer@1` (`market_transformer@3` waiting on 300 paper fills). |
+| **Git** | Stage B pushed (`e81ab25`). `EXP-025` code, 4 new test files (108/108 model+config tests green, `ruff` clean), and `EXP-025` docs uncommitted locally on `vibe/quant_trader` — ready to commit after Dom's review. |
+
+### Next exact task
+1. **Review & commit EXP-025:** Dom reviews `EXP-025` results and decides whether to commit the `EXP-025` code/tests/docs (and whether to keep or revert any config flags like `cnn1.separate_market_models`).
+2. **Optional collector hygiene patches:** Mark Polymarket `HTTP 410 Gone` closed markets as permanently synced (silences 180 daily warnings) and confirm scheduler alert coalescing / `apscheduler` muting during external Alpaca outages.
+3. **Next model iteration (when ready):** Shrink `vote_cnn1` channels for split mode (`[16, 32, 64, 128]`), and feed `meta_learner` only active positive-IC votes (`vote_mlp@3`, `vote_polymarket@3`) + richer per-asset technical/momentum features.
+4. **Operational carry-overs:** Market-hours (`10:00–15:15 ET`) `$1` live smoke test (`QT_LIVE_SMOKE=1 python -m pytest tests/test_live_smoke.py -s`); confirm first `exec_preopen` with equity holdings (D-075).
+
+### Open questions for Dom
+- [ ] Commit `EXP-025` code + tests + scorecard locally (and push)?
+- [ ] Patch Polymarket `HTTP 410` closed-market skip + verify Alpaca outage alert coalescing?
+- [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; crypto volume source
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v32 / 2026-12-10 (Session 27, Full-System Upgrade Stage A + Stage B complete)
 
 | | |
 |---|---|
