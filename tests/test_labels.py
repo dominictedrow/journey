@@ -155,9 +155,9 @@ def test_benchmark_routing(cls, sym, want):
 
 
 def test_class_horizons_from_config():
-    """Crypto uses 7 rows (calendar days), stocks 5 (sessions); the multiplier is the same 1.5."""
+    """Crypto uses 7 rows (calendar days), stocks 5 (sessions); the multiplier is 0.75 (D-094)."""
     assert (CFG.horizon["crypto"], CFG.horizon["equity"], CFG.horizon["etf"]) == (7, 5, 5)
-    assert set(CFG.barrier_mult.values()) == {1.5}
+    assert set(CFG.barrier_mult.values()) == {0.75}
     closes = _closes(np.concatenate([_prefix(), [0.001] * 10]))
     lf = label_asset(closes, None, "crypto", CFG)
     t = N_HIST

@@ -1635,6 +1635,7 @@ class VoteCnn1Cfg(_Strict):
     class_weight_mode: Literal["none", "balanced", "sqrt_balanced"] = "none"
     focal_gamma: float = Field(default=0.0, ge=0.0)
     directional_loss_weight: float = Field(default=0.0, ge=0.0)
+    aux_ret_loss_weight: float = Field(default=0.0, ge=0.0)
     separate_market_models: bool = False
     micro_batch: int = Field(ge=1)
 
@@ -1648,6 +1649,7 @@ class VoteTransformerCfg(_Strict):
     conv_kernel: int = Field(ge=1)
     attn_residuals: bool = False
     separate_market_heads: bool = False
+    aux_ret_loss_weight: float = Field(default=0.0, ge=0.0)
     max_digest_tokens: int = Field(default=512, ge=1)
     digest_len_bucket: int = Field(default=64, ge=1)
     vocab_min_df: int = Field(default=5, ge=1)
@@ -1676,6 +1678,7 @@ class VoteCnn2Cfg(_Strict):
     class_weight_mode: Literal["none", "balanced", "sqrt_balanced"] = "none"
     focal_gamma: float = Field(default=0.0, ge=0.0)
     directional_loss_weight: float = Field(default=0.0, ge=0.0)
+    aux_ret_loss_weight: float = Field(default=0.0, ge=0.0)
     min_news_months: int = Field(ge=0)
     micro_batch: int = Field(ge=1)
 
@@ -1716,6 +1719,9 @@ class MetaModelCfg(_Strict):
     include_regime: bool = True
     include_portfolio_weight: bool = True
     align_to_oof_votes: bool = True
+    compact_include_xs: bool = False
+    compact_include_adj_delta: bool = False
+    drop_vote_slots: list[str] = Field(default_factory=list)
     isotonic_eps: float = Field(default=0.02, ge=0.0, lt=0.5)
     screened_only_equities: bool = True
     crypto_bypass_screen: bool = True

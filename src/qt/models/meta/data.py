@@ -20,7 +20,7 @@ from __future__ import annotations
 import bisect
 import logging
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -195,7 +195,7 @@ def _asof_day64(dt: datetime) -> np.datetime64:
     return np.datetime64(_asof_et_date(dt), "D")
 
 
-def _validate_drop_slots(drop_vote_slots: set[str] | None) -> frozenset[str]:
+def _validate_drop_slots(drop_vote_slots: Collection[str] | None) -> frozenset[str]:
     if not drop_vote_slots:
         return frozenset()
     unknown = set(drop_vote_slots) - set(VOTE_SLOTS)
@@ -533,12 +533,19 @@ def select_day_assets(
     return selected
 
 
-def select_compact_asset_feature_indices(panel: VotePanel) -> list[int]:
+def select_compact_asset_feature_indices(
+    panel: VotePanel,
+    *,
+    include_xs: bool = False,
+) -> list[int]:
     """Select curated per-asset feature column indices for ``--compact`` mode.
 
     Matches canonical return/volatility/liquidity/momentum/trend/earnings feature names
     (or their corresponding raw feature families, excluding derived ``_tsz252`` / ``_xs``
-    copies). Returns an empty list if the panel has no matching curated features.
+    / ``_xs_sec`` copies). When ``include_xs=True``, also retains ``<base>_xs`` and
+    ``<base>_xs_sec`` cross-sectional rank features whose ``<base>`` belongs to
+    ``COMPACT_ASSET_FEATURES`` or ``COMPACT_ASSET_FAMILIES``. Returns an empty list if
+    the panel has no matching curated features.
     """
     fams = panel.feature_families or {}
     indices: list[int] = []
@@ -546,12 +553,33 @@ def select_compact_asset_feature_indices(panel: VotePanel) -> list[int]:
         if name in COMPACT_ASSET_FEATURES:
             indices.append(idx)
             continue
+        is_xs_sec = name.endswith("_xs_sec")
+        is_xs = (not is_xs_sec) and name.endswith("_xs")
+        if is_xs_sec or is_xs:
+            if not include_xs:
+                continue
+            base = name[: -len("_xs_sec")] if is_xs_sec else name[: -len("_xs")]
+            if base in COMPACT_ASSET_FEATURES or fams.get(base) in COMPACT_ASSET_FAMILIES:
+                indices.append(idx)
+            continue
         fam = fams.get(name)
-        if fam in COMPACT_ASSET_FAMILIES and not (
-            name.endswith("_tsz252") or name.endswith("_xs") or name.endswith("_xs_sec")
-        ):
+        if fam in COMPACT_ASSET_FAMILIES and not name.endswith("_tsz252"):
             indices.append(idx)
     return indices
+
+
+def compact_asset_feature_names(
+    panel: VotePanel,
+    *,
+    include_xs: bool = False,
+    include_adj_delta: bool = False,
+) -> list[str]:
+    """Return ordered per-asset feature names retained in ``--compact`` mode."""
+    idx = select_compact_asset_feature_indices(panel, include_xs=include_xs)
+    names = [panel.asset_features[i] for i in idx]
+    if include_adj_delta:
+        names.extend(f"{name}__adj_delta" for name in list(names))
+    return names
 
 
 def _is_non_neutral_vote(row: VoteRow) -> bool:
@@ -570,7 +598,7 @@ def _is_non_neutral_vote(row: VoteRow) -> bool:
 def earliest_non_neutral_oof_date(
     oof_votes: Sequence[VoteRow],
     *,
-    drop_vote_slots: set[str] | None = None,
+    drop_vote_slots: Collection[str] | None = None,
 ) -> date | None:
     """Return the earliest ET date with at least one real (non-neutral) OOF vote, or ``None``."""
     dropped = _validate_drop_slots(drop_vote_slots)
@@ -593,17 +621,32 @@ def meta_feature_dim(
     *,
     compact_inputs: bool = False,
     compact_asset_features: bool = True,
+    compact_include_xs: bool | None = None,
+    compact_include_adj_delta: bool | None = None,
 ) -> int:
     """Compute exact per-asset token feature dimension ``F``."""
     vote_dim = len(VOTE_SLOTS) * len(MARKETS) * VOTE_FEATURES_PER_MARKET
     regime_dim = (3 + len(REGIME_QUADRANTS)) if cfg.include_regime else 0
     if compact_inputs:
+        use_xs = (
+            bool(getattr(cfg, "compact_include_xs", False))
+            if compact_include_xs is None
+            else bool(compact_include_xs)
+        )
+        use_adj_delta = (
+            bool(getattr(cfg, "compact_include_adj_delta", False))
+            if compact_include_adj_delta is None
+            else bool(compact_include_adj_delta)
+        )
         compact_idx = (
-            select_compact_asset_feature_indices(panel) if compact_asset_features else []
+            select_compact_asset_feature_indices(panel, include_xs=use_xs)
+            if compact_asset_features
+            else []
         )
         if compact_idx:
+            asset_dim = len(compact_idx) * (2 if use_adj_delta else 1)
             news_dim = int(panel.news_meta.shape[2]) + 1 + int(n_events)
-            return len(compact_idx) + news_dim + vote_dim + regime_dim
+            return asset_dim + news_dim + vote_dim + regime_dim
         return vote_dim + regime_dim
     asset_num_dim = 2 * panel.n_asset_features  # raw + delta
     news_dim = int(panel.news_meta.shape[2]) + 1 + int(n_events)
@@ -721,12 +764,29 @@ def build_day_sample(
     events: Sequence[str] = (),
     portfolio_weights: Mapping[int, float] | None = None,
     day_labels: Mapping[int, AssetLabelRow] | None = None,
-    drop_vote_slots: set[str] | None = None,
+    drop_vote_slots: Collection[str] | None = None,
     compact_inputs: bool = False,
     compact_asset_features: bool = True,
+    compact_include_xs: bool | None = None,
+    compact_include_adj_delta: bool | None = None,
 ) -> MetaDaySample:
     """Build one ``MetaDaySample`` for ``panel`` at ``day_idx`` / ``asof``."""
-    dropped = _validate_drop_slots(drop_vote_slots)
+    effective_drop = (
+        tuple(getattr(cfg, "drop_vote_slots", ()) or ())
+        if drop_vote_slots is None
+        else drop_vote_slots
+    )
+    dropped = _validate_drop_slots(effective_drop)
+    use_xs = (
+        bool(getattr(cfg, "compact_include_xs", False))
+        if compact_include_xs is None
+        else bool(compact_include_xs)
+    )
+    use_adj_delta = (
+        bool(getattr(cfg, "compact_include_adj_delta", False))
+        if compact_include_adj_delta is None
+        else bool(compact_include_adj_delta)
+    )
     day_date = _asof_et_date(asof)
     selected_ids = select_day_assets(
         panel.asset_ids,
@@ -747,6 +807,8 @@ def build_day_sample(
         n_events,
         compact_inputs=compact_inputs,
         compact_asset_features=compact_asset_features,
+        compact_include_xs=use_xs,
+        compact_include_adj_delta=use_adj_delta,
     )
 
     feat = np.empty((n_tok, in_dim), dtype=np.float32)
@@ -764,12 +826,25 @@ def build_day_sample(
     if n_tok > 0:
         if compact_inputs:
             compact_idx = (
-                select_compact_asset_feature_indices(panel) if compact_asset_features else []
+                select_compact_asset_feature_indices(panel, include_xs=use_xs)
+                if compact_asset_features
+                else []
             )
             if compact_idx:
                 raw_a_sub = np.asarray(
                     panel.raw_asset[day_idx, panel_pos, :][:, compact_idx], dtype=np.float32
                 )
+                c_parts: list[np.ndarray] = [raw_a_sub]
+                if use_adj_delta:
+                    adj_a_sub = np.asarray(
+                        panel.adj_asset[day_idx, panel_pos, :][:, compact_idx], dtype=np.float32
+                    )
+                    delta_a_sub = np.where(
+                        np.isfinite(adj_a_sub) & np.isfinite(raw_a_sub),
+                        adj_a_sub - raw_a_sub,
+                        0.0,
+                    ).astype(np.float32)
+                    c_parts.append(delta_a_sub)
                 news_m = np.asarray(panel.news_meta[day_idx, panel_pos, :], dtype=np.float32)
                 ev_map = {e: i for i, e in enumerate(events)}
                 ts_list = (
@@ -779,7 +854,7 @@ def build_day_sample(
                     digests, ts_list, asof, selected_ids, ev_map, n_events
                 )
                 vote_bcast = np.broadcast_to(vote_vec[None, :], (n_tok, len(vote_vec)))
-                c_parts: list[np.ndarray] = [raw_a_sub, news_m, dig_feat, vote_bcast]
+                c_parts.extend([news_m, dig_feat, vote_bcast])
                 if cfg.include_regime:
                     c_parts.append(np.broadcast_to(regime_vec[None, :], (n_tok, len(regime_vec))))
                 feat = np.concatenate(c_parts, axis=1).astype(np.float32, copy=False)
@@ -993,8 +1068,10 @@ def build_meta_dataset(
     regime_rows: Sequence[RegimeRow] = (),
     digests: Sequence[DigestEvent] = (),
     events: Sequence[str] = (),
-    drop_vote_slots: set[str] | None = None,
+    drop_vote_slots: Collection[str] | None = None,
     compact_inputs: bool = False,
+    compact_include_xs: bool | None = None,
+    compact_include_adj_delta: bool | None = None,
     align_to_oof_votes: bool | None = None,
 ) -> MetaDayDataset:
     """Build a strictly pre-holdout, OOF-validated ``MetaDayDataset`` from in-memory inputs.
@@ -1010,7 +1087,22 @@ def build_meta_dataset(
        if no non-neutral OOF votes exist.
     """
     validate_oof_vote_rows(oof_votes, holdout)
-    _validate_drop_slots(drop_vote_slots)
+    effective_drop = (
+        tuple(getattr(cfg, "drop_vote_slots", ()) or ())
+        if drop_vote_slots is None
+        else drop_vote_slots
+    )
+    dropped = _validate_drop_slots(effective_drop)
+    use_xs = (
+        bool(getattr(cfg, "compact_include_xs", False))
+        if compact_include_xs is None
+        else bool(compact_include_xs)
+    )
+    use_adj_delta = (
+        bool(getattr(cfg, "compact_include_adj_delta", False))
+        if compact_include_adj_delta is None
+        else bool(compact_include_adj_delta)
+    )
 
     votes_by_day = _index_votes_by_day(oof_votes)
     reg_days, reg_list = _index_regime_by_day(regime_rows)
@@ -1024,7 +1116,7 @@ def build_meta_dataset(
         else bool(align_to_oof_votes)
     )
     min_vote_date: date | None = (
-        earliest_non_neutral_oof_date(oof_votes, drop_vote_slots=drop_vote_slots)
+        earliest_non_neutral_oof_date(oof_votes, drop_vote_slots=dropped)
         if do_align
         else None
     )
@@ -1069,8 +1161,10 @@ def build_meta_dataset(
             events=events,
             portfolio_weights=None,  # 0.0 in historical OOF training (D-087(c))
             day_labels=labels_by_day[d],
-            drop_vote_slots=drop_vote_slots,
+            drop_vote_slots=dropped,
             compact_inputs=compact_inputs,
+            compact_include_xs=use_xs,
+            compact_include_adj_delta=use_adj_delta,
         )
         if len(sample.asset_ids) > 0 and bool(sample.labeled_mask.any()):
             samples.append(sample)
@@ -1097,8 +1191,10 @@ def build_meta_dataset_from_db(
     settings: Settings,
     panel: VotePanel,
     *,
-    drop_vote_slots: set[str] | None = None,
+    drop_vote_slots: Collection[str] | None = None,
     compact_inputs: bool = False,
+    compact_include_xs: bool | None = None,
+    compact_include_adj_delta: bool | None = None,
     slot_models: Mapping[str, tuple[str, int]] | None = None,
     align_to_oof_votes: bool | None = None,
 ) -> MetaDayDataset:
@@ -1107,12 +1203,30 @@ def build_meta_dataset_from_db(
     holdout = settings.config.validation.holdout
     holdout_cutoff = pd.Timestamp(holdout.start, tz=ET).to_pydatetime()
 
+    use_xs = (
+        bool(getattr(cfg, "compact_include_xs", False))
+        if compact_include_xs is None
+        else bool(compact_include_xs)
+    )
+    use_adj_delta = (
+        bool(getattr(cfg, "compact_include_adj_delta", False))
+        if compact_include_adj_delta is None
+        else bool(compact_include_adj_delta)
+    )
+    effective_drop = (
+        tuple(getattr(cfg, "drop_vote_slots", ()) or ())
+        if drop_vote_slots is None
+        else drop_vote_slots
+    )
+
     assets = load_assets_info(conn, [int(a) for a in panel.asset_ids])
     oof_votes = load_oof_votes(conn, holdout, slot_models=slot_models)
     labels = load_asset_labels(conn, settings, holdout=holdout)
     universe_weekly = load_universe_weekly(conn, max_week=holdout.start)
     regime_rows = load_regime_rows(conn, max_asof=holdout_cutoff) if cfg.include_regime else []
-    use_compact_asset = compact_inputs and bool(select_compact_asset_feature_indices(panel))
+    use_compact_asset = compact_inputs and bool(
+        select_compact_asset_feature_indices(panel, include_xs=use_xs)
+    )
     digests = (
         []
         if (compact_inputs and not use_compact_asset)
@@ -1131,7 +1245,9 @@ def build_meta_dataset_from_db(
         regime_rows=regime_rows,
         digests=digests,
         events=events,
-        drop_vote_slots=drop_vote_slots,
+        drop_vote_slots=effective_drop,
         compact_inputs=compact_inputs,
+        compact_include_xs=use_xs,
+        compact_include_adj_delta=use_adj_delta,
         align_to_oof_votes=align_to_oof_votes,
     )

@@ -18,7 +18,7 @@ import logging
 import math
 import os
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -563,8 +563,10 @@ def fit_meta(
     panel: VotePanel | None = None,
     root: Path | None = None,
     model_name: str = META_MODEL_NAME,
-    drop_vote_slots: set[str] | None = None,
+    drop_vote_slots: Collection[str] | None = None,
     compact_inputs: bool = False,
+    compact_include_xs: bool | None = None,
+    compact_include_adj_delta: bool | None = None,
     now: datetime | None = None,
     skip_resource_check: bool = False,
     device_plan: DevicePlan | None = None,
@@ -579,6 +581,22 @@ def fit_meta(
     if not skip_resource_check:
         check_start(settings.config.models.resources, now or datetime.now(UTC))
 
+    meta_cfg = settings.config.models.meta
+    cfg_drop_slots = tuple(getattr(meta_cfg, "drop_vote_slots", ()) or ())
+    effective_drop_slots: tuple[str, ...] = tuple(
+        sorted(set(cfg_drop_slots) | set(drop_vote_slots or ()))
+    )
+    use_compact_xs = (
+        bool(getattr(meta_cfg, "compact_include_xs", False))
+        if compact_include_xs is None
+        else bool(compact_include_xs)
+    )
+    use_compact_adj_delta = (
+        bool(getattr(meta_cfg, "compact_include_adj_delta", False))
+        if compact_include_adj_delta is None
+        else bool(compact_include_adj_delta)
+    )
+
     if dataset is None:
         if conn is None:
             raise ValueError("conn is required when dataset is not supplied directly")
@@ -588,13 +606,14 @@ def fit_meta(
             conn,
             settings,
             p,
-            drop_vote_slots=drop_vote_slots,
+            drop_vote_slots=effective_drop_slots,
             compact_inputs=compact_inputs,
+            compact_include_xs=use_compact_xs,
+            compact_include_adj_delta=use_compact_adj_delta,
         )
     if len(dataset) == 0:
         raise RuntimeError("meta dataset is empty; cannot fit meta learner")
 
-    meta_cfg = settings.config.models.meta
     ms = settings.config.models.for_slot(META_SLOT)
     val_cfg = settings.config.validation
     plan = device_plan if device_plan is not None else detect(ms.gpu, ms.compile)
@@ -630,8 +649,10 @@ def fit_meta(
                     "meta_cfg": meta_cfg.model_dump(mode="json"),
                     "ms": ms.model_dump(mode="json"),
                     "val_cfg": val_cfg.model_dump(mode="json"),
-                    "drop_vote_slots": sorted(drop_vote_slots or ()),
+                    "drop_vote_slots": list(effective_drop_slots),
                     "compact_inputs": bool(compact_inputs),
+                    "compact_include_xs": bool(use_compact_xs),
+                    "compact_include_adj_delta": bool(use_compact_adj_delta),
                     "n_days": len(dataset),
                     "in_dim": int(in_dim),
                 },
@@ -760,7 +781,7 @@ def fit_meta(
         ]
         if compact_inputs:
             worker_cmd.append("--compact")
-        for ds_slot in sorted(drop_vote_slots or ()):
+        for ds_slot in effective_drop_slots:
             worker_cmd.extend(["--drop-slot", ds_slot])
         if skip_resource_check:
             worker_cmd.append("--skip-resource-check")
@@ -864,8 +885,10 @@ def fit_meta(
         "meta_cfg": meta_cfg.model_dump(mode="json"),
         "trainer": ms.model_dump(mode="json"),
         "holdout_start": str(val_cfg.holdout.start),
-        "drop_vote_slots": sorted(drop_vote_slots or ()),
+        "drop_vote_slots": list(effective_drop_slots),
         "compact_inputs": bool(compact_inputs),
+        "compact_include_xs": bool(use_compact_xs),
+        "compact_include_adj_delta": bool(use_compact_adj_delta),
     }
 
     def _json_safe(obj: Any) -> Any:
@@ -908,9 +931,11 @@ def fit_meta(
         "n_seeds": len(final_seeds),
         "dropout": float(ms.dropout),
         "cfg": meta_cfg.model_dump(mode="json"),
-        "drop_vote_slots": sorted(drop_vote_slots or ()),
+        "drop_vote_slots": list(effective_drop_slots),
         "compact_inputs": bool(compact_inputs),
         "compact_asset_features": bool(use_compact_asset),
+        "compact_include_xs": bool(use_compact_xs),
+        "compact_include_adj_delta": bool(use_compact_adj_delta),
         "events": list(settings.config.models.llm.events),
     }
     _atomic_write_json(out_dir / "artifact_meta.json", artifact_meta)
@@ -934,6 +959,9 @@ def load_meta_artifacts(
 ) -> tuple[list[FittedMetaSeed], IsotonicCalibrator, dict[str, Any]]:
     """Load saved MetaLearner seed weights, scalers, and isotonic calibrator onto CPU."""
     meta = json.loads((model_path / "artifact_meta.json").read_text(encoding="utf-8"))
+    meta.setdefault("compact_include_xs", False)
+    meta.setdefault("compact_include_adj_delta", False)
+    meta.setdefault("drop_vote_slots", [])
     cfg = MetaModelCfg.model_validate(meta["cfg"])
     in_dim = int(meta["in_dim"])
     n_classes = int(meta.get("n_asset_classes", N_ASSET_CLASSES))
@@ -978,8 +1006,10 @@ def score_day(
     model_path = registry.model_dir(model_name, version, root)
     seeds, calibrator, meta = load_meta_artifacts(model_path)
     cfg = MetaModelCfg.model_validate(meta["cfg"])
-    drop_slots = set(meta.get("drop_vote_slots", ())) or None
+    drop_slots = tuple(meta.get("drop_vote_slots", ()) or ())
     compact_inputs = bool(meta.get("compact_inputs", False))
+    compact_include_xs = bool(meta.get("compact_include_xs", False))
+    compact_include_adj_delta = bool(meta.get("compact_include_adj_delta", False))
     events = list(meta.get("events", settings.config.models.llm.events))
 
     resolved_panel = resolve_panel_dir(settings, panel_dir)
@@ -1008,7 +1038,9 @@ def score_day(
         if meta_in_dim is not None and int(meta_in_dim) == vote_dim + regime_dim:
             use_compact_asset = False
         else:
-            use_compact_asset = bool(select_compact_asset_feature_indices(p))
+            use_compact_asset = bool(
+                select_compact_asset_feature_indices(p, include_xs=compact_include_xs)
+            )
     if compact_inputs and not use_compact_asset:
         digests = []
     else:
@@ -1041,6 +1073,8 @@ def score_day(
         drop_vote_slots=drop_slots,
         compact_inputs=compact_inputs,
         compact_asset_features=use_compact_asset,
+        compact_include_xs=compact_include_xs,
+        compact_include_adj_delta=compact_include_adj_delta,
     )
 
     scores = predict_day_scores(seeds, calibrator, sample)
