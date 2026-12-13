@@ -40,7 +40,7 @@ def test_1830_chain_passes_scores_through_bit_for_bit(env, settings):
     n = c.execute("SELECT count(*) FROM model_votes WHERE run_id = 'r1830'").fetchone()[0]
     assert n == 2 * len(slots.VOTE_SLOTS)
     mv = c.execute("SELECT model_versions FROM runs WHERE run_id = 'r1830'").fetchone()[0]
-    assert mv["meta"] == "stub_meta@1" and len(mv) == 9
+    assert mv["meta"] == "stub_meta@1" and len(mv) == 10 and mv["delta_mlp"] == "stub_delta_mlp@1"
 
 
 def test_0900_rerun_reads_the_stored_scores_and_writes_nothing(env, settings):

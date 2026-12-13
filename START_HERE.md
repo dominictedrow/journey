@@ -4,7 +4,32 @@
 
 ---
 
-## CURRENT CHECKPOINT: v31 / 2026-12-09 (Session 26, Quant Pipeline Terminal Dashboard built & live)
+## CURRENT CHECKPOINT: v32 / 2026-12-10 (Session 27, Full-System Upgrade Stage A + Stage B complete)
+
+| | |
+|---|---|
+| **Phase** | **Stage A & Stage B COMPLETE (D-093, EXP-024):** Dual-GPU Windows infrastructure (`comm.py`, `parallel.py`, `--gpus 0,1` fold queues), 2-expert MoE `llm_news@2` + 114,805 pre-holdout digests, standalone `delta_mlp@1` slot + 3,622-day `vote_panel` backfill, `vote_cnn1@3` 2× scale + `silu`/focal loss, and full Stage B dual-GPU retrains (`vote_mlp@3`, `vote_cnn1@3`, `vote_polymarket@3`, `vote_transformer@2`, `vote_cnn2@2`, `meta_learner@5`). |
+| **Last session** | S27 ([handoff](docs/handoffs/2026-12-10_s27_stage_a_b_upgrade.md)) |
+| **DB / Live** | Migrations through **018**. Active slots unchanged (never auto-activated): `svm_relevance@1`, `llm_news@1`; all vote/delta/meta/market_transformer slots remain on stubs pending Dom's promotion decision. |
+| **Git** | Stage A (`e23874a`) + Stage B code/tests (`a6e0462`, `deddbd2`) committed locally on `vibe/quant_trader`; remaining `configs/models.yaml` (`compile: "off"`) + Stage B docs/EXP-024 ready to commit locally — NOT pushed (needs Dom's OK). |
+
+### Next exact task
+1. **Commit Stage B:** Commit Stage B code + tests + docs locally on `vibe/quant_trader` after Dom's review.
+2. **Model promotion decision:** Decide with Dom which Stage B models to activate from stubs (`llm_news@2`, `delta_mlp@1`, `vote_mlp@3`, `vote_polymarket@3`, `vote_cnn1@3`, `vote_transformer@2`, `vote_cnn2@2`, `meta_learner@5`, `market_transformer@3`).
+3. **Push check:** Get Dom's OK to push local commits on `vibe/quant_trader` to `origin`.
+4. **Operational carry-overs:** Market-hours (`10:00–15:15 ET`) `$1` live smoke test (`QT_LIVE_SMOKE=1 python -m pytest tests/test_live_smoke.py -s`); confirm first `exec_preopen` with equity holdings (D-075).
+
+### Open questions for Dom
+- [ ] Commit Stage B changes locally?
+- [ ] Which Stage B models should we activate on paper?
+- [ ] OK to push local commits on `vibe/quant_trader`?
+- [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; crypto volume source
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v31 / 2026-12-09 (Session 26, Quant Pipeline Terminal Dashboard built & live)
 
 | | |
 |---|---|
