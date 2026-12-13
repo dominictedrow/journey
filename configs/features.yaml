@@ -7,8 +7,8 @@ bars:
   # alpaca_succ: real history refetched under a successor symbol (collect.identity_overrides).
   source_priority: [alpaca, alpaca_succ, yfinance, yfinance_surv, stooq_surv]
   # yfinance Close is split-adjusted as of the fetch (D-031), so never mix it with Alpaca bars
-  # for an asset class that splits; only these classes may take yfinance bars.
-  yfinance_classes: [etf, index, future, fx]
+  # for an asset class that splits; only these classes may take yfinance bars (crypto never splits; D-094).
+  yfinance_classes: [etf, index, future, fx, crypto]
   # yfinance_surv / stooq_surv: bars for delisted equities Alpaca doesn't serve (section 9.3),
   # accepted only for an exact ticker whose dates match the membership span
   # Alpaca serves flat zero-volume filler bars around delistings (D-030): drop them for traded

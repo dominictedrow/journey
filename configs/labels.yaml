@@ -9,8 +9,8 @@ crypto_alt_benchmark: BTC
 market_labels: {equity: SPY, crypto: BTC}
 sigma_span: 63            # EWMA span (days) of daily excess log-return vol
 sigma_min_periods: 63     # no label before this much history (default 4)
-barrier_mult: {equity: 1.5, etf: 1.5, crypto: 1.5}   # symmetric ±m·σ·√h, same for all classes (Q1)
+barrier_mult: {equity: 0.75, etf: 0.75, crypto: 0.75}   # symmetric ±m·σ·√h, same for all classes (Q1; EXP-026 v2)
 # Storage + job (§4). Any change to the numbers above needs a version bump: the registry pins them.
-version: 1
+version: 2
 daily_et: "19:30"         # labels_daily, after features_daily (18:00 ET)
 daily_lookback_days: 30   # labels_daily writes rows with decision dates in this window (idempotent)

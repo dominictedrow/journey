@@ -443,6 +443,7 @@ class VoteTargets:
     decision: np.ndarray  # (N,) datetime64[D]
     known: np.ndarray  # (N,) datetime64[D]
     y: np.ndarray  # (N,) int64 in {-1, 0, +1}
+    y_cont: np.ndarray | None = None  # (N,) float32 clipped excess_ret / (sigma * sqrt(h))
 
     def __len__(self) -> int:
         return int(len(self.y))
@@ -452,22 +453,36 @@ def load_market_cash_targets(
     conn: psycopg.Connection,
     settings: Settings,
     panel: VotePanel,
+    *,
+    horizon_days: int = 7,
 ) -> VoteTargets:
     """Load all ``market_cash`` labels for equity + crypto aligned to ``panel`` days."""
-    rows_out: list[tuple[datetime, int, str, Any, Any, int]] = []
+    rows_out: list[tuple[datetime, int, str, Any, Any, int, float]] = []
+    horizon_map = getattr(settings.config.labels, "horizon", {}) or {}
     for market, sym in settings.config.labels.market_labels.items():
+        h = float(horizon_map.get(market, horizon_days))
+        sqrt_h = float(np.sqrt(max(h, 1.0)))
         q_rows = conn.execute(
-            "SELECT l.decision_at, l.known_at, l.label "
+            "SELECT l.decision_at, l.known_at, l.label, l.excess_ret, l.sigma "
             "FROM labels l JOIN assets a USING (asset_id) "
             "WHERE l.label_name = %s AND l.version = %s AND a.ticker IN (%s, %s) "
             "ORDER BY l.decision_at",
             (MARKET_NAME, settings.config.labels.version, sym, f"{sym}/USD"),
         ).fetchall()
-        for dec_at, known_at, label in q_rows:
+        for row in q_rows:
+            dec_at, known_at, label = row[0], row[1], row[2]
+            excess_ret = row[3] if len(row) > 3 else None
+            sigma = row[4] if len(row) > 4 else None
             di = panel.day_index(dec_at)
             if di < 0:
                 continue
-            rows_out.append((dec_at, di, market, dec_at, known_at, int(label)))
+            y_cont_val = np.nan
+            if excess_ret is not None and sigma is not None:
+                er_f = float(excess_ret)
+                sg_f = float(sigma)
+                if np.isfinite(er_f) and np.isfinite(sg_f) and sg_f > 0.0:
+                    y_cont_val = float(np.clip(er_f / (sg_f * sqrt_h), -4.0, 4.0))
+            rows_out.append((dec_at, di, market, dec_at, known_at, int(label), y_cont_val))
 
     rows_out.sort(key=lambda r: (r[0], r[2]))
     if not rows_out:
@@ -478,6 +493,7 @@ def load_market_cash_targets(
             decision=np.zeros(0, dtype="datetime64[D]"),
             known=np.zeros(0, dtype="datetime64[D]"),
             y=np.zeros(0, dtype=np.int64),
+            y_cont=np.zeros(0, dtype=np.float32),
         )
     return VoteTargets(
         asofs=[r[0] for r in rows_out],
@@ -492,4 +508,5 @@ def load_market_cash_targets(
             dtype="datetime64[D]",
         ),
         y=np.array([r[5] for r in rows_out], dtype=np.int64),
+        y_cont=np.array([r[6] for r in rows_out], dtype=np.float32),
     )

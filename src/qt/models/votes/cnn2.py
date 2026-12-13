@@ -47,7 +47,12 @@ from qt.models.train.streaming import (
     _set_seed,
     _to_device,
 )
-from qt.models.votes.cnn1 import _compute_class_weights, cnn1_vote_loss
+from qt.models.votes.cnn1 import (
+    _compute_class_weights,
+    _forward_model_aux,
+    cnn1_vote_loss,
+    masked_aux_huber_loss,
+)
 
 CNN2_NUM_CHANNELS = 5
 CNN2_CHANNEL_NAMES: tuple[str, ...] = (
@@ -470,6 +475,7 @@ class VoteCnn2(nn.Module):
             nn.Dropout(dropout),
             nn.Linear(head_dim, NUM_CLASSES),
         )
+        self.aux_ret_head = nn.Linear(pooled_dim + 1, 1)
         self._init_weights(cfg.init)
 
     def _init_weights(self, init_mode: str) -> None:
@@ -484,7 +490,12 @@ class VoteCnn2(nn.Module):
                 if m.bias is not None:
                     nn.init.zeros_(m.bias)
 
-    def forward(self, x: torch.Tensor, market_flag: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        market_flag: torch.Tensor,
+        return_aux: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         h = x
         for block in self.blocks:
             h = block(h)
@@ -501,7 +512,14 @@ class VoteCnn2(nn.Module):
             pooled = torch.cat([avg_p, max_p], dim=1)
 
         flag = market_flag.reshape(pooled.shape[0], 1).to(dtype=pooled.dtype, device=pooled.device)
-        return self.head(torch.cat([pooled, flag], dim=1))
+        trunk_feat = torch.cat([pooled, flag], dim=1)
+        logits = self.head(trunk_feat)
+        if return_aux:
+            aux_pred = self.aux_ret_head(trunk_feat).squeeze(-1)
+            return logits, aux_pred
+        if self.training and torch.is_grad_enabled():
+            logits = logits + 0.0 * self.aux_ret_head(trunk_feat).sum()
+        return logits
 
 
 def train_cnn2_one(
@@ -519,6 +537,9 @@ def train_cnn2_one(
     class_weight_mode: str = "sqrt_balanced",
     focal_gamma: float = 1.5,
     directional_loss_weight: float = 0.25,
+    y_cont: np.ndarray | None = None,
+    aux_ret_loss_weight: float | None = None,
+    aux_huber_beta: float = 1.0,
     resources_cfg: ResourcesCfg | None = None,
     clock: Callable[[], datetime] | None = None,
 ) -> FittedStreaming:
@@ -531,6 +552,9 @@ def train_cnn2_one(
     dev = torch.device(plan.device)
     y_arr = np.asarray(y, dtype=np.int64)
     y_cls = y_arr + 1
+    y_cont_arr = np.asarray(y_cont, dtype=np.float32) if y_cont is not None else None
+    if y_cont_arr is not None and len(y_cont_arr) != len(y_arr):
+        raise ValueError(f"y_cont length ({len(y_cont_arr)}) must match y ({len(y_arr)})")
 
     if use_scaler and scaler is None:
         scaler = StreamingScaler.fit_batches(dataset, inner.fit, bs)
@@ -543,6 +567,12 @@ def train_cnn2_one(
     )
 
     model = build_model().to(dev)
+    aux_w = (
+        float(aux_ret_loss_weight)
+        if aux_ret_loss_weight is not None
+        else float(getattr(getattr(model, "cfg", None), "aux_ret_loss_weight", 0.0))
+    )
+    use_aux = aux_w > 0.0 and y_cont_arr is not None
     opt = torch.optim.AdamW(
         model.parameters(),
         lr=ms.lr,
@@ -574,17 +604,26 @@ def train_cnn2_one(
             batch = _apply_scaler(_to_device(dataset.get_batch(idx), dev), scaler)
             yb = _to_device(torch.as_tensor(y_cls[idx], dtype=torch.int64), dev)
             with cast():
-                logits = _forward_model(fwd, batch).float()
-                loss = (
-                    cnn1_vote_loss(
-                        logits,
-                        yb,
-                        class_weights=cw_tensor,
-                        directional_loss_weight=directional_loss_weight,
-                        focal_gamma=focal_gamma,
-                    )
-                    / ms.accum_steps
+                if use_aux:
+                    logits, aux_pred = _forward_model_aux(fwd, batch)
+                else:
+                    logits = _forward_model(fwd, batch).float()
+                    aux_pred = None
+                total_loss = cnn1_vote_loss(
+                    logits,
+                    yb,
+                    class_weights=cw_tensor,
+                    directional_loss_weight=directional_loss_weight,
+                    focal_gamma=focal_gamma,
                 )
+                if use_aux and aux_pred is not None and y_cont_arr is not None:
+                    yb_cont = _to_device(
+                        torch.as_tensor(y_cont_arr[idx], dtype=torch.float32), dev
+                    )
+                    total_loss = total_loss + aux_w * masked_aux_huber_loss(
+                        aux_pred, yb_cont, beta=aux_huber_beta
+                    )
+                loss = total_loss / ms.accum_steps
             loss.backward()
             last = start + bs >= len(order)
             if (step + 1) % ms.accum_steps == 0 or last:
@@ -656,6 +695,9 @@ def train_cnn2_seeds(
     class_weight_mode: str = "sqrt_balanced",
     focal_gamma: float = 1.5,
     directional_loss_weight: float = 0.25,
+    y_cont: np.ndarray | None = None,
+    aux_ret_loss_weight: float | None = None,
+    aux_huber_beta: float = 1.0,
     resources_cfg: ResourcesCfg | None = None,
 ) -> list[FittedStreaming]:
     """Train ``ms.seeds`` independent CNN #2 seeds with balanced/focal/directional loss."""
@@ -679,6 +721,9 @@ def train_cnn2_seeds(
             class_weight_mode=class_weight_mode,
             focal_gamma=focal_gamma,
             directional_loss_weight=directional_loss_weight,
+            y_cont=y_cont,
+            aux_ret_loss_weight=aux_ret_loss_weight,
+            aux_huber_beta=aux_huber_beta,
             resources_cfg=resources_cfg,
         )
         for k in range(ms.seeds)

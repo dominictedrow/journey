@@ -99,6 +99,7 @@ from qt.models.votes.transformer import (
     TransformerVoteDataset,
     VoteTransformer,
     precompute_daily_asset_means,
+    train_transformer_seeds,
 )
 from qt.validation.holdout import in_holdout
 from qt.validation.splits import build_oof, walk_forward
@@ -895,6 +896,7 @@ def fit_slot(
                 "cfg": cfg.model_dump(mode="json"),
                 "ms": ms.model_dump(mode="json"),
                 "val_cfg": val_cfg.model_dump(mode="json"),
+                "label_version": int(settings.config.labels.version),
                 "n_targets": len(targets),
                 "holdout": str(val_cfg.holdout.start),
                 "n_days": panel.n_days,
@@ -925,7 +927,8 @@ def fit_slot(
             cw_mode = str(getattr(cfg, "class_weight_mode", "none"))
             dir_w = float(getattr(cfg, "directional_loss_weight", 0.0))
             focal_g = float(getattr(cfg, "focal_gamma", 0.0))
-            if cw_mode != "none" or dir_w > 0.0 or focal_g > 0.0:
+            aux_w = float(getattr(cfg, "aux_ret_loss_weight", 0.0))
+            if cw_mode != "none" or dir_w > 0.0 or focal_g > 0.0 or aux_w > 0.0:
                 return train_cnn1_seeds(
                     art.build_model,
                     art.dataset,
@@ -939,13 +942,16 @@ def fit_slot(
                     class_weight_mode=cw_mode,
                     directional_loss_weight=dir_w,
                     focal_gamma=focal_g,
+                    y_cont=targets.y_cont,
+                    aux_ret_loss_weight=aux_w,
                     resources_cfg=res_cfg,
                 )
         elif slot == "cnn2":
             cw_mode = str(getattr(cfg, "class_weight_mode", "none"))
             dir_w = float(getattr(cfg, "directional_loss_weight", 0.0))
             focal_g = float(getattr(cfg, "focal_gamma", 0.0))
-            if cw_mode != "none" or dir_w > 0.0 or focal_g > 0.0:
+            aux_w = float(getattr(cfg, "aux_ret_loss_weight", 0.0))
+            if cw_mode != "none" or dir_w > 0.0 or focal_g > 0.0 or aux_w > 0.0:
                 return train_cnn2_seeds(
                     art.build_model,
                     art.dataset,
@@ -959,6 +965,25 @@ def fit_slot(
                     class_weight_mode=cw_mode,
                     directional_loss_weight=dir_w,
                     focal_gamma=focal_g,
+                    y_cont=targets.y_cont,
+                    aux_ret_loss_weight=aux_w,
+                    resources_cfg=res_cfg,
+                )
+        elif slot == "transformer":
+            aux_w = float(getattr(cfg, "aux_ret_loss_weight", 0.0))
+            if aux_w > 0.0:
+                return train_transformer_seeds(
+                    art.build_model,
+                    art.dataset,
+                    targets.y,
+                    inner_sp,
+                    ms,
+                    plan,
+                    base_seed=base_seed,
+                    batch_size=micro_batch,
+                    use_scaler=use_scaler,
+                    y_cont=targets.y_cont,
+                    aux_ret_loss_weight=aux_w,
                     resources_cfg=res_cfg,
                 )
         return train_streaming_seeds(

@@ -21,6 +21,7 @@ import gc
 import warnings
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
+from typing import Any
 
 import numpy as np
 import torch
@@ -691,6 +692,7 @@ class VoteCnn1(nn.Module):
             nn.Dropout(dropout),
             nn.Linear(head_hidden, NUM_CLASSES),
         )
+        self.aux_ret_head = nn.Linear(pooled_dim, 1)
 
         self._init_weights(cfg.init)
 
@@ -711,7 +713,8 @@ class VoteCnn1(nn.Module):
         x: torch.Tensor,
         mask: torch.Tensor | None = None,
         market_flag: torch.Tensor | None = None,
-    ) -> torch.Tensor:
+        return_aux: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         if mask is None and market_flag is not None:
             raise ValueError("market_flag cannot be provided without mask")
         if mask is not None:
@@ -742,7 +745,13 @@ class VoteCnn1(nn.Module):
             max_p = F.adaptive_max_pool2d(feat, 1).flatten(1)
             pooled = torch.cat([avg_p, max_p], dim=1)
 
-        return self.head(pooled)
+        logits = self.head(pooled)
+        if return_aux:
+            aux_pred = self.aux_ret_head(pooled).squeeze(-1)
+            return logits, aux_pred
+        if self.training and torch.is_grad_enabled():
+            logits = logits + 0.0 * self.aux_ret_head(pooled).sum()
+        return logits
 
 
 def compute_balanced_class_weights(
@@ -831,6 +840,33 @@ def cnn1_vote_loss(
     return ce + float(directional_loss_weight) * dir_loss
 
 
+def masked_aux_huber_loss(
+    aux_pred: torch.Tensor,
+    y_cont: torch.Tensor | None,
+    beta: float = 1.0,
+) -> torch.Tensor:
+    """NaN-safe Smooth L1 (Huber) auxiliary loss on continuous excess-return targets."""
+    if y_cont is None:
+        return aux_pred.sum() * 0.0
+    pred = aux_pred.reshape(-1)
+    target = y_cont.reshape(-1)
+    mask = torch.isfinite(target)
+    if not torch.any(mask):
+        return pred.sum() * 0.0
+    return F.smooth_l1_loss(pred[mask], target[mask].to(dtype=pred.dtype), beta=beta)
+
+
+def _forward_model_aux(
+    model: nn.Module,
+    batch: Any,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    if isinstance(batch, dict):
+        logits, aux_pred = model(**batch, return_aux=True)
+    else:
+        logits, aux_pred = model(batch, return_aux=True)
+    return logits.float(), aux_pred.float()
+
+
 def train_cnn1_one(
     build_model: Callable[[], nn.Module],
     dataset: StreamingDataset,
@@ -846,6 +882,9 @@ def train_cnn1_one(
     class_weight_mode: str = "balanced",
     directional_loss_weight: float = 0.0,
     focal_gamma: float = 0.0,
+    y_cont: np.ndarray | None = None,
+    aux_ret_loss_weight: float | None = None,
+    aux_huber_beta: float = 1.0,
     resources_cfg: ResourcesCfg | None = None,
     clock: Callable[[], datetime] | None = None,
 ) -> FittedStreaming:
@@ -858,6 +897,9 @@ def train_cnn1_one(
     dev = torch.device(plan.device)
     y_arr = np.asarray(y, dtype=np.int64)
     y_cls = y_arr + 1
+    y_cont_arr = np.asarray(y_cont, dtype=np.float32) if y_cont is not None else None
+    if y_cont_arr is not None and len(y_cont_arr) != len(y_arr):
+        raise ValueError(f"y_cont length ({len(y_cont_arr)}) must match y ({len(y_arr)})")
 
     if use_scaler and scaler is None:
         scaler = StreamingScaler.fit_batches(dataset, inner.fit, bs)
@@ -870,6 +912,12 @@ def train_cnn1_one(
     )
 
     model = build_model().to(dev)
+    aux_w = (
+        float(aux_ret_loss_weight)
+        if aux_ret_loss_weight is not None
+        else float(getattr(getattr(model, "cfg", None), "aux_ret_loss_weight", 0.0))
+    )
+    use_aux = aux_w > 0.0 and y_cont_arr is not None
     opt = torch.optim.AdamW(
         model.parameters(),
         lr=ms.lr,
@@ -901,17 +949,26 @@ def train_cnn1_one(
             batch = _apply_scaler(_to_device(dataset.get_batch(idx), dev), scaler)
             yb = _to_device(torch.as_tensor(y_cls[idx], dtype=torch.int64), dev)
             with cast():
-                logits = _forward_model(fwd, batch).float()
-                loss = (
-                    cnn1_vote_loss(
-                        logits,
-                        yb,
-                        class_weights=cw_tensor,
-                        directional_loss_weight=directional_loss_weight,
-                        focal_gamma=focal_gamma,
-                    )
-                    / ms.accum_steps
+                if use_aux:
+                    logits, aux_pred = _forward_model_aux(fwd, batch)
+                else:
+                    logits = _forward_model(fwd, batch).float()
+                    aux_pred = None
+                total_loss = cnn1_vote_loss(
+                    logits,
+                    yb,
+                    class_weights=cw_tensor,
+                    directional_loss_weight=directional_loss_weight,
+                    focal_gamma=focal_gamma,
                 )
+                if use_aux and aux_pred is not None and y_cont_arr is not None:
+                    yb_cont = _to_device(
+                        torch.as_tensor(y_cont_arr[idx], dtype=torch.float32), dev
+                    )
+                    total_loss = total_loss + aux_w * masked_aux_huber_loss(
+                        aux_pred, yb_cont, beta=aux_huber_beta
+                    )
+                loss = total_loss / ms.accum_steps
             loss.backward()
             last = start + bs >= len(order)
             if (step + 1) % ms.accum_steps == 0 or last:
@@ -983,6 +1040,9 @@ def train_cnn1_seeds(
     class_weight_mode: str = "balanced",
     directional_loss_weight: float = 0.0,
     focal_gamma: float = 0.0,
+    y_cont: np.ndarray | None = None,
+    aux_ret_loss_weight: float | None = None,
+    aux_huber_beta: float = 1.0,
     resources_cfg: ResourcesCfg | None = None,
 ) -> list[FittedStreaming]:
     """Train ``ms.seeds`` independent CNN #1 seeds with balanced/focal/directional loss."""
@@ -1006,6 +1066,9 @@ def train_cnn1_seeds(
             class_weight_mode=class_weight_mode,
             directional_loss_weight=directional_loss_weight,
             focal_gamma=focal_gamma,
+            y_cont=y_cont,
+            aux_ret_loss_weight=aux_ret_loss_weight,
+            aux_huber_beta=aux_huber_beta,
             resources_cfg=resources_cfg,
         )
         for k in range(ms.seeds)
@@ -1023,6 +1086,7 @@ __all__ = [
     "cnn1_vote_loss",
     "compute_balanced_class_weights",
     "compute_correlation_row_order",
+    "masked_aux_huber_loss",
     "train_cnn1_one",
     "train_cnn1_seeds",
 ]

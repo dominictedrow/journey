@@ -198,6 +198,7 @@ votes:
     class_weight_mode: sqrt_balanced  # Stage B4: gentler sqrt inverse-freq weighting vs over-penalized balanced
     focal_gamma: 1.5           # Stage B4: focal modulation to recover log_loss without flat collapse
     directional_loss_weight: 0.25
+    aux_ret_loss_weight: 0.35  # EXP-026: continuous vol-scaled return aux head (Huber)
     separate_market_models: true  # EXP-025: dedicated 2-channel equity & crypto CNN1 models
     micro_batch: 32            # Stage B4: bumped 16 -> 32 (~0.9 GB VRAM on 5070/5060)
   transformer:
@@ -209,6 +210,7 @@ votes:
     conv_kernel: 5
     attn_residuals: false      # true in EXP-012
     separate_market_heads: true  # EXP-025: dedicated equity & crypto readout heads
+    aux_ret_loss_weight: 0.35  # EXP-026: continuous vol-scaled return aux head (Huber)
     max_digest_tokens: 512     # cap per-day digest sequence length to bound SDPA memory
     digest_len_bucket: 64      # pad L_max to fixed multiples to avoid compile recompilation
     vocab_min_df: 5            # prevent hapax keyword bloat
@@ -229,6 +231,7 @@ votes:
     class_weight_mode: sqrt_balanced  # EXP-025: focal + sqrt_balanced + directional loss only
     focal_gamma: 1.5
     directional_loss_weight: 0.25
+    aux_ret_loss_weight: 0.35  # EXP-026: continuous vol-scaled return aux head (Huber)
     min_news_months: 6
     micro_batch: 8
   polymarket:
@@ -258,6 +261,9 @@ meta:
   include_regime: true
   include_portfolio_weight: false  # Wave 4: disable until trained with real live weights
   align_to_oof_votes: true     # Wave 4: drop pre-OOF years (2016-2020) when votes are all neutral
+  compact_include_xs: true     # EXP-026: retain _xs / _xs_sec cross-sectional features in --compact
+  compact_include_adj_delta: true  # EXP-026: append (adj_asset - raw_asset) delta_mlp news deltas
+  drop_vote_slots: [cnn1, cnn2]  # EXP-026: keep positive-IC v2 vote slots (mlp, polymarket, transformer)
   isotonic_eps: 0.02           # Wave 4: smooth calibrated probs away from exact 0.0 / 1.0
   screened_only_equities: true
   crypto_bypass_screen: true

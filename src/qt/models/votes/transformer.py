@@ -16,15 +16,33 @@ Takes a variable-length token sequence per ``(day, market)``:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import contextlib
+import gc
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import numpy as np
 import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from qt.common.config import VoteTransformerCfg
+from qt.common.config import ModelSettings, ResourcesCfg, VoteTransformerCfg
+from qt.models.train.calibrate import fit_temperature
+from qt.models.train.device import DevicePlan
+from qt.models.train.resources import ResourceError, in_blackout
+from qt.models.train.split import Inner
+from qt.models.train.streaming import (
+    FittedStreaming,
+    StreamingDataset,
+    StreamingScaler,
+    _apply_scaler,
+    _forward_model,
+    _maybe_compile_streaming,
+    _set_seed,
+    _to_device,
+)
+from qt.models.votes.cnn1 import _forward_model_aux, masked_aux_huber_loss
 from qt.models.votes.data import VotePanel
 
 MARKET_TO_ID = {"equity": 0, "crypto": 1}
@@ -429,10 +447,16 @@ class VoteTransformer(nn.Module):
             self.head: nn.Linear | None = None
             self.equity_head: nn.Linear | None = nn.Linear(d, 3)
             self.crypto_head: nn.Linear | None = nn.Linear(d, 3)
+            self.aux_ret_head: nn.Linear | None = None
+            self.equity_aux_head: nn.Linear | None = nn.Linear(d, 1)
+            self.crypto_aux_head: nn.Linear | None = nn.Linear(d, 1)
         else:
             self.head = nn.Linear(d, 3)
             self.equity_head = None
             self.crypto_head = None
+            self.aux_ret_head = nn.Linear(d, 1)
+            self.equity_aux_head = None
+            self.crypto_aux_head = None
 
     def _encode_numeric(self, x: Tensor) -> Tensor:
         # x: (B, N_num, 2, W) -> (B, N_num, d)
@@ -470,7 +494,8 @@ class VoteTransformer(nn.Module):
         ticker_flags: Tensor,
         word_mask: Tensor,
         market_flag: Tensor,
-    ) -> Tensor:
+        return_aux: bool = False,
+    ) -> Tensor | tuple[Tensor, Tensor]:
         b = x.shape[0]
         device = x.device
 
@@ -521,7 +546,206 @@ class VoteTransformer(nn.Module):
             assert self.equity_head is not None and self.crypto_head is not None
             eq_logits = self.equity_head(cls_out)
             cr_logits = self.crypto_head(cls_out)
-            is_crypto = (market_flag == MARKET_TO_ID["crypto"]).unsqueeze(-1)
-            return torch.where(is_crypto, cr_logits, eq_logits)
+            is_crypto_1d = market_flag == MARKET_TO_ID["crypto"]
+            logits = torch.where(is_crypto_1d.unsqueeze(-1), cr_logits, eq_logits)
+            if return_aux:
+                assert self.equity_aux_head is not None and self.crypto_aux_head is not None
+                eq_aux = self.equity_aux_head(cls_out).squeeze(-1)
+                cr_aux = self.crypto_aux_head(cls_out).squeeze(-1)
+                aux_pred = torch.where(is_crypto_1d, cr_aux, eq_aux)
+                return logits, aux_pred
+            if self.training and torch.is_grad_enabled():
+                assert self.equity_aux_head is not None and self.crypto_aux_head is not None
+                logits = logits + 0.0 * (
+                    self.equity_aux_head(cls_out).sum() + self.crypto_aux_head(cls_out).sum()
+                )
+            return logits
         assert self.head is not None
-        return self.head(cls_out)
+        logits = self.head(cls_out)
+        if return_aux:
+            assert self.aux_ret_head is not None
+            aux_pred = self.aux_ret_head(cls_out).squeeze(-1)
+            return logits, aux_pred
+        if self.training and torch.is_grad_enabled():
+            assert self.aux_ret_head is not None
+            logits = logits + 0.0 * self.aux_ret_head(cls_out).sum()
+        return logits
+
+
+def train_transformer_one(
+    build_model: Callable[[], nn.Module],
+    dataset: StreamingDataset,
+    y: np.ndarray,
+    inner: Inner,
+    ms: ModelSettings,
+    plan: DevicePlan,
+    seed: int,
+    *,
+    batch_size: int | None = None,
+    use_scaler: bool = True,
+    scaler: StreamingScaler | None = None,
+    y_cont: np.ndarray | None = None,
+    aux_ret_loss_weight: float | None = None,
+    aux_huber_beta: float = 1.0,
+    resources_cfg: ResourcesCfg | None = None,
+    clock: Callable[[], datetime] | None = None,
+) -> FittedStreaming:
+    """Train one Transformer vote seed with optional continuous-return auxiliary Huber loss."""
+    _set_seed(seed)
+    rng = np.random.default_rng(seed)
+    bs = batch_size or ms.batch_size
+    dev = torch.device(plan.device)
+    y_arr = np.asarray(y, dtype=np.int64)
+    y_cls = y_arr + 1
+    y_cont_arr = np.asarray(y_cont, dtype=np.float32) if y_cont is not None else None
+    if y_cont_arr is not None and len(y_cont_arr) != len(y_arr):
+        raise ValueError(f"y_cont length ({len(y_cont_arr)}) must match y ({len(y_arr)})")
+
+    if use_scaler and scaler is None:
+        scaler = StreamingScaler.fit_batches(dataset, inner.fit, bs)
+    elif not use_scaler:
+        scaler = None
+
+    model = build_model().to(dev)
+    aux_w = (
+        float(aux_ret_loss_weight)
+        if aux_ret_loss_weight is not None
+        else float(getattr(getattr(model, "cfg", None), "aux_ret_loss_weight", 0.0))
+    )
+    use_aux = aux_w > 0.0 and y_cont_arr is not None
+    opt = torch.optim.AdamW(
+        model.parameters(),
+        lr=ms.lr,
+        weight_decay=ms.weight_decay,
+        fused=plan.fused_adamw or None,
+    )
+    probe_idx = inner.fit[: min(bs, len(inner.fit))]
+    probe_batch = _apply_scaler(_to_device(dataset.get_batch(probe_idx), dev), scaler)
+    fwd, compiled = _maybe_compile_streaming(model, plan, probe_batch)
+    del probe_batch
+    cast = (
+        (lambda: torch.autocast(dev.type, dtype=torch.bfloat16))
+        if plan.autocast
+        else contextlib.nullcontext
+    )
+    acc_dtype = torch.float32 if dev.type == "mps" else torch.float64
+
+    best, best_state, best_epoch, bad, hist = np.inf, None, -1, 0, []
+    now_fn = clock or (lambda: datetime.now(UTC))
+
+    for epoch in range(ms.max_epochs):
+        if resources_cfg is not None and in_blackout(now_fn(), resources_cfg.train_blackout_et):
+            raise ResourceError("entered training blackout window during streaming epoch")
+        model.train()
+        order = rng.permutation(inner.fit)
+        opt.zero_grad(set_to_none=True)
+        for step, start in enumerate(range(0, len(order), bs)):
+            idx = order[start : start + bs]
+            batch = _apply_scaler(_to_device(dataset.get_batch(idx), dev), scaler)
+            yb = _to_device(torch.as_tensor(y_cls[idx], dtype=torch.int64), dev)
+            with cast():
+                if use_aux:
+                    logits, aux_pred = _forward_model_aux(fwd, batch)
+                else:
+                    logits = _forward_model(fwd, batch).float()
+                    aux_pred = None
+                total_loss = F.cross_entropy(logits, yb)
+                if use_aux and aux_pred is not None and y_cont_arr is not None:
+                    yb_cont = _to_device(
+                        torch.as_tensor(y_cont_arr[idx], dtype=torch.float32), dev
+                    )
+                    total_loss = total_loss + aux_w * masked_aux_huber_loss(
+                        aux_pred, yb_cont, beta=aux_huber_beta
+                    )
+                loss = total_loss / ms.accum_steps
+            loss.backward()
+            last = start + bs >= len(order)
+            if (step + 1) % ms.accum_steps == 0 or last:
+                nn.utils.clip_grad_norm_(model.parameters(), ms.grad_clip)
+                opt.step()
+                opt.zero_grad(set_to_none=True)
+
+        model.eval()
+        val_loss_acc = torch.zeros((), dtype=acc_dtype, device=dev)
+        val_n = 0
+        with torch.no_grad(), cast():
+            for start in range(0, len(inner.val), bs):
+                idx = inner.val[start : start + bs]
+                batch = _apply_scaler(_to_device(dataset.get_batch(idx), dev), scaler)
+                yb = _to_device(torch.as_tensor(y_cls[idx], dtype=torch.int64), dev)
+                logits = _forward_model(fwd, batch).float()
+                val_loss_acc += F.cross_entropy(logits, yb, reduction="sum").to(acc_dtype)
+                val_n += len(idx)
+        val_loss = val_loss_acc.item() / max(val_n, 1)
+        hist.append(val_loss)
+        if val_loss < best - ms.min_delta:
+            best, best_epoch, bad = val_loss, epoch, 0
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        else:
+            bad += 1
+            if bad >= ms.patience:
+                break
+
+    if best_state is not None:
+        model.load_state_dict({k: v.to(dev) for k, v in best_state.items()})
+        del best_state
+    del opt, fwd
+    fitted = FittedStreaming(
+        model=model,
+        scaler=scaler,
+        device=plan.device,
+        history=hist,
+        best_epoch=best_epoch,
+        compiled=compiled,
+    )
+    if len(inner.cal) and ms.calibration == "temperature":
+        cal_logits = fitted.logits_for(dataset, inner.cal, bs)
+        fitted.temperature = fit_temperature(cal_logits, y_cls[inner.cal])
+    if dev.type == "cuda":
+        fitted.model.to("cpu")
+        gc.collect()
+        torch.cuda.empty_cache()
+    return fitted
+
+
+def train_transformer_seeds(
+    build_model: Callable[[], nn.Module],
+    dataset: StreamingDataset,
+    y: np.ndarray,
+    inner: Inner,
+    ms: ModelSettings,
+    plan: DevicePlan,
+    *,
+    base_seed: int = 0,
+    batch_size: int | None = None,
+    use_scaler: bool = True,
+    y_cont: np.ndarray | None = None,
+    aux_ret_loss_weight: float | None = None,
+    aux_huber_beta: float = 1.0,
+    resources_cfg: ResourcesCfg | None = None,
+) -> list[FittedStreaming]:
+    """Train ``ms.seeds`` independent Transformer vote seeds with optional aux loss."""
+    bs = batch_size or ms.batch_size
+    scaler_bs = max(bs, 8)
+    shared_scaler = (
+        StreamingScaler.fit_batches(dataset, inner.fit, scaler_bs) if use_scaler else None
+    )
+    return [
+        train_transformer_one(
+            build_model,
+            dataset,
+            y,
+            inner,
+            ms,
+            plan,
+            base_seed + k,
+            batch_size=batch_size,
+            use_scaler=use_scaler,
+            scaler=shared_scaler,
+            y_cont=y_cont,
+            aux_ret_loss_weight=aux_ret_loss_weight,
+            aux_huber_beta=aux_huber_beta,
+            resources_cfg=resources_cfg,
+        )
+        for k in range(ms.seeds)
+    ]

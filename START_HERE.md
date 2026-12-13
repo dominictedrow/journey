@@ -4,7 +4,29 @@
 
 ---
 
-## CURRENT CHECKPOINT: v33 / 2026-12-12 (Session 28, Stage B promoted on paper + EXP-025 stubbed-model tuning + collector dive)
+## CURRENT CHECKPOINT: v34 / 2026-12-13 (Session 30, EXP-026 — `labels.version = 2`, 2016–2020 crypto backfill, aux heads & positive-IC `vote_transformer@4` + `meta_learner@7`)
+
+| | |
+|---|---|
+| **Phase** | **EXP-026 COMPLETE (D-094):** Backfilled 30,825 free Yahoo Finance historical crypto daily bars (2016–2025, 25 coins) + 2,767,216 historical crypto features, built `labels.version = 2` (`barrier_mult = 0.75`, 6.6× more directional BTC days, 3.5× more directional SPY days; `v1` untouched), added training-only continuous return aux head (`0.35`) to full-sized `cnn1`/`cnn2`/`transformer`, and upgraded `meta_learner --compact` with `_xs`/`_xs_sec`, `delta_mlp` deltas, and `drop_vote_slots: [cnn1, cnn2]`. **First-ever positive OOF IC on both `vote_transformer@4` (`+0.0373`, eq `+0.0859`) and `meta_learner@7` (`+0.0102` across 790,621 tokens, LL `0.7077`), plus huge jumps on `vote_mlp@4` (`+0.1187`, eq `+0.1627`, cr `+0.0995`) and `vote_polymarket@4` (`+0.0688`, eq `+0.1187`).** |
+| **Last session** | S30 ([handoff](docs/handoffs/2026-12-13_s30_exp026_v2_labels_aux_meta.md)) |
+| **DB / Live** | Migrations through **018**. Scheduler running (`\quant_trader\scheduler`). **Active paper slots (7 trained + 3 stubs):** `svm_relevance@1`, `llm_news@2`, `delta_mlp@1`, **`vote_mlp@4`**, **`vote_polymarket@4`**, **`vote_transformer@4`**, **`meta_learner@7`**; stubs: `stub_cnn1@1`, `stub_cnn2@1`, `stub_market_transformer@1` (`market_transformer@3` waiting on 300 paper fills). |
+| **Git** | `EXP-026` code, 3 new test suites (`test_backfill_crypto_bars.py`, `test_vote_aux_head.py`, `test_meta_compact.py`), `D-094`, and `EXP-026` docs committed cleanly on `vibe/quant_trader` (`ruff check .` + targeted `pytest` green). |
+
+### Next exact task
+1. **Push check (Dom):** Push `EXP-026` commit on `vibe/quant_trader` to `origin` on Dom's OK.
+2. **Monitor live paper run:** Verify the first daily `rules_daily` / model chain run using the newly active `vote_mlp@4`, `vote_polymarket@4`, `vote_transformer@4`, and `meta_learner@7`.
+3. **Operational carry-overs:** Market-hours (`10:00–15:15 ET`) `$1` live smoke test (`QT_LIVE_SMOKE=1 python -m pytest tests/test_live_smoke.py -s`); confirm first `exec_preopen` with equity holdings (D-075).
+
+### Open questions for Dom
+- [ ] Push `EXP-026` commit on `vibe/quant_trader` to `origin`?
+- [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; crypto volume source
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v33 / 2026-12-12 (Session 28, Stage B promoted on paper + EXP-025 stubbed-model tuning + collector dive)
 
 | | |
 |---|---|
