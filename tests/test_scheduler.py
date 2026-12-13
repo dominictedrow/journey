@@ -47,7 +47,7 @@ def test_build_scheduler_jobs(settings, cal):
         "stock_daily_replan", "stock_daily", "features_daily", "hmm_refit", "labels_daily",
         "rules_daily", "exec_preopen", "exec_preopen_watch", "exec_place", "exec_place_watch",
         "exec_fills", "exec_crypto", "exec_crypto_watch", "exec_sweep_replan", "exec_sweep",
-        "exec_sweep_watch", "slippage_weekly",
+        "exec_sweep_watch", "slippage_weekly", "dashboard_commands",
     }  # fmt: skip
     sc = settings.config.collect.schedule
     l2 = settings.config.collect.crypto_l2
@@ -454,3 +454,51 @@ def test_heartbeat_prunes_old_logs_on_rollover(tmp_path):
     # Next day's first beat triggers rollover and prunes it
     heartbeat(tmp_path, today + timedelta(days=1), retention_days=10)
     assert not stale_again.exists()
+
+
+def test_on_event_downgrades_dashboard_commands_overlap_and_missed(settings, caplog):
+    import logging
+    from types import SimpleNamespace
+
+    from apscheduler.events import EVENT_JOB_MAX_INSTANCES, EVENT_JOB_MISSED
+
+    from qt.common.alerts import Alerter, AlertHandler
+    from qt.orchestrator.scheduler import _on_event
+
+    pushed = []
+    cfg = settings.config.app.alerts.model_copy(
+        update={"enabled": True, "coalesce_window_s": 300, "os_fallback": False}
+    )
+    def fake_post(url, json, timeout):
+        pushed.append(json)
+        return SimpleNamespace(status_code=200)
+
+    alerter = Alerter(cfg, topic="test-topic", http_post=fake_post, clock=lambda: 100.0)
+    handler = AlertHandler(alerter)
+    sched_log = logging.getLogger("qt.scheduler")
+    sched_log.addHandler(handler)
+    try:
+        with caplog.at_level(logging.WARNING, logger="qt.scheduler"):
+            _on_event(SimpleNamespace(code=EVENT_JOB_MAX_INSTANCES, job_id="dashboard_commands"))
+            _on_event(
+                SimpleNamespace(
+                    code=EVENT_JOB_MISSED,
+                    job_id="dashboard_commands",
+                    scheduled_run_time=utc(2026, 12, 13, 1, 0),
+                )
+            )
+        assert pushed == []
+        assert any(
+            r.levelno == logging.WARNING and "job_overlap: dashboard_commands" in r.getMessage()
+            for r in caplog.records
+        )
+        assert any(
+            r.levelno == logging.WARNING and "job_missed: dashboard_commands" in r.getMessage()
+            for r in caplog.records
+        )
+
+        # Normal jobs still escalate overlap to ERROR and push
+        _on_event(SimpleNamespace(code=EVENT_JOB_MAX_INSTANCES, job_id="exec_crypto"))
+        assert len(pushed) == 1
+    finally:
+        sched_log.removeHandler(handler)

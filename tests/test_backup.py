@@ -48,7 +48,14 @@ def test_backup_roundtrip(settings, db, backup_db_name, tmp_path):
                 "SELECT hypertable_name FROM timescaledb_information.hypertables"
             ).fetchall()
         }
-        assert hts == {"raw_prices", "features", "predictions", "labels"}
+        assert hts == {
+            "raw_prices",
+            "features",
+            "predictions",
+            "labels",
+            "raw_crypto_l2",
+            "raw_polymarket_ticks",
+        }
 
 
 @pytest.mark.db
@@ -123,3 +130,32 @@ def test_backup_ok_push_is_gated(settings, tmp_path, monkeypatch, push_enabled):
     assert len(pushed) == (1 if push_enabled else 0)
     if push_enabled:
         assert pushed[0][0] == "info" and pushed[0][1] == "backup_ok"
+
+
+def test_connect_retry_recovers_from_transient_operational_error(settings, monkeypatch):
+    import psycopg
+
+    calls = 0
+    slept: list[float] = []
+
+    def fake_connect(s, target="primary", dbname=None):
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            raise psycopg.OperationalError("connection timeout expired")
+        return "ok-conn"
+
+    monkeypatch.setattr(backup.dbconn, "connect", fake_connect)
+    conn = backup._connect_retry(
+        settings, "primary", "qt_test", retries=3, backoff_s=0.5, sleep=slept.append
+    )
+    assert conn == "ok-conn"
+    assert calls == 3
+    assert slept == [0.5, 1.0]
+
+    calls = 0
+    with pytest.raises(psycopg.OperationalError, match="connection timeout"):
+        backup._connect_retry(
+            settings, "primary", "qt_test", retries=1, backoff_s=0.1, sleep=lambda _: None
+        )
+    assert calls == 2

@@ -204,7 +204,11 @@ def upsert_markets(conn: Any, markets: list[dict[str, Any]]) -> int:
             end_date    = COALESCE(EXCLUDED.end_date, polymarket_markets.end_date),
             resolved_at = COALESCE(EXCLUDED.resolved_at, polymarket_markets.resolved_at),
             volume_usd  = COALESCE(EXCLUDED.volume_usd, polymarket_markets.volume_usd),
-            metadata    = EXCLUDED.metadata,
+            metadata    = CASE
+                WHEN polymarket_markets.metadata @> '{"clob_gone": true}'::jsonb
+                THEN EXCLUDED.metadata || '{"clob_gone": true}'::jsonb
+                ELSE EXCLUDED.metadata
+            END,
             updated_at  = now()
     """
     with conn.cursor() as cur:
@@ -213,6 +217,23 @@ def upsert_markets(conn: Any, markets: list[dict[str, Any]]) -> int:
             params["metadata"] = Jsonb(m["metadata"])
             cur.execute(sql_stmt, params)
     return len(markets)
+
+
+def mark_markets_gone(conn: Any, market_ids: list[str]) -> int:
+    """Persist ``clob_gone=true`` on closed markets whose CLOB history returned HTTP 410 Gone."""
+    if not market_ids:
+        return 0
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE polymarket_markets
+            SET metadata = COALESCE(metadata, '{}'::jsonb) || '{"clob_gone": true}'::jsonb,
+                updated_at = now()
+            WHERE market_id = ANY(%s)
+            """,
+            (market_ids,),
+        )
+        return cur.rowcount or 0
 
 
 class PolymarketCollector:
@@ -229,11 +250,19 @@ class PolymarketCollector:
         history_start = _parse_ts(cfg.history_start) or datetime(2024, 1, 1, tzinfo=UTC)
         res = CollectResult()
 
-        # Already-synced token ids from raw_polymarket_ticks (avoids unbounded cursor JSONB).
+        # Already-synced token ids from raw_polymarket_ticks (avoids unbounded cursor JSONB),
+        # plus closed markets previously retired by CLOB (HTTP 410 Gone).
         synced_tokens = {
             r[0]
             for r in ctx.conn.execute(
                 "SELECT DISTINCT yes_token_id FROM raw_polymarket_ticks"
+            ).fetchall()
+        }
+        gone_tokens = {
+            r[0]
+            for r in ctx.conn.execute(
+                "SELECT yes_token_id FROM polymarket_markets "
+                "WHERE metadata @> '{\"clob_gone\": true}'::jsonb"
             ).fetchall()
         }
 
@@ -282,6 +311,7 @@ class PolymarketCollector:
 
         # Fetch daily CLOB probability history for every open market and any unsynced closed market.
         tick_rows: list[tuple[str, datetime, float, float | None, datetime]] = []
+        gone_market_ids: list[str] = []
         markets_in_batch = 0
 
         def _flush_ticks() -> None:
@@ -296,7 +326,7 @@ class PolymarketCollector:
         for m in markets_list:
             tok = m["yes_token_id"]
             is_closed = m["resolved_at"] is not None
-            if is_closed and tok in synced_tokens:
+            if is_closed and (tok in synced_tokens or tok in gone_tokens):
                 continue
             try:
                 payload = ctx.http.get(
@@ -307,6 +337,16 @@ class PolymarketCollector:
                         "fidelity": cfg.fidelity_min,
                     },
                 ).json()
+            except HttpError as exc:
+                if exc.status == 410 and is_closed:
+                    gone_market_ids.append(m["market_id"])
+                    gone_tokens.add(tok)
+                    continue
+                log.warning(
+                    "polymarket_clob_fetch_failed",
+                    extra={"market_id": m["market_id"], "token": tok, "error": str(exc)},
+                )
+                continue
             except Exception as exc:  # noqa: BLE001
                 log.warning(
                     "polymarket_clob_fetch_failed",
@@ -327,12 +367,25 @@ class PolymarketCollector:
 
         _flush_ticks()
 
+        if gone_market_ids:
+            marked = mark_markets_gone(ctx.conn, gone_market_ids)
+            ctx.conn.commit()
+            log.info(
+                "polymarket_clob_gone_marked",
+                extra={"count": marked},
+            )
+
         res.cursor = {
             "last_until": until.isoformat(),
             "synced_closed_count": sum(
                 1
                 for m in markets_list
                 if m["resolved_at"] is not None and m["yes_token_id"] in synced_tokens
+            ),
+            "gone_closed_count": sum(
+                1
+                for m in markets_list
+                if m["resolved_at"] is not None and m["yes_token_id"] in gone_tokens
             ),
         }
         return res
