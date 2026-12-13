@@ -51,7 +51,7 @@ from qt.models.slots import MARKETS
 from qt.models.train.device import detect
 from qt.models.train.parallel import FoldWorkQueue, parse_gpu_list, run_worker_processes
 from qt.models.train.resources import check_start
-from qt.models.train.split import inner_split
+from qt.models.train.split import Inner, inner_split
 from qt.models.train.streaming import (
     FittedStreaming,
     StreamingDataset,
@@ -63,6 +63,7 @@ from qt.models.votes import VoteRunner, register_vote_runner
 from qt.models.votes.cnn1 import (
     Cnn1VoteDataset,
     VoteCnn1,
+    active_market_row_indices,
     build_market_cross_section_tables,
     compute_correlation_row_order,
     train_cnn1_seeds,
@@ -75,6 +76,7 @@ from qt.models.votes.cnn2 import (
     Cnn2VoteDataset,
     VoteCnn2,
     order_cnn2_assets,
+    train_cnn2_seeds,
 )
 from qt.models.votes.data import (
     VotePanel,
@@ -440,6 +442,73 @@ def _slot_cfg(settings: Settings, slot: str) -> Any:
     return getattr(settings.config.models.votes, slot)
 
 
+def _prepare_cnn1_market_fold(
+    cfg: VoteCnn1Cfg,
+    panel: VotePanel,
+    day_indices: np.ndarray,
+    markets: Sequence[str],
+    fit_row_indices: np.ndarray,
+    market: str,
+    dropout: float,
+    aux: dict[str, Any],
+) -> _FoldArtifacts:
+    """Build a dedicated 2-channel CNN #1 dataset + model for a single market (EXP-025)."""
+    cs_tables = aux.get("cnn1_cs_tables")
+    if cfg.row_mode == "cross_section" and cs_tables is None:
+        cs_tables = build_market_cross_section_tables(panel)
+        aux["cnn1_cs_tables"] = cs_tables
+
+    row_perm: np.ndarray | None = None
+    if cfg.row_mode == "cross_section" and cs_tables is not None:
+        fit_days = np.unique(day_indices[fit_row_indices])
+        active_cols = active_market_row_indices(cs_tables[market][0], fit_days)
+        if len(active_cols) > 0:
+            row_perm = active_cols
+    elif cfg.row_order == "correlation":
+        row_perm = compute_correlation_row_order(panel, day_indices[fit_row_indices])
+
+    ds = Cnn1VoteDataset(
+        panel,
+        day_indices,
+        markets,
+        window_days=cfg.window_days,
+        row_order=cfg.row_order,
+        custom_row_perm=row_perm,
+        return_dict=True,
+        row_mode=cfg.row_mode,
+        cs_tables=cs_tables,
+        include_market_flag=False,
+    )
+    return _FoldArtifacts(
+        dataset=ds,
+        build_model=lambda: VoteCnn1(2, cfg, dropout=dropout),
+        meta_extra={
+            "in_channels": 2,
+            "window_days": cfg.window_days,
+            "row_order": cfg.row_order,
+            "row_mode": cfg.row_mode,
+            "separate_market_models": True,
+            "class_weight_mode": str(getattr(cfg, "class_weight_mode", "none")),
+            "directional_loss_weight": float(getattr(cfg, "directional_loss_weight", 0.0)),
+        },
+        row_perm=row_perm,
+    )
+
+
+def _filter_inner_by_market(
+    inner: Inner,
+    markets: Sequence[str],
+    market: str,
+) -> Inner:
+    """Restrict an ``Inner`` split to row indices belonging to ``market``."""
+    mkt_arr = np.asarray(markets)
+    return Inner(
+        fit=inner.fit[mkt_arr[inner.fit] == market],
+        val=inner.val[mkt_arr[inner.val] == market],
+        cal=inner.cal[mkt_arr[inner.cal] == market],
+    )
+
+
 def _prepare_fold(
     slot: str,
     settings: Settings,
@@ -632,6 +701,7 @@ def _prepare_fold(
                 "window_days": cfg.window_days,
                 "max_digest_tokens": cfg.max_digest_tokens,
                 "digest_len_bucket": cfg.digest_len_bucket,
+                "separate_market_heads": bool(getattr(cfg, "separate_market_heads", False)),
             },
             transformer_vocab=kw_to_id,
         )
@@ -871,6 +941,26 @@ def fit_slot(
                     focal_gamma=focal_g,
                     resources_cfg=res_cfg,
                 )
+        elif slot == "cnn2":
+            cw_mode = str(getattr(cfg, "class_weight_mode", "none"))
+            dir_w = float(getattr(cfg, "directional_loss_weight", 0.0))
+            focal_g = float(getattr(cfg, "focal_gamma", 0.0))
+            if cw_mode != "none" or dir_w > 0.0 or focal_g > 0.0:
+                return train_cnn2_seeds(
+                    art.build_model,
+                    art.dataset,
+                    targets.y,
+                    inner_sp,
+                    ms,
+                    plan,
+                    base_seed=base_seed,
+                    batch_size=micro_batch,
+                    use_scaler=use_scaler,
+                    class_weight_mode=cw_mode,
+                    directional_loss_weight=dir_w,
+                    focal_gamma=focal_g,
+                    resources_cfg=res_cfg,
+                )
         return train_streaming_seeds(
             art.build_model,
             art.dataset,
@@ -894,6 +984,47 @@ def fit_slot(
             ms.cal_frac,
             val_cfg.holdout,
         )
+        if slot == "cnn1" and bool(getattr(cfg, "separate_market_models", False)):
+            assert isinstance(cfg, VoteCnn1Cfg)
+            preds = np.full((len(fold.test_idx), 3), 1.0 / 3.0, dtype=np.float64)
+            mkt_arr = np.asarray(targets.markets)
+            for m_idx, mkt in enumerate(MARKETS):
+                mkt_inner = _filter_inner_by_market(inner, targets.markets, mkt)
+                test_local = np.flatnonzero(mkt_arr[fold.test_idx] == mkt)
+                if len(mkt_inner.fit) == 0 or len(test_local) == 0:
+                    continue
+                mkt_art = _prepare_cnn1_market_fold(
+                    cfg,
+                    panel,
+                    targets.day_indices,
+                    targets.markets,
+                    mkt_inner.fit,
+                    mkt,
+                    ms.dropout,
+                    aux,
+                )
+                fits = _train_seeds(
+                    mkt_art,
+                    mkt_inner,
+                    base_seed=(fold.id * 2 + m_idx) * ms.seeds,
+                )
+                mkt_preds = predict_streaming_ensemble(
+                    fits, mkt_art.dataset, fold.test_idx[test_local], micro_batch
+                )
+                preds[test_local] = mkt_preds
+                del fits, mkt_art
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            tmp_ckpt = fold_ckpt.with_name(fold_ckpt.name + f".tmp{os.getpid()}.npy")
+            np.save(tmp_ckpt, preds)
+            tmp_ckpt.replace(fold_ckpt)
+            print(
+                f"vote_fold_done slot={slot} fold={fold_pos}/{len(folds)} "
+                f"id={fold.id} n_test={len(fold.test_idx)} pid={os.getpid()} split_mkt=True",
+                flush=True,
+            )
+            return preds
         try:
             fold_art = _prepare_fold(
                 slot,
@@ -1043,59 +1174,122 @@ def fit_slot(
         ms.cal_frac,
         val_cfg.holdout,
     )
-    final_art = _prepare_fold(
-        slot,
-        settings,
-        panel,
-        targets.day_indices,
-        targets.markets,
-        final_inner.fit,
-        ms.dropout,
-        aux,
-        targets_y=targets.y,
-    )
-    final_fits = _train_seeds(final_art, final_inner, base_seed=0)
-
+    separate_cnn1 = slot == "cnn1" and bool(getattr(cfg, "separate_market_models", False))
     conf = {
         "slot": slot,
         "slot_cfg": cfg.model_dump(mode="json"),
         "trainer": ms.model_dump(mode="json"),
         "holdout_start": str(val_cfg.holdout.start),
     }
-    # Register in model_registry FIRST (FK parent of model_votes) — NEVER call registry.activate!
-    out_dir = registry.register(conn, model_name, version, slot, conf, {}, metrics, root=root)
-    n_oof = write_oof_votes(conn, model_name, version, oof_rows)
 
-    for k, fit in enumerate(final_fits):
-        fit.save(out_dir / f"seed_{k}")
-    n_final_seeds = len(final_fits)
-    del final_fits
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+    if separate_cnn1:
+        assert isinstance(cfg, VoteCnn1Cfg)
+        market_fits: dict[str, tuple[_FoldArtifacts, list[FittedStreaming]]] = {}
+        for m_idx, mkt in enumerate(MARKETS):
+            mkt_inner = _filter_inner_by_market(final_inner, targets.markets, mkt)
+            if len(mkt_inner.fit) == 0:
+                raise RuntimeError(f"cnn1 separate_market_models has 0 fit rows for {mkt!r}")
+            mkt_art = _prepare_cnn1_market_fold(
+                cfg,
+                panel,
+                targets.day_indices,
+                targets.markets,
+                mkt_inner.fit,
+                mkt,
+                ms.dropout,
+                aux,
+            )
+            mkt_seed_fits = _train_seeds(mkt_art, mkt_inner, base_seed=m_idx * ms.seeds)
+            market_fits[mkt] = (mkt_art, mkt_seed_fits)
 
-    if final_art.row_perm is not None:
-        _atomic_save_npy(out_dir / "row_perm.npy", final_art.row_perm)
-    if final_art.cnn2_vocab is not None:
-        final_art.cnn2_vocab.save(out_dir / "vocab.json")
-    if final_art.transformer_vocab is not None:
-        _atomic_write_json(out_dir / "keyword_vocab.json", final_art.transformer_vocab)
+        # Register in model_registry FIRST (FK parent of model_votes); never auto-activate.
+        out_dir = registry.register(conn, model_name, version, slot, conf, {}, metrics, root=root)
+        n_oof = write_oof_votes(conn, model_name, version, oof_rows)
 
-    artifact_meta: dict[str, Any] = {
-        "slot": slot,
-        "model": model_name,
-        "version": version,
-        "n_seeds": n_final_seeds,
-        "use_scaler": use_scaler,
-        "micro_batch": micro_batch,
-        "dropout": float(ms.dropout),
-        "cfg": cfg.model_dump(mode="json"),
-        **final_art.meta_extra,
-    }
-    if llm_pin is not None:
-        artifact_meta["llm_model"] = llm_pin[0]
-        artifact_meta["llm_version"] = llm_pin[1]
-    _atomic_write_json(out_dir / "artifact_meta.json", artifact_meta)
+        market_row_perms: dict[str, bool] = {}
+        n_final_seeds = 0
+        for mkt, (mkt_art, mkt_seed_fits) in market_fits.items():
+            mkt_dir = out_dir / mkt
+            for k, fit in enumerate(mkt_seed_fits):
+                fit.save(mkt_dir / f"seed_{k}")
+            n_final_seeds = len(mkt_seed_fits)
+            if mkt_art.row_perm is not None:
+                _atomic_save_npy(mkt_dir / "row_perm.npy", mkt_art.row_perm)
+                market_row_perms[mkt] = True
+            else:
+                market_row_perms[mkt] = False
+        del market_fits
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+        artifact_meta: dict[str, Any] = {
+            "slot": slot,
+            "model": model_name,
+            "version": version,
+            "n_seeds": n_final_seeds,
+            "use_scaler": use_scaler,
+            "micro_batch": micro_batch,
+            "dropout": float(ms.dropout),
+            "cfg": cfg.model_dump(mode="json"),
+            "in_channels": 2,
+            "window_days": cfg.window_days,
+            "row_order": cfg.row_order,
+            "row_mode": cfg.row_mode,
+            "separate_market_models": True,
+            "market_row_perms": market_row_perms,
+            "class_weight_mode": str(getattr(cfg, "class_weight_mode", "none")),
+            "directional_loss_weight": float(getattr(cfg, "directional_loss_weight", 0.0)),
+        }
+        _atomic_write_json(out_dir / "artifact_meta.json", artifact_meta)
+    else:
+        final_art = _prepare_fold(
+            slot,
+            settings,
+            panel,
+            targets.day_indices,
+            targets.markets,
+            final_inner.fit,
+            ms.dropout,
+            aux,
+            targets_y=targets.y,
+        )
+        final_fits = _train_seeds(final_art, final_inner, base_seed=0)
+
+        # Register in model_registry FIRST (FK parent of model_votes); never auto-activate.
+        out_dir = registry.register(conn, model_name, version, slot, conf, {}, metrics, root=root)
+        n_oof = write_oof_votes(conn, model_name, version, oof_rows)
+
+        for k, fit in enumerate(final_fits):
+            fit.save(out_dir / f"seed_{k}")
+        n_final_seeds = len(final_fits)
+        del final_fits
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+        if final_art.row_perm is not None:
+            _atomic_save_npy(out_dir / "row_perm.npy", final_art.row_perm)
+        if final_art.cnn2_vocab is not None:
+            final_art.cnn2_vocab.save(out_dir / "vocab.json")
+        if final_art.transformer_vocab is not None:
+            _atomic_write_json(out_dir / "keyword_vocab.json", final_art.transformer_vocab)
+
+        artifact_meta = {
+            "slot": slot,
+            "model": model_name,
+            "version": version,
+            "n_seeds": n_final_seeds,
+            "use_scaler": use_scaler,
+            "micro_batch": micro_batch,
+            "dropout": float(ms.dropout),
+            "cfg": cfg.model_dump(mode="json"),
+            **final_art.meta_extra,
+        }
+        if llm_pin is not None:
+            artifact_meta["llm_model"] = llm_pin[0]
+            artifact_meta["llm_version"] = llm_pin[1]
+        _atomic_write_json(out_dir / "artifact_meta.json", artifact_meta)
 
     if hasattr(conn, "commit"):
         conn.commit()
@@ -1118,6 +1312,8 @@ def _build_model_from_meta(slot: str, meta: dict[str, Any]) -> nn.Module:
     if slot in ("mlp", "polymarket"):
         raw_cfg.setdefault("separate_market_heads", bool(meta.get("separate_market_heads", False)))
         raw_cfg.setdefault("input_mode", str(meta.get("input_mode", "full")))
+    if slot == "transformer":
+        raw_cfg.setdefault("separate_market_heads", bool(meta.get("separate_market_heads", False)))
     if slot == "mlp":
         return VoteMlp(int(meta["in_dim"]), VoteMlpCfg.model_validate(raw_cfg), dropout=0.0)
     if slot == "cnn1":
@@ -1216,6 +1412,44 @@ def score_slot(
             return_dict=bool(meta.get("separate_market_heads", False)),
         )
     elif slot == "cnn1":
+        if meta.get("separate_market_models"):
+            probs_by_market: dict[str, tuple[float, float, float]] = {}
+            mkt_perms = meta.get("market_row_perms") or {}
+            cs_tables = (
+                build_market_cross_section_tables(panel)
+                if str(meta.get("row_mode", "full")) == "cross_section"
+                else None
+            )
+            for mkt in markets:
+                mkt_dir = model_path / mkt
+                row_perm = (
+                    np.load(mkt_dir / "row_perm.npy") if mkt_perms.get(mkt) else None
+                )
+                mkt_ds = Cnn1VoteDataset(
+                    panel,
+                    np.array([day_idx], dtype=np.int64),
+                    [mkt],
+                    window_days=window_days,
+                    row_order=str(meta.get("row_order", "family")),
+                    custom_row_perm=row_perm,
+                    return_dict=bool(meta.get("use_scaler", True)),
+                    row_mode=str(meta.get("row_mode", "full")),
+                    cs_tables=cs_tables,
+                    include_market_flag=False,
+                )
+                mkt_fits = _load_ensemble(mkt_dir, slot, meta)
+                mkt_probs = predict_streaming_ensemble(
+                    mkt_fits,
+                    mkt_ds,
+                    np.array([0], dtype=np.int64),
+                    batch_size=1,
+                )
+                probs_by_market[mkt] = (
+                    float(mkt_probs[0, 0]),
+                    float(mkt_probs[0, 1]),
+                    float(mkt_probs[0, 2]),
+                )
+            return write_live_votes(conn, run_id, asof, model_name, version, probs_by_market)
         row_perm = (
             np.load(model_path / "row_perm.npy") if meta.get("has_row_perm") else None
         )

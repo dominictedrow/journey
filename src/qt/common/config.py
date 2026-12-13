@@ -1635,6 +1635,7 @@ class VoteCnn1Cfg(_Strict):
     class_weight_mode: Literal["none", "balanced", "sqrt_balanced"] = "none"
     focal_gamma: float = Field(default=0.0, ge=0.0)
     directional_loss_weight: float = Field(default=0.0, ge=0.0)
+    separate_market_models: bool = False
     micro_batch: int = Field(ge=1)
 
 
@@ -1646,6 +1647,7 @@ class VoteTransformerCfg(_Strict):
     activation: Literal["gelu", "relu"] = "gelu"
     conv_kernel: int = Field(ge=1)
     attn_residuals: bool = False
+    separate_market_heads: bool = False
     max_digest_tokens: int = Field(default=512, ge=1)
     digest_len_bucket: int = Field(default=64, ge=1)
     vocab_min_df: int = Field(default=5, ge=1)
@@ -1671,6 +1673,9 @@ class VoteCnn2Cfg(_Strict):
     use_spp: bool = True
     vocab_top_k: int = Field(ge=1)
     include_crypto_rows: bool = True
+    class_weight_mode: Literal["none", "balanced", "sqrt_balanced"] = "none"
+    focal_gamma: float = Field(default=0.0, ge=0.0)
+    directional_loss_weight: float = Field(default=0.0, ge=0.0)
     min_news_months: int = Field(ge=0)
     micro_batch: int = Field(ge=1)
 
@@ -1704,6 +1709,9 @@ class MetaModelCfg(_Strict):
     d: int = Field(ge=1)
     activation: Literal["relu", "gelu"] = "relu"
     huber_delta: float = Field(gt=0)
+    rank_loss_weight: float = Field(default=0.0, ge=0.0)
+    rank_loss_type: Literal["listnet", "corr"] = "listnet"
+    rank_temperature: float = Field(default=1.0, gt=0.0)
     warmup_frac: float = Field(default=0.1, ge=0.0, lt=0.5)
     include_regime: bool = True
     include_portfolio_weight: bool = True

@@ -16,12 +16,15 @@ produces both ``equity`` and ``crypto`` 3-class market-level softmax votes.
 
 from __future__ import annotations
 
+import contextlib
+import gc
 import json
 import math
 import os
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
@@ -29,7 +32,22 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from qt.common.config import VoteCnn2Cfg
+from qt.common.config import ModelSettings, ResourcesCfg, VoteCnn2Cfg
+from qt.models.train.calibrate import fit_temperature
+from qt.models.train.device import DevicePlan
+from qt.models.train.resources import ResourceError, in_blackout
+from qt.models.train.split import Inner
+from qt.models.train.streaming import (
+    FittedStreaming,
+    StreamingDataset,
+    StreamingScaler,
+    _apply_scaler,
+    _forward_model,
+    _maybe_compile_streaming,
+    _set_seed,
+    _to_device,
+)
+from qt.models.votes.cnn1 import _compute_class_weights, cnn1_vote_loss
 
 CNN2_NUM_CHANNELS = 5
 CNN2_CHANNEL_NAMES: tuple[str, ...] = (
@@ -484,3 +502,184 @@ class VoteCnn2(nn.Module):
 
         flag = market_flag.reshape(pooled.shape[0], 1).to(dtype=pooled.dtype, device=pooled.device)
         return self.head(torch.cat([pooled, flag], dim=1))
+
+
+def train_cnn2_one(
+    build_model: Callable[[], nn.Module],
+    dataset: StreamingDataset,
+    y: np.ndarray,
+    inner: Inner,
+    ms: ModelSettings,
+    plan: DevicePlan,
+    seed: int,
+    *,
+    batch_size: int | None = None,
+    use_scaler: bool = True,
+    scaler: StreamingScaler | None = None,
+    class_weight_mode: str = "sqrt_balanced",
+    focal_gamma: float = 1.5,
+    directional_loss_weight: float = 0.25,
+    resources_cfg: ResourcesCfg | None = None,
+    clock: Callable[[], datetime] | None = None,
+) -> FittedStreaming:
+    """Train one CNN #2 seed with fit-only class weights, focal loss, and directional BCE."""
+    if class_weight_mode not in ("none", "balanced", "sqrt_balanced"):
+        raise ValueError(f"unsupported class_weight_mode {class_weight_mode!r}")
+    _set_seed(seed)
+    rng = np.random.default_rng(seed)
+    bs = batch_size or ms.batch_size
+    dev = torch.device(plan.device)
+    y_arr = np.asarray(y, dtype=np.int64)
+    y_cls = y_arr + 1
+
+    if use_scaler and scaler is None:
+        scaler = StreamingScaler.fit_batches(dataset, inner.fit, bs)
+    elif not use_scaler:
+        scaler = None
+
+    cw_np = _compute_class_weights(y_arr[inner.fit], class_weight_mode)
+    cw_tensor: torch.Tensor | None = (
+        torch.as_tensor(cw_np, dtype=torch.float32, device=dev) if cw_np is not None else None
+    )
+
+    model = build_model().to(dev)
+    opt = torch.optim.AdamW(
+        model.parameters(),
+        lr=ms.lr,
+        weight_decay=ms.weight_decay,
+        fused=plan.fused_adamw or None,
+    )
+    probe_idx = inner.fit[: min(bs, len(inner.fit))]
+    probe_batch = _apply_scaler(_to_device(dataset.get_batch(probe_idx), dev), scaler)
+    fwd, compiled = _maybe_compile_streaming(model, plan, probe_batch)
+    del probe_batch
+    cast = (
+        (lambda: torch.autocast(dev.type, dtype=torch.bfloat16))
+        if plan.autocast
+        else contextlib.nullcontext
+    )
+    acc_dtype = torch.float32 if dev.type == "mps" else torch.float64
+
+    best, best_state, best_epoch, bad, hist = np.inf, None, -1, 0, []
+    now_fn = clock or (lambda: datetime.now(UTC))
+
+    for epoch in range(ms.max_epochs):
+        if resources_cfg is not None and in_blackout(now_fn(), resources_cfg.train_blackout_et):
+            raise ResourceError("entered training blackout window during streaming epoch")
+        model.train()
+        order = rng.permutation(inner.fit)
+        opt.zero_grad(set_to_none=True)
+        for step, start in enumerate(range(0, len(order), bs)):
+            idx = order[start : start + bs]
+            batch = _apply_scaler(_to_device(dataset.get_batch(idx), dev), scaler)
+            yb = _to_device(torch.as_tensor(y_cls[idx], dtype=torch.int64), dev)
+            with cast():
+                logits = _forward_model(fwd, batch).float()
+                loss = (
+                    cnn1_vote_loss(
+                        logits,
+                        yb,
+                        class_weights=cw_tensor,
+                        directional_loss_weight=directional_loss_weight,
+                        focal_gamma=focal_gamma,
+                    )
+                    / ms.accum_steps
+                )
+            loss.backward()
+            last = start + bs >= len(order)
+            if (step + 1) % ms.accum_steps == 0 or last:
+                nn.utils.clip_grad_norm_(model.parameters(), ms.grad_clip)
+                opt.step()
+                opt.zero_grad(set_to_none=True)
+
+        model.eval()
+        val_loss_acc = torch.zeros((), dtype=acc_dtype, device=dev)
+        val_n = 0
+        with torch.no_grad(), cast():
+            for start in range(0, len(inner.val), bs):
+                idx = inner.val[start : start + bs]
+                batch = _apply_scaler(_to_device(dataset.get_batch(idx), dev), scaler)
+                yb = _to_device(torch.as_tensor(y_cls[idx], dtype=torch.int64), dev)
+                logits = _forward_model(fwd, batch).float()
+                batch_loss = cnn1_vote_loss(
+                    logits,
+                    yb,
+                    class_weights=cw_tensor,
+                    directional_loss_weight=directional_loss_weight,
+                    focal_gamma=focal_gamma,
+                )
+                val_loss_acc += (batch_loss * len(idx)).to(acc_dtype)
+                val_n += len(idx)
+        val_loss = val_loss_acc.item() / max(val_n, 1)
+        hist.append(val_loss)
+        if val_loss < best - ms.min_delta:
+            best, best_epoch, bad = val_loss, epoch, 0
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        else:
+            bad += 1
+            if bad >= ms.patience:
+                break
+
+    if best_state is not None:
+        model.load_state_dict({k: v.to(dev) for k, v in best_state.items()})
+        del best_state
+    del opt, fwd
+    fitted = FittedStreaming(
+        model=model,
+        scaler=scaler,
+        device=plan.device,
+        history=hist,
+        best_epoch=best_epoch,
+        compiled=compiled,
+    )
+    if len(inner.cal) and ms.calibration == "temperature":
+        cal_logits = fitted.logits_for(dataset, inner.cal, bs)
+        fitted.temperature = fit_temperature(cal_logits, y_cls[inner.cal])
+    if dev.type == "cuda":
+        fitted.model.to("cpu")
+        gc.collect()
+        torch.cuda.empty_cache()
+    return fitted
+
+
+def train_cnn2_seeds(
+    build_model: Callable[[], nn.Module],
+    dataset: StreamingDataset,
+    y: np.ndarray,
+    inner: Inner,
+    ms: ModelSettings,
+    plan: DevicePlan,
+    *,
+    base_seed: int = 0,
+    batch_size: int | None = None,
+    use_scaler: bool = True,
+    class_weight_mode: str = "sqrt_balanced",
+    focal_gamma: float = 1.5,
+    directional_loss_weight: float = 0.25,
+    resources_cfg: ResourcesCfg | None = None,
+) -> list[FittedStreaming]:
+    """Train ``ms.seeds`` independent CNN #2 seeds with balanced/focal/directional loss."""
+    bs = batch_size or ms.batch_size
+    scaler_bs = max(bs, 8)
+    shared_scaler = (
+        StreamingScaler.fit_batches(dataset, inner.fit, scaler_bs) if use_scaler else None
+    )
+    return [
+        train_cnn2_one(
+            build_model,
+            dataset,
+            y,
+            inner,
+            ms,
+            plan,
+            base_seed + k,
+            batch_size=batch_size,
+            use_scaler=use_scaler,
+            scaler=shared_scaler,
+            class_weight_mode=class_weight_mode,
+            focal_gamma=focal_gamma,
+            directional_loss_weight=directional_loss_weight,
+            resources_cfg=resources_cfg,
+        )
+        for k in range(ms.seeds)
+    ]

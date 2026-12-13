@@ -31,7 +31,7 @@ slots:                      # ten slots (Stage B3 adds delta_mlp); kind = releva
   llm:                { kind: llm, seeds: 1, gpu: 0 }                       # Stage B2: 2-expert article-level MoE
   delta_mlp:          { kind: delta, seeds: 1, gpu: 0, lr: 1.0e-3, max_epochs: 25, patience: 5, dropout: 0.15 }  # Stage B3: standalone Δ MLP
   mlp:                { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }  # compact cross_section (~5k dims) on 5070
-  cnn1:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0, accum_steps: 1, max_epochs: 30, patience: 5 }  # D-090: cross_section on 5070
+  cnn1:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0, accum_steps: 1, max_epochs: 30, patience: 5, weight_decay: 5.0e-2 }  # EXP-025: stronger WD + split equity/crypto
   cnn2:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0, compile: "off" }  # symbolic SPP shapes trigger Inductor LoweringException
   transformer:        { kind: vote, seeds: 3, calibration: temperature, gpu: 0, compile: "off" }  # variable digest lengths trigger Inductor AssertionError/recompiles
   polymarket:         { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }  # compact cross_section + poly branch on 5070
@@ -198,6 +198,7 @@ votes:
     class_weight_mode: sqrt_balanced  # Stage B4: gentler sqrt inverse-freq weighting vs over-penalized balanced
     focal_gamma: 1.5           # Stage B4: focal modulation to recover log_loss without flat collapse
     directional_loss_weight: 0.25
+    separate_market_models: true  # EXP-025: dedicated 2-channel equity & crypto CNN1 models
     micro_batch: 32            # Stage B4: bumped 16 -> 32 (~0.9 GB VRAM on 5070/5060)
   transformer:
     window_days: 64
@@ -207,6 +208,7 @@ votes:
     activation: gelu
     conv_kernel: 5
     attn_residuals: false      # true in EXP-012
+    separate_market_heads: true  # EXP-025: dedicated equity & crypto readout heads
     max_digest_tokens: 512     # cap per-day digest sequence length to bound SDPA memory
     digest_len_bucket: 64      # pad L_max to fixed multiples to avoid compile recompilation
     vocab_min_df: 5            # prevent hapax keyword bloat
@@ -224,6 +226,9 @@ votes:
     use_spp: true
     vocab_top_k: 500
     include_crypto_rows: true
+    class_weight_mode: sqrt_balanced  # EXP-025: focal + sqrt_balanced + directional loss only
+    focal_gamma: 1.5
+    directional_loss_weight: 0.25
     min_news_months: 6
     micro_batch: 8
   polymarket:
@@ -246,6 +251,9 @@ meta:
   d: 128
   activation: relu
   huber_delta: 0.5
+  rank_loss_weight: 0.5        # EXP-025: cross-sectional ListNet ranking loss alongside Huber
+  rank_loss_type: listnet      # listnet | corr
+  rank_temperature: 1.0
   warmup_frac: 0.1
   include_regime: true
   include_portfolio_weight: false  # Wave 4: disable until trained with real live weights
