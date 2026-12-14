@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import math
 import warnings
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -325,11 +326,16 @@ def build_market_cross_section_tables(
 def active_market_row_indices(
     table: np.ndarray,
     day_indices: Sequence[int] | np.ndarray,
+    *,
+    specs: Sequence[tuple[str, str, int]] | None = None,
+    drop_families: Sequence[str] = (),
 ) -> np.ndarray:
     """Return column indices of ``table`` ``(T, H)`` with any finite value in ``day_indices``.
 
     Computed strictly on fit/train day indices to avoid any validation/test leakage when dropping
-    all-NaN rows for a single-market model.
+    all-NaN rows for a single-market model. When ``drop_families`` is provided alongside
+    ``specs``, columns whose ``specs[i][0]`` (family name) is in ``drop_families`` are also
+    dropped.
     """
     arr = np.asarray(table)
     if arr.ndim != 2:
@@ -342,10 +348,112 @@ def active_market_row_indices(
             f"day_indices out of bounds for table with {arr.shape[0]} days: "
             f"[{int(days.min())}, {int(days.max())}]"
         )
+    if specs is not None and len(specs) != arr.shape[1]:
+        raise ValueError(
+            f"specs length ({len(specs)}) must match table columns ({arr.shape[1]})"
+        )
+    drop_set = frozenset(drop_families)
+    if drop_set and specs is None:
+        raise ValueError("specs must be provided when drop_families is non-empty")
     if arr.shape[1] == 0:
         return np.empty(0, dtype=np.int64)
-    has_finite = np.any(np.isfinite(arr[days]), axis=0)
-    return np.flatnonzero(has_finite).astype(np.int64)
+    keep = np.any(np.isfinite(arr[days]), axis=0)
+    if drop_set and specs is not None:
+        fam_ok = np.asarray([spec[0] not in drop_set for spec in specs], dtype=bool)
+        keep = keep & fam_ok
+    return np.flatnonzero(keep).astype(np.int64)
+
+
+def filter_active_market_rows(
+    table: np.ndarray,
+    specs: Sequence[tuple[str, str, int]],
+    day_indices: Sequence[int] | np.ndarray,
+    drop_families: Sequence[str] = (),
+) -> np.ndarray:
+    """Drop rows in ``drop_families`` and rows with zero finite values on ``day_indices``."""
+    return active_market_row_indices(
+        table,
+        day_indices,
+        specs=specs,
+        drop_families=drop_families,
+    )
+
+
+def _extract_batch_numeric(batch: Any) -> np.ndarray:
+    if isinstance(batch, torch.Tensor):
+        return batch.detach().cpu().numpy()
+    if isinstance(batch, dict) and "x" in batch:
+        val = batch["x"]
+        return val.detach().cpu().numpy() if isinstance(val, torch.Tensor) else np.asarray(val)
+    raise TypeError(f"cannot extract numeric tensor from batch type {type(batch).__name__}")
+
+
+def fit_cnn1_scaler(
+    dataset: StreamingDataset,
+    fit_indices: np.ndarray,
+    batch_size: int,
+    scaler_mode: str = "pixel",
+) -> StreamingScaler:
+    """Fit a CNN #1 ``StreamingScaler`` strictly on ``fit_indices``.
+
+    - ``"pixel"``: per-pixel ``(C, H, W)`` stats via ``StreamingScaler.fit_batches``.
+    - ``"per_row"``: per-feature ``(C, H, 1)`` stats (``(1, H, 1)`` for dict batches) pooled
+      across all ``(batch, W)`` finite entries, broadcasting cleanly over ``(B, C, H, W)``.
+    """
+    if scaler_mode == "pixel":
+        return StreamingScaler.fit_batches(dataset, fit_indices, batch_size)
+    if scaler_mode != "per_row":
+        raise ValueError(
+            f"unsupported scaler_mode {scaler_mode!r}; expected 'pixel' or 'per_row'"
+        )
+    if len(fit_indices) == 0:
+        raise ValueError("fit_indices must be non-empty")
+
+    count: np.ndarray | None = None
+    mean: np.ndarray | None = None
+    m2: np.ndarray | None = None
+
+    for start in range(0, len(fit_indices), batch_size):
+        idx = fit_indices[start : start + batch_size]
+        arr = np.asarray(_extract_batch_numeric(dataset.get_batch(idx)), dtype=np.float64)
+        if arr.ndim != 4:
+            raise ValueError(
+                f"per_row scaler expects 4D batch (B, C, H, W), got shape {arr.shape}"
+            )
+        valid = np.isfinite(arr)
+        if count is None:
+            shape = (arr.shape[1], arr.shape[2])
+            count = np.zeros(shape, dtype=np.float64)
+            mean = np.zeros(shape, dtype=np.float64)
+            m2 = np.zeros(shape, dtype=np.float64)
+        n_b = valid.sum(axis=(0, 3))
+        has = n_b > 0
+        if not np.any(has):
+            continue
+        safe = np.where(valid, arr, 0.0)
+        mean_b = np.zeros_like(mean)
+        mean_b[has] = safe.sum(axis=(0, 3))[has] / n_b[has]
+        diff = np.where(valid, arr - mean_b[None, :, :, None], 0.0)
+        m2_b = (diff * diff).sum(axis=(0, 3))
+
+        n_tot = count + n_b
+        delta = mean_b - mean
+        upd = n_tot > 0
+        mean_new = mean.copy()
+        mean_new[upd] = mean[upd] + delta[upd] * (n_b[upd] / n_tot[upd])
+        w = np.where(upd, count * n_b / np.maximum(n_tot, 1.0), 0.0)
+        m2_new = m2 + m2_b + (delta * delta) * w
+        count, mean, m2 = n_tot, mean_new, m2_new
+
+    assert count is not None and mean is not None and m2 is not None
+    var = np.where(count > 0, m2 / np.maximum(count, 1.0), 1.0)
+    std = np.sqrt(np.maximum(var, 0.0))
+    std = np.where(np.isfinite(std) & (std > 1e-8), std, 1.0)
+    mean = np.where(np.isfinite(mean), mean, 0.0)
+    return StreamingScaler(
+        mean=mean[:, :, None].astype(np.float32),
+        std=std[:, :, None].astype(np.float32),
+    )
 
 
 class Cnn1VoteDataset:
@@ -631,6 +739,62 @@ def _make_activation(name: str) -> nn.Module:
     raise ValueError(f"unsupported activation: {name!r}")
 
 
+class SpatialPyramidPool1d(nn.Module):
+    """Multi-scale 1D adaptive max pooling over ``levels`` along the time axis."""
+
+    def __init__(self, levels: Sequence[int] = (1, 2, 4)) -> None:
+        super().__init__()
+        lvls = tuple(int(lvl) for lvl in levels)
+        if not lvls or any(lvl < 1 for lvl in lvls):
+            raise ValueError(f"SPP levels must be non-empty positive ints, got {levels!r}")
+        self.levels = lvls
+
+    @property
+    def out_multiplier(self) -> int:
+        return sum(self.levels)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        parts = [F.adaptive_max_pool1d(x, lvl).flatten(1) for lvl in self.levels]
+        return torch.cat(parts, dim=1)
+
+
+class _TemporalResBlock1d(nn.Module):
+    """Residual 1D temporal convolution block with GroupNorm(1, C) and safe pooling."""
+
+    def __init__(
+        self,
+        c_in: int,
+        c_out: int,
+        kernel: int,
+        pool: int,
+        activation: str,
+        dropout: float = 0.1,
+        dilation: int = 1,
+    ) -> None:
+        super().__init__()
+        pad1 = dilation * (kernel // 2)
+        pad2 = kernel // 2
+        self.conv1 = nn.Conv1d(c_in, c_out, kernel_size=kernel, padding=pad1, dilation=dilation)
+        self.norm1 = nn.GroupNorm(1, c_out)
+        self.act1 = _make_activation(activation)
+        self.drop = nn.Dropout(dropout * 0.5)
+        self.conv2 = nn.Conv1d(c_out, c_out, kernel_size=kernel, padding=pad2)
+        self.norm2 = nn.GroupNorm(1, c_out)
+        self.skip: nn.Module = (
+            nn.Identity() if c_in == c_out else nn.Conv1d(c_in, c_out, kernel_size=1)
+        )
+        self.act_out = _make_activation(activation)
+        self.pool = _SafeMaxPool1d(pool)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.drop(self.act1(self.norm1(self.conv1(x))))
+        h = self.norm2(self.conv2(h))
+        skip = self.skip(x)
+        if h.shape[-1] != skip.shape[-1]:
+            h = h[..., : skip.shape[-1]]
+        return self.pool(self.act_out(h + skip))
+
+
 class VoteCnn1(nn.Module):
     """Phase 9a CNN #1 vote model outputting 3-class market logits ``(B, 3)``."""
 
@@ -639,6 +803,7 @@ class VoteCnn1(nn.Module):
         in_channels: int,
         cfg: VoteCnn1Cfg,
         dropout: float = 0.1,
+        n_rows: int | None = None,
     ) -> None:
         super().__init__()
         if in_channels < 1:
@@ -647,38 +812,78 @@ class VoteCnn1(nn.Module):
         self.cfg = cfg
         self.conv_dim = cfg.conv_dim
         self.use_spp = cfg.use_spp
+        self.temporal_1d = bool(getattr(cfg, "temporal_1d", False))
+        self.n_rows = int(n_rows) if n_rows is not None else None
+        self.temporal_stem: nn.Sequential | None = None
 
         blocks: list[nn.Module] = []
-        c_in = int(in_channels)
-        pad = cfg.kernel // 2
-        for c_out in cfg.channels:
-            if cfg.conv_dim == 2:
+        if self.temporal_1d:
+            if cfg.conv_dim != 1:
+                raise ValueError(
+                    f"temporal_1d=True requires conv_dim=1, got conv_dim={cfg.conv_dim!r}"
+                )
+            if self.n_rows is None or self.n_rows < 1:
+                raise ValueError(
+                    f"n_rows must be a positive integer when temporal_1d=True, got {n_rows!r}"
+                )
+            c0 = cfg.channels[0]
+            self.temporal_stem = nn.Sequential(
+                nn.Conv1d(self.in_channels * self.n_rows, c0, kernel_size=1),
+                nn.GroupNorm(1, c0),
+                _make_activation(cfg.activation),
+                nn.Dropout(dropout),
+            )
+            c_in = c0
+            for idx, c_out in enumerate(cfg.channels):
+                dilation = 2 if idx == 1 else 1
                 blocks.append(
-                    nn.Sequential(
-                        nn.Conv2d(c_in, c_out, kernel_size=cfg.kernel, padding=pad),
-                        SpatialLayerNorm2d(c_out),
-                        _make_activation(cfg.activation),
-                        _SafeMaxPool2d(cfg.pool),
+                    _TemporalResBlock1d(
+                        c_in=c_in,
+                        c_out=c_out,
+                        kernel=cfg.kernel,
+                        pool=cfg.pool,
+                        activation=cfg.activation,
+                        dropout=dropout,
+                        dilation=dilation,
                     )
                 )
-            elif cfg.conv_dim == 1:
-                blocks.append(
-                    nn.Sequential(
-                        nn.Conv1d(c_in, c_out, kernel_size=cfg.kernel, padding=pad),
-                        SpatialLayerNorm2d(c_out),
-                        _make_activation(cfg.activation),
-                        _SafeMaxPool1d(cfg.pool),
+                c_in = c_out
+        else:
+            c_in = int(in_channels)
+            pad = cfg.kernel // 2
+            for c_out in cfg.channels:
+                if cfg.conv_dim == 2:
+                    blocks.append(
+                        nn.Sequential(
+                            nn.Conv2d(c_in, c_out, kernel_size=cfg.kernel, padding=pad),
+                            SpatialLayerNorm2d(c_out),
+                            _make_activation(cfg.activation),
+                            _SafeMaxPool2d(cfg.pool),
+                        )
                     )
-                )
-            else:
-                raise ValueError(f"unsupported conv_dim: {cfg.conv_dim!r}")
-            c_in = c_out
+                elif cfg.conv_dim == 1:
+                    blocks.append(
+                        nn.Sequential(
+                            nn.Conv1d(c_in, c_out, kernel_size=cfg.kernel, padding=pad),
+                            SpatialLayerNorm2d(c_out),
+                            _make_activation(cfg.activation),
+                            _SafeMaxPool1d(cfg.pool),
+                        )
+                    )
+                else:
+                    raise ValueError(f"unsupported conv_dim: {cfg.conv_dim!r}")
+                c_in = c_out
 
         self.conv_blocks = nn.Sequential(*blocks)
 
         c_last = cfg.channels[-1]
         if cfg.use_spp:
-            self.spp: SpatialPyramidPool2d | None = SpatialPyramidPool2d(cfg.spp_levels)
+            if self.temporal_1d:
+                self.spp: SpatialPyramidPool2d | SpatialPyramidPool1d | None = (
+                    SpatialPyramidPool1d(cfg.spp_levels)
+                )
+            else:
+                self.spp = SpatialPyramidPool2d(cfg.spp_levels)
             pooled_dim = c_last * self.spp.out_multiplier
         else:
             self.spp = None
@@ -725,25 +930,47 @@ class VoteCnn1(nn.Module):
                 x = torch.cat([clean_x, mask], dim=1)
         if x.ndim != 4:
             raise ValueError(f"VoteCnn1 expects 4D input (B, C, H, W), got {tuple(x.shape)}")
-        use_ckpt = self.training and torch.is_grad_enabled() and x.is_cuda and x.shape[-2] > 4096
-        if self.conv_dim == 2:
-            feat = x
-            for block in self.conv_blocks:
-                feat = checkpoint(block, feat, use_reentrant=False) if use_ckpt else block(feat)
-        else:
+        if self.temporal_1d:
             bsz, ch, rows, width = x.shape
-            seq = x.permute(0, 2, 1, 3).reshape(bsz * rows, ch, width)
+            if ch != self.in_channels or rows != self.n_rows:
+                raise ValueError(
+                    f"VoteCnn1(temporal_1d=True) expects "
+                    f"(B, {self.in_channels}, {self.n_rows}, W), got {tuple(x.shape)}"
+                )
+            assert self.temporal_stem is not None
+            seq = self.temporal_stem(x.reshape(bsz, ch * rows, width))
             for block in self.conv_blocks:
-                seq = checkpoint(block, seq, use_reentrant=False) if use_ckpt else block(seq)
-            c_out = seq.shape[1]
-            feat = seq.reshape(bsz, rows, c_out, -1).permute(0, 2, 1, 3)
-
-        if self.spp is not None:
-            pooled = self.spp(feat)
+                seq = block(seq)
+            if self.spp is not None:
+                pooled = self.spp(seq)
+            else:
+                avg_p = F.adaptive_avg_pool1d(seq, 1).flatten(1)
+                max_p = F.adaptive_max_pool1d(seq, 1).flatten(1)
+                pooled = torch.cat([avg_p, max_p], dim=1)
         else:
-            avg_p = F.adaptive_avg_pool2d(feat, 1).flatten(1)
-            max_p = F.adaptive_max_pool2d(feat, 1).flatten(1)
-            pooled = torch.cat([avg_p, max_p], dim=1)
+            use_ckpt = (
+                self.training and torch.is_grad_enabled() and x.is_cuda and x.shape[-2] > 4096
+            )
+            if self.conv_dim == 2:
+                feat = x
+                for block in self.conv_blocks:
+                    feat = (
+                        checkpoint(block, feat, use_reentrant=False) if use_ckpt else block(feat)
+                    )
+            else:
+                bsz, ch, rows, width = x.shape
+                seq = x.permute(0, 2, 1, 3).reshape(bsz * rows, ch, width)
+                for block in self.conv_blocks:
+                    seq = checkpoint(block, seq, use_reentrant=False) if use_ckpt else block(seq)
+                c_out = seq.shape[1]
+                feat = seq.reshape(bsz, rows, c_out, -1).permute(0, 2, 1, 3)
+
+            if self.spp is not None:
+                pooled = self.spp(feat)
+            else:
+                avg_p = F.adaptive_avg_pool2d(feat, 1).flatten(1)
+                max_p = F.adaptive_max_pool2d(feat, 1).flatten(1)
+                pooled = torch.cat([avg_p, max_p], dim=1)
 
         logits = self.head(pooled)
         if return_aux:
@@ -867,6 +1094,25 @@ def _forward_model_aux(
     return logits.float(), aux_pred.float()
 
 
+def _make_warmup_cosine_scheduler(
+    opt: torch.optim.Optimizer,
+    total_steps: int,
+    warmup_frac: float,
+) -> torch.optim.lr_scheduler.LambdaLR:
+    """Linear warmup 0.05 -> 1.0 over ``warmup_frac`` of steps, then cosine decay to 0.05."""
+    total = max(1, int(total_steps))
+    warmup_steps = max(1, int(total * float(warmup_frac)))
+    decay_steps = max(1, total - warmup_steps)
+
+    def _lr_lambda(step: int) -> float:
+        if step < warmup_steps:
+            return 0.05 + 0.95 * (float(step) / float(warmup_steps))
+        progress = min(1.0, float(step - warmup_steps) / float(decay_steps))
+        return 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * progress))
+
+    return torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda=_lr_lambda)
+
+
 def train_cnn1_one(
     build_model: Callable[[], nn.Module],
     dataset: StreamingDataset,
@@ -879,6 +1125,8 @@ def train_cnn1_one(
     batch_size: int | None = None,
     use_scaler: bool = True,
     scaler: StreamingScaler | None = None,
+    scaler_mode: str | None = None,
+    warmup_frac: float | None = None,
     class_weight_mode: str = "balanced",
     directional_loss_weight: float = 0.0,
     focal_gamma: float = 0.0,
@@ -901,17 +1149,27 @@ def train_cnn1_one(
     if y_cont_arr is not None and len(y_cont_arr) != len(y_arr):
         raise ValueError(f"y_cont length ({len(y_cont_arr)}) must match y ({len(y_arr)})")
 
-    if use_scaler and scaler is None:
-        scaler = StreamingScaler.fit_batches(dataset, inner.fit, bs)
-    elif not use_scaler:
-        scaler = None
-
     cw_np = _compute_class_weights(y_arr[inner.fit], class_weight_mode)
     cw_tensor: torch.Tensor | None = (
         torch.as_tensor(cw_np, dtype=torch.float32, device=dev) if cw_np is not None else None
     )
 
     model = build_model().to(dev)
+    resolved_scaler_mode = (
+        scaler_mode
+        if scaler_mode is not None
+        else str(getattr(getattr(model, "cfg", None), "scaler_mode", "pixel"))
+    )
+    if use_scaler and scaler is None:
+        scaler = fit_cnn1_scaler(dataset, inner.fit, bs, scaler_mode=resolved_scaler_mode)
+    elif not use_scaler:
+        scaler = None
+
+    resolved_warmup_frac = (
+        float(warmup_frac)
+        if warmup_frac is not None
+        else float(getattr(getattr(model, "cfg", None), "warmup_frac", 0.0))
+    )
     aux_w = (
         float(aux_ret_loss_weight)
         if aux_ret_loss_weight is not None
@@ -923,6 +1181,14 @@ def train_cnn1_one(
         lr=ms.lr,
         weight_decay=ms.weight_decay,
         fused=plan.fused_adamw or None,
+    )
+    n_batches = max(1, math.ceil(len(inner.fit) / bs))
+    steps_per_epoch = max(1, math.ceil(n_batches / ms.accum_steps))
+    total_steps = max(1, ms.max_epochs * steps_per_epoch)
+    scheduler: torch.optim.lr_scheduler.LambdaLR | None = (
+        _make_warmup_cosine_scheduler(opt, total_steps, resolved_warmup_frac)
+        if resolved_warmup_frac > 0.0
+        else None
     )
     probe_idx = inner.fit[: min(bs, len(inner.fit))]
     probe_batch = _apply_scaler(_to_device(dataset.get_batch(probe_idx), dev), scaler)
@@ -974,6 +1240,8 @@ def train_cnn1_one(
             if (step + 1) % ms.accum_steps == 0 or last:
                 nn.utils.clip_grad_norm_(model.parameters(), ms.grad_clip)
                 opt.step()
+                if scheduler is not None:
+                    scheduler.step()
                 opt.zero_grad(set_to_none=True)
 
         model.eval()
@@ -1007,7 +1275,7 @@ def train_cnn1_one(
     if best_state is not None:
         model.load_state_dict({k: v.to(dev) for k, v in best_state.items()})
         del best_state
-    del opt, fwd
+    del opt, fwd, scheduler
     fitted = FittedStreaming(
         model=model,
         scaler=scaler,
@@ -1037,6 +1305,8 @@ def train_cnn1_seeds(
     base_seed: int = 0,
     batch_size: int | None = None,
     use_scaler: bool = True,
+    scaler_mode: str | None = None,
+    warmup_frac: float | None = None,
     class_weight_mode: str = "balanced",
     directional_loss_weight: float = 0.0,
     focal_gamma: float = 0.0,
@@ -1048,9 +1318,20 @@ def train_cnn1_seeds(
     """Train ``ms.seeds`` independent CNN #1 seeds with balanced/focal/directional loss."""
     bs = batch_size or ms.batch_size
     scaler_bs = max(bs, 8)
-    shared_scaler = (
-        StreamingScaler.fit_batches(dataset, inner.fit, scaler_bs) if use_scaler else None
-    )
+    if use_scaler:
+        if scaler_mode is None:
+            _probe = build_model()
+            resolved_scaler_mode = str(
+                getattr(getattr(_probe, "cfg", None), "scaler_mode", "pixel")
+            )
+            del _probe
+        else:
+            resolved_scaler_mode = scaler_mode
+        shared_scaler: StreamingScaler | None = fit_cnn1_scaler(
+            dataset, inner.fit, scaler_bs, scaler_mode=resolved_scaler_mode
+        )
+    else:
+        shared_scaler = None
     return [
         train_cnn1_one(
             build_model,
@@ -1063,6 +1344,8 @@ def train_cnn1_seeds(
             batch_size=batch_size,
             use_scaler=use_scaler,
             scaler=shared_scaler,
+            scaler_mode=scaler_mode,
+            warmup_frac=warmup_frac,
             class_weight_mode=class_weight_mode,
             directional_loss_weight=directional_loss_weight,
             focal_gamma=focal_gamma,
@@ -1078,6 +1361,7 @@ def train_cnn1_seeds(
 __all__ = [
     "Cnn1VoteDataset",
     "SpatialLayerNorm2d",
+    "SpatialPyramidPool1d",
     "SpatialPyramidPool2d",
     "VoteCnn1",
     "active_market_row_indices",
@@ -1086,6 +1370,8 @@ __all__ = [
     "cnn1_vote_loss",
     "compute_balanced_class_weights",
     "compute_correlation_row_order",
+    "filter_active_market_rows",
+    "fit_cnn1_scaler",
     "masked_aux_huber_loss",
     "train_cnn1_one",
     "train_cnn1_seeds",
