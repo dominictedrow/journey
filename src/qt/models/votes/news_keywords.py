@@ -208,6 +208,30 @@ def _extract_bigrams(tokens: list[str]) -> list[str]:
     return out
 
 
+def extract_8k_item_codes(
+    title: str,
+    body: str,
+    source: str,
+    *,
+    max_body_chars: int = 6000,
+) -> tuple[str, ...]:
+    """Extract canonical SEC Form 8-K item codes (e.g. ``'2.02'``, ``'5.02'``) from an article."""
+    if not source or source.strip().lower() != "edgar_8k":
+        return ()
+    seen: list[str] = []
+    seen_set: set[str] = set()
+    for code in _TITLE_8K_ITEM_RE.findall(title or ""):
+        if code not in seen_set:
+            seen_set.add(code)
+            seen.append(code)
+    body_head = (body or "")[: max(max_body_chars, 6000)]
+    for code in _BODY_8K_ITEM_RE.findall(body_head):
+        if code not in seen_set:
+            seen_set.add(code)
+            seen.append(code)
+    return tuple(seen)
+
+
 def extract_article_keywords(
     title: str,
     body: str,
@@ -313,4 +337,4 @@ def extract_article_keywords(
     return tuple(priority_terms[:max_terms])
 
 
-__all__ = ["extract_article_keywords"]
+__all__ = ["extract_8k_item_codes", "extract_article_keywords"]

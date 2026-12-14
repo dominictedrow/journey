@@ -1683,6 +1683,12 @@ class VoteCnn2Cfg(_Strict):
     separate_market_models: bool = False
     use_article_text_keywords: bool = False
     temporal_1d: bool = False
+    feature_mode: Literal["keywords", "structured_events"] = "keywords"
+    weight_lookback_days: int = Field(default=21, ge=1)
+    weight_power: float = Field(default=0.75, gt=0.0, le=2.0)
+    weight_clip_min: float = Field(default=0.1, gt=0.0)
+    weight_clip_max: float = Field(default=15.0, gt=0.0)
+    intensity_z_window: int = Field(default=20, ge=2)
     include_market_context: bool = False
     scaler_mode: Literal["pixel", "per_channel_log1p", "per_row"] = "pixel"
     warmup_frac: float = Field(default=0.0, ge=0.0, le=0.5)

@@ -4,28 +4,37 @@
 
 ---
 
-## CURRENT CHECKPOINT: v35 / 2026-12-13 (Session 31, EXP-027 — 1D Temporal ResNet `vote_cnn1@6` activated, `vote_cnn2@5/@6`, `meta_learner@8`)
+## CURRENT CHECKPOINT: v36 / 2026-12-14 (Session 32, EXP-028 — `vote_cnn2@7` salvaged & activated, 9 / 10 live trained models, 5 / 5 positive-IC vote models)
 
 | | |
 |---|---|
-| **Phase** | **EXP-027 COMPLETE (D-095):** Verified the live paper model chain (`slots.run_chain`, 790/790 finite `meta_scores`, 3m 10s), diagnosed & fixed `vote_cnn1` and `vote_cnn2` structural bottlenecks, and upgraded both to 1D Temporal Residual CNNs. **`vote_cnn1@6` achieved first-ever positive OOF IC on both markets (`+0.0360` overall, `+0.0376` eq, `+0.0387` cr, eq LL `1.0778 < 1.0833` prior, ECE `0.0143`) and was activated off `stub_cnn1@1` (now 8 / 10 live trained models, 4 / 5 vote slots positive IC).** `vote_cnn2@5` (`-0.0441`) and `@6` (`-0.0345`) improved density & IC but remained negative — kept on `stub_cnn2@1`. Retrained `meta_learner@8` (`drop_vote_slots: [cnn2]`, 4 votes): lower LL (`0.7042` vs `0.7077`) and Brier (`0.2546` vs `0.2553`), lower Spearman IC (`+0.0005` vs `+0.0102`) — kept `meta_learner@7` active pending Dom's call. |
-| **Last session** | S31 ([handoff](docs/handoffs/2026-12-13_s31_exp027_1d_cnns.md)) |
-| **DB / Live** | Migrations through **018**. Scheduler restarted (`\quant_trader\scheduler`). **Active paper slots (8 trained + 2 stubs):** `svm_relevance@1`, `llm_news@2`, `delta_mlp@1`, `vote_mlp@4`, **`vote_cnn1@6`**, `vote_polymarket@4`, `vote_transformer@4`, `meta_learner@7`; stubs: `stub_cnn2@1`, `stub_market_transformer@1` (`market_transformer@3` waiting on 300 paper fills). |
-| **Git** | `EXP-026` pushed (`e382c13`). `EXP-027` code, 2 new test suites (`test_vote_cnn1_temporal.py`, `test_vote_cnn2_upgrade.py`), `D-095`, and `EXP-027` docs committed cleanly on `vibe/quant_trader` — not pushed yet (needs Dom's OK). |
+| **Phase** | **EXP-028 COMPLETE (D-096):** Replaced `vote_cnn2`'s overfitting χ² bag-of-words + macro clone with fixed structured events (`11` event types, `10` SEC 8-K item buckets, sector causal `z20`, breadth/mega-cap pulse, `9` `delta_mlp` dense channels; `128` eq / `53` cr, `include_market_context: false`) weighted by strictly causal PIT `ADV_21d` (`raw_prices` `1d`, `ADV^0.75`, top-10% mega-cap flag). **`vote_cnn2@7` flipped from `-0.0345` to `+0.0229` overall IC (`+0.0345` equity, `+0.0072` crypto, dir acc `54.8%` eq / `52.4%` cr, ECE `0.0169` eq) and was activated off `stub_cnn2@1` — bringing us to 9 / 10 live trained models and 5 / 5 positive-IC vote models.** Verified live `score_slot(cnn2@7)` in `9.76s`. Retrained `meta_learner@9` (`drop_vote_slots: []`, all 5 votes): `+0.0010` IC / `0.2861` Huber — kept stronger **`meta_learner@7`** (`+0.0102` IC / `0.2846` Huber) active while all 5 live vote models feed `rules_daily` consensus & `RISK_DISAGREE` directly. |
+| **Last session** | S32 ([handoff](docs/handoffs/2026-12-14_s32_exp028_cnn2_structured_events.md)) |
+| **DB / Live** | Migrations through **018**. Scheduler restarted (`\quant_trader\scheduler`). **Active paper slots (9 trained + 1 stub):** `svm_relevance@1`, `llm_news@2`, `delta_mlp@1`, `vote_mlp@4`, `vote_cnn1@6`, **`vote_cnn2@7`**, `vote_polymarket@4`, `vote_transformer@4`, `meta_learner@7`; stub: `stub_market_transformer@1` (`market_transformer@3` waiting on `min_paper_fills: 300`). |
+| **Git** | `EXP-028` code, PIT/shape unit tests, `D-096`, `EXP-028` docs, and S32 handoff committed and pushed on `vibe/quant_trader` (`ruff check .` + targeted `pytest` green). |
 
 ### Next exact task
-1. **Meta & Push check (Dom):** Decide whether to keep `meta_learner@7` (`+0.0102` IC, `0.7077` LL) active or switch to `meta_learner@8` (`+0.0005` IC, `0.7042` LL), and OK pushing `EXP-027` on `vibe/quant_trader` to `origin`.
-2. **Monitor live paper run:** Confirm the next daily `rules_daily` / model chain run includes newly active `vote_cnn1@6`.
+1. **Watch full 9/10 live system in action:** Verify tonight's `18:10 ET` `rules_daily` / `slots.run_chain` run produces live votes from all 5 trained vote models (`vote_mlp@4`, `vote_cnn1@6`, `vote_cnn2@7`, `vote_transformer@4`, `vote_polymarket@4`) + `meta_learner@7`.
+2. **Accumulate paper fills toward `min_paper_fills: 300`** to unlock `market_transformer` off its stub (the final 10/10 slot).
 3. **Operational carry-overs:** Market-hours (`10:00–15:15 ET`) `$1` live smoke test (`QT_LIVE_SMOKE=1 python -m pytest tests/test_live_smoke.py -s`); confirm first `exec_preopen` with equity holdings (D-075).
 
 ### Open questions for Dom
-- [ ] Keep `meta_learner@7` active (`+0.0102` IC) or activate `meta_learner@8` (`0.7042` LL)?
-- [ ] Push `EXP-027` commit on `vibe/quant_trader` to `origin`?
 - [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; crypto volume source
 
 ---
 
 ## Prior checkpoints
+
+## CHECKPOINT: v35 / 2026-12-13 (Session 31, EXP-027 — 1D Temporal ResNet `vote_cnn1@6` activated, `vote_cnn2@5/@6`, `meta_learner@8`)
+
+| | |
+|---|---|
+| **Phase** | **EXP-027 COMPLETE (D-095):** Verified the live paper model chain (`slots.run_chain`, 790/790 finite `meta_scores`, 3m 10s), diagnosed & fixed `vote_cnn1` and `vote_cnn2` structural bottlenecks, and upgraded both to 1D Temporal Residual CNNs. **`vote_cnn1@6` achieved first-ever positive OOF IC on both markets (`+0.0360` overall, `+0.0376` eq, `+0.0387` cr, eq LL `1.0778 < 1.0833` prior, ECE `0.0143`) and was activated off `stub_cnn1@1` (now 8 / 10 live trained models, 4 / 5 vote slots positive IC).** `vote_cnn2@5` (`-0.0441`) and `@6` (`-0.0345`) improved density & IC but remained negative — kept on `stub_cnn2@1`. Retrained `meta_learner@8` (`drop_vote_slots: [cnn2]`, 4 votes): lower LL (`0.7042` vs `0.7077`) and Brier (`0.2546` vs `0.2553`), lower Spearman IC (`+0.0005` vs `+0.0102`) — kept `meta_learner@7` active. |
+| **Last session** | S31 ([handoff](docs/handoffs/2026-12-13_s31_exp027_1d_cnns.md)) |
+| **DB / Live** | Migrations through **018**. Scheduler restarted (`\quant_trader\scheduler`). **Active paper slots (8 trained + 2 stubs):** `svm_relevance@1`, `llm_news@2`, `delta_mlp@1`, `vote_mlp@4`, **`vote_cnn1@6`**, `vote_polymarket@4`, `vote_transformer@4`, `meta_learner@7`; stubs: `stub_cnn2@1`, `stub_market_transformer@1`. |
+| **Git** | `EXP-027` committed (`fbe3298`) and pushed to `origin/vibe/quant_trader`. |
+
+---
 
 ## CHECKPOINT: v34 / 2026-12-13 (Session 30, EXP-026 — `labels.version = 2`, 2016–2020 crypto backfill, aux heads & positive-IC `vote_transformer@4` + `meta_learner@7`)
 

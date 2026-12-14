@@ -73,9 +73,11 @@ from qt.models.votes.cnn2 import (
     ArticleDigestRecord,
     AssetMeta,
     ClosedKeywordVocab,
+    Cnn2StructuredEventDataset,
     Cnn2Temporal1dDataset,
     Cnn2VoteDataset,
     VoteCnn2,
+    compute_pit_asset_weights,
     order_cnn2_assets,
     order_cnn2_market_assets,
     train_cnn2_seeds,
@@ -90,7 +92,7 @@ from qt.models.votes.data import (
 )
 from qt.models.votes.eval import evaluate_oof_votes, write_live_votes, write_oof_votes
 from qt.models.votes.mlp import MlpVoteDataset, VoteMlp
-from qt.models.votes.news_keywords import extract_article_keywords
+from qt.models.votes.news_keywords import extract_8k_item_codes, extract_article_keywords
 from qt.models.votes.polymarket import (
     DAYS_PER_MONTH,
     PolymarketVoteDataset,
@@ -164,6 +166,7 @@ class _RawDigestRow:
     keywords: tuple[str, ...]
     sentiment: float
     event_type: str
+    item_codes: tuple[str, ...] = ()
 
 
 def _panel_day_for_released(panel: VotePanel, released_at: datetime) -> int:
@@ -209,12 +212,14 @@ def _load_raw_digests(
     max_asof: datetime | None = None,
     max_asof_exclusive: datetime | None = None,
     use_article_text_keywords: bool = False,
+    extract_8k_items: bool = False,
 ) -> list[_RawDigestRow]:
     """Load PIT ``article_digest`` rows joined to ``articles.released_at``.
 
-    When ``use_article_text_keywords=True``, merges ground-truth ``articles.tickers`` with
-    ``article_digest.tickers`` and extracts clean, stopword/boilerplate-free keywords + 8-K item
-    codes from ``articles.title`` and ``articles.body``.
+    When ``use_article_text_keywords=True`` or ``extract_8k_items=True``, merges ground-truth
+    ``articles.tickers`` with ``article_digest.tickers`` and extracts canonical SEC 8-K item codes
+    from ``articles.title`` / ``articles.body`` (plus cleaned keywords when
+    ``use_article_text_keywords=True``).
     """
     clauses: list[str] = []
     params: list[Any] = []
@@ -232,7 +237,7 @@ def _load_raw_digests(
         params.append(max_asof_exclusive)
 
     where_sql = f"WHERE {' AND '.join(clauses)} " if clauses else ""
-    if use_article_text_keywords:
+    if use_article_text_keywords or extract_8k_items:
         # Disable parallel gather to avoid Docker /dev/shm exhaustion when dual-GPU workers
         # load 100k+ article bodies concurrently; sort the compact extracted rows in Python.
         conn.execute("SET max_parallel_workers_per_gather = 0")
@@ -268,13 +273,22 @@ def _load_raw_digests(
                 )
             )
             ev_str = str(event_type or "other")
-            extracted = extract_article_keywords(
-                str(title or ""),
-                str(body or ""),
-                str(source or ""),
-                event_type=ev_str,
-            )
-            if not extracted:
+            src_str = str(source or "")
+            title_str = str(title or "")
+            body_str = str(body or "")
+            codes = extract_8k_item_codes(title_str, body_str, src_str)
+            if use_article_text_keywords:
+                extracted = extract_article_keywords(
+                    title_str,
+                    body_str,
+                    src_str,
+                    event_type=ev_str,
+                )
+                if not extracted:
+                    extracted = tuple(
+                        str(k).strip() for k in (d_keywords or ()) if k and str(k).strip()
+                    )
+            else:
                 extracted = tuple(
                     str(k).strip() for k in (d_keywords or ()) if k and str(k).strip()
                 )
@@ -289,6 +303,7 @@ def _load_raw_digests(
                         keywords=extracted,
                         sentiment=float(sentiment),
                         event_type=ev_str,
+                        item_codes=codes,
                     ),
                 )
             )
@@ -364,9 +379,85 @@ def _digests_to_cnn2_records(
             asset_ids=aids,
             keywords=row.keywords,
             sentiment=row.sentiment,
+            event_type=row.event_type,
+            item_codes=row.item_codes,
         )
         by_day.setdefault(row.day_idx, []).append(rec)
     return by_day
+
+
+def load_pit_asset_weights(
+    conn: psycopg.Connection,
+    panel: VotePanel,
+    *,
+    lookback_days: int = 21,
+    power: float = 0.75,
+    clip_min: float = 0.1,
+    clip_max: float = 15.0,
+    start_idx: int = 0,
+    end_idx: int | None = None,
+) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Load strictly PIT trailing-ADV asset weights & mega-cap flags from ``raw_prices`` (1d).
+
+    Only queries bars with ``released_at <= panel.dates[end_idx]`` (and ``>=`` a causal warmup
+    floor when ``start_idx > 0``). Each bar is stamped onto the first panel day ``>= released_at``
+    so future bars can never leak into earlier days.
+    """
+    n_t = panel.n_days
+    n_a = panel.n_assets
+    if n_t == 0 or n_a == 0:
+        empty_w = np.ones((n_t, n_a), dtype=np.float32)
+        empty_mc = np.zeros((n_t, n_a), dtype=bool)
+        return {mkt: (empty_w, empty_mc) for mkt in MARKETS}
+
+    hi = n_t - 1 if end_idx is None else min(int(end_idx), n_t - 1)
+    lo = max(0, int(start_idx))
+    max_asof = pd.Timestamp(panel.dates[hi]).tz_localize("UTC").to_pydatetime()
+
+    clauses = ["timeframe = '1d'", "asset_id = ANY(%s)", "released_at <= %s"]
+    params: list[Any] = [[int(a) for a in panel.asset_ids], max_asof]
+    if lo > 0:
+        warmup_idx = max(0, lo - int(lookback_days) - 10)
+        min_asof = pd.Timestamp(panel.dates[warmup_idx]).tz_localize("UTC").to_pydatetime()
+        clauses.append("released_at >= %s")
+        params.append(min_asof)
+
+    sql = (
+        "SELECT asset_id, released_at, close, volume "
+        "FROM raw_prices "
+        f"WHERE {' AND '.join(clauses)} "
+        "ORDER BY released_at ASC"
+    )
+    rows = conn.execute(sql, tuple(params)).fetchall()
+
+    aid_to_col = {int(aid): col for col, aid in enumerate(panel.asset_ids)}
+    dv_panel = np.zeros((n_t, n_a), dtype=np.float32)
+    for aid, released_at, close, volume in rows:
+        if close is None or volume is None:
+            continue
+        c_f = float(close)
+        v_f = float(volume)
+        if not (np.isfinite(c_f) and np.isfinite(v_f)) or c_f <= 0.0 or v_f <= 0.0:
+            continue
+        col = aid_to_col.get(int(aid))
+        if col is None:
+            continue
+        di = _panel_day_for_released(panel, released_at)
+        if 0 <= di <= hi:
+            dv_panel[di, col] = np.float32(c_f * v_f)
+
+    out: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    for mkt in MARKETS:
+        mask = panel.market_asset_mask(mkt)
+        out[mkt] = compute_pit_asset_weights(
+            dv_panel,
+            mask,
+            lookback_days=lookback_days,
+            power=power,
+            clip_min=clip_min,
+            clip_max=clip_max,
+        )
+    return out
 
 
 class _EmptyNewsFoldError(RuntimeError):
@@ -589,10 +680,78 @@ def _prepare_cnn2_market_fold(
     *,
     targets_y: np.ndarray | None = None,
 ) -> _FoldArtifacts:
-    """Build a dedicated single-market CNN #2 dataset, PIT vocab, and model (EXP-027)."""
+    """Build a dedicated single-market CNN #2 dataset, PIT vocab (if keywords mode), and model."""
     ordered_assets: list[AssetMeta] = aux["ordered_assets_by_market"][market]
     records_by_day: dict[int, list[ArticleDigestRecord]] = aux["records_by_day_by_market"][market]
     fit_days = {int(d) for d in day_indices[fit_row_indices]}
+    feature_mode = str(getattr(cfg, "feature_mode", "keywords"))
+    include_ctx = bool(getattr(cfg, "include_market_context", False))
+
+    if feature_mode == "structured_events":
+        has_any_news = any(
+            rec.asset_ids for d in fit_days for rec in records_by_day.get(d, ())
+        )
+        if not has_any_news:
+            raise _EmptyNewsFoldError(
+                f"cnn2 {market!r} fit fold has no structured-event digests in article_digest"
+            )
+        w_map = aux.get("asset_weights_by_market") or {}
+        asset_weights, is_megacap = w_map.get(market, (None, None))
+        ds_se = Cnn2StructuredEventDataset(
+            ordered_assets=ordered_assets,
+            records_by_day=records_by_day,
+            day_indices=day_indices,
+            markets=markets,
+            window_days=cfg.window_days,
+            panel=panel,
+            asset_weights=asset_weights,
+            is_megacap=is_megacap,
+            market=market,
+            include_market_context=include_ctx,
+            intensity_z_window=int(getattr(cfg, "intensity_z_window", 20)),
+        )
+        n_feat = ds_se.n_features
+
+        def _build_se() -> nn.Module:
+            return VoteCnn2(
+                in_channels=CNN2_NUM_CHANNELS,
+                cfg=cfg,
+                dropout=dropout,
+                include_market_flag=False,
+                n_features=n_feat,
+            )
+
+        return _FoldArtifacts(
+            dataset=ds_se,
+            build_model=_build_se,
+            meta_extra={
+                "in_channels": CNN2_NUM_CHANNELS,
+                "n_features": n_feat,
+                "temporal_1d": True,
+                "feature_mode": feature_mode,
+                "weight_lookback_days": int(getattr(cfg, "weight_lookback_days", 21)),
+                "weight_power": float(getattr(cfg, "weight_power", 0.75)),
+                "weight_clip_min": float(getattr(cfg, "weight_clip_min", 0.1)),
+                "weight_clip_max": float(getattr(cfg, "weight_clip_max", 15.0)),
+                "intensity_z_window": int(getattr(cfg, "intensity_z_window", 20)),
+                "include_market_context": include_ctx,
+                "window_days": cfg.window_days,
+                "separate_market_models": True,
+                "use_article_text_keywords": False,
+                "scaler_mode": str(getattr(cfg, "scaler_mode", "per_row")),
+                "ordered_assets": [
+                    {
+                        "asset_id": a.asset_id,
+                        "ticker": a.ticker,
+                        "asset_class": a.asset_class,
+                        "gics_sector": a.gics_sector,
+                    }
+                    for a in ordered_assets
+                ],
+            },
+            cnn2_vocab=None,
+        )
+
     fit_records = [
         rec
         for d in sorted(fit_days)
@@ -1064,6 +1223,9 @@ def fit_slot(
             else _resolve_llm_model_version(conn)
         )
         use_text_kw = slot == "cnn2" and bool(getattr(cfg, "use_article_text_keywords", False))
+        cnn2_feature_mode = (
+            str(getattr(cfg, "feature_mode", "keywords")) if slot == "cnn2" else "keywords"
+        )
         raw_digests = _load_raw_digests(
             conn,
             panel,
@@ -1071,6 +1233,7 @@ def fit_slot(
             llm_version=llm_pin[1] if llm_pin is not None else None,
             max_asof_exclusive=holdout_cutoff_utc,
             use_article_text_keywords=use_text_kw,
+            extract_8k_items=(slot == "cnn2" and cnn2_feature_mode == "structured_events"),
         )
         digest_dates = [r.released_at for r in raw_digests]
         meets, span_months = check_news_history_months(digest_dates, cfg.min_news_months)
@@ -1096,6 +1259,20 @@ def fit_slot(
                     mkt: _digests_to_cnn2_records(raw_digests, _ticker_to_asset_id(m_assets))
                     for mkt, m_assets in by_mkt_assets.items()
                 }
+            if cnn2_feature_mode == "structured_events":
+                pre_days = panel.dates.astype("datetime64[D]") < holdout_start_d
+                last_pre_day = int(np.flatnonzero(pre_days)[-1]) if np.any(pre_days) else -1
+                if last_pre_day >= 0:
+                    aux["asset_weights_by_market"] = load_pit_asset_weights(
+                        conn,
+                        panel,
+                        lookback_days=int(getattr(cfg, "weight_lookback_days", 21)),
+                        power=float(getattr(cfg, "weight_power", 0.75)),
+                        clip_min=float(getattr(cfg, "weight_clip_min", 0.1)),
+                        clip_max=float(getattr(cfg, "weight_clip_max", 15.0)),
+                        start_idx=0,
+                        end_idx=last_pre_day,
+                    )
 
     folds = list(walk_forward(targets.decision, targets.known, val_cfg))
     if not folds:
@@ -1631,6 +1808,12 @@ def fit_slot(
             "in_channels": CNN2_NUM_CHANNELS,
             "window_days": cfg.window_days,
             "temporal_1d": bool(getattr(cfg, "temporal_1d", False)),
+            "feature_mode": str(getattr(cfg, "feature_mode", "keywords")),
+            "weight_lookback_days": int(getattr(cfg, "weight_lookback_days", 21)),
+            "weight_power": float(getattr(cfg, "weight_power", 0.75)),
+            "weight_clip_min": float(getattr(cfg, "weight_clip_min", 0.1)),
+            "weight_clip_max": float(getattr(cfg, "weight_clip_max", 15.0)),
+            "intensity_z_window": int(getattr(cfg, "intensity_z_window", 20)),
             "include_market_context": bool(getattr(cfg, "include_market_context", False)),
             "separate_market_models": True,
             "use_article_text_keywords": bool(getattr(cfg, "use_article_text_keywords", False)),
@@ -1941,8 +2124,17 @@ def score_slot(
             if resolved is not None:
                 llm_model, llm_version = resolved
         temporal_1d = bool(meta.get("temporal_1d", False))
+        feature_mode = str(meta.get("feature_mode", "keywords"))
         include_ctx = bool(meta.get("include_market_context", False))
-        min_idx = max(0, day_idx - (2 * window_days + 5 if temporal_1d else window_days))
+        z_win = int(meta.get("intensity_z_window", 20))
+        w_lb = int(meta.get("weight_lookback_days", 21))
+        if feature_mode == "structured_events":
+            lookback_pad = 2 * (window_days + z_win) + 10
+        elif temporal_1d:
+            lookback_pad = 2 * window_days + 5
+        else:
+            lookback_pad = window_days
+        min_idx = max(0, day_idx - lookback_pad)
         min_asof = pd.Timestamp(panel.dates[min_idx]).tz_localize("UTC").to_pydatetime()
         use_text_kw = bool(meta.get("use_article_text_keywords", False))
         log1p_ch = str(meta.get("scaler_mode", "pixel")) == "per_channel_log1p"
@@ -1954,6 +2146,21 @@ def score_slot(
             min_asof=min_asof,
             max_asof=asof,
             use_article_text_keywords=use_text_kw,
+            extract_8k_items=(feature_mode == "structured_events"),
+        )
+        asset_weights_by_market = (
+            load_pit_asset_weights(
+                conn,
+                panel,
+                lookback_days=w_lb,
+                power=float(meta.get("weight_power", 0.75)),
+                clip_min=float(meta.get("weight_clip_min", 0.1)),
+                clip_max=float(meta.get("weight_clip_max", 15.0)),
+                start_idx=max(0, day_idx - (2 * window_days + w_lb + 20)),
+                end_idx=day_idx,
+            )
+            if feature_mode == "structured_events"
+            else {}
         )
         if meta.get("separate_market_models"):
             probs_by_market = {}
@@ -1961,7 +2168,6 @@ def score_slot(
             mkt_n_feat_map = meta.get("market_n_features") or {}
             for mkt in markets:
                 mkt_dir = model_path / mkt
-                vocab = ClosedKeywordVocab.load(mkt_dir / "vocab.json")
                 ordered_assets = [
                     AssetMeta(
                         asset_id=int(a["asset_id"]),
@@ -1974,8 +2180,24 @@ def score_slot(
                 records_by_day = _digests_to_cnn2_records(
                     raw_digests, _ticker_to_asset_id(ordered_assets)
                 )
-                if temporal_1d:
-                    mkt_ds: StreamingDataset = Cnn2Temporal1dDataset(
+                if feature_mode == "structured_events":
+                    aw, mc = asset_weights_by_market.get(mkt, (None, None))
+                    mkt_ds: StreamingDataset = Cnn2StructuredEventDataset(
+                        ordered_assets=ordered_assets,
+                        records_by_day=records_by_day,
+                        day_indices=np.array([day_idx], dtype=np.int64),
+                        markets=[mkt],
+                        window_days=window_days,
+                        panel=panel,
+                        asset_weights=aw,
+                        is_megacap=mc,
+                        market=mkt,
+                        include_market_context=include_ctx,
+                        intensity_z_window=z_win,
+                    )
+                elif temporal_1d:
+                    vocab = ClosedKeywordVocab.load(mkt_dir / "vocab.json")
+                    mkt_ds = Cnn2Temporal1dDataset(
                         vocab=vocab,
                         ordered_assets=ordered_assets,
                         records_by_day=records_by_day,
@@ -1987,6 +2209,7 @@ def score_slot(
                         market=mkt,
                     )
                 else:
+                    vocab = ClosedKeywordVocab.load(mkt_dir / "vocab.json")
                     mkt_ds = Cnn2VoteDataset(
                         vocab=vocab,
                         ordered_assets=ordered_assets,
@@ -1997,7 +2220,7 @@ def score_slot(
                         log1p_count_channels=log1p_ch,
                     )
                 mkt_meta = dict(meta)
-                if temporal_1d:
+                if temporal_1d or feature_mode == "structured_events":
                     mkt_meta["n_features"] = mkt_n_feat_map.get(mkt, mkt_ds.n_features)
                 mkt_fits = _load_ensemble(mkt_dir, slot, mkt_meta)
                 mkt_probs = predict_streaming_ensemble(

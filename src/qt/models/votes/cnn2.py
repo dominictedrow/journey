@@ -1,4 +1,4 @@
-"""Phase 9b CNN #2 vote model: Asset × PIT closed-vocab keyword table (D-083).
+﻿"""Phase 9b CNN #2 vote model: Asset Ã— PIT closed-vocab keyword table (D-083).
 
 Builds a 5-channel 2D tensor ``(5, H=N_assets, W=M_keywords)`` over a rolling ``window_days``
 window (default 5 days) from filtered news/article digests:
@@ -65,6 +65,31 @@ CNN2_CHANNEL_NAMES: tuple[str, ...] = (
     "max_abs_sentiment",
     "recency_weighted_count",
 )
+CNN2_EVENT_TYPES: tuple[str, ...] = (
+    "earnings",
+    "guidance",
+    "m_and_a",
+    "regulation",
+    "protocol_upgrade",
+    "management_change",
+    "legal",
+    "macro_fed",
+    "analyst_rating",
+    "bankruptcy_delisting",
+    "other",
+)
+CNN2_8K_ITEM_CODES: tuple[str, ...] = (
+    "1.01",
+    "2.02",
+    "2.05",
+    "2.06",
+    "3.02",
+    "4.02",
+    "5.02",
+    "7.01",
+    "8.01",
+    "9.01",
+)
 NUM_CLASSES = 3
 
 
@@ -86,6 +111,8 @@ class ArticleDigestRecord:
     asset_ids: Sequence[int]
     keywords: Sequence[str]
     sentiment: float  # in [-1, 1]
+    event_type: str = "other"
+    item_codes: Sequence[str] = ()
 
 
 _NON_TRADABLE_CLASSES = frozenset(
@@ -170,7 +197,7 @@ class ClosedKeywordVocab:
     ) -> ClosedKeywordVocab:
         """Fit a closed top-K vocabulary and IDF strictly on train-fold records.
 
-        Uses multi-class Pearson chi² relevance against ``y`` when provided (and non-constant),
+        Uses multi-class Pearson chiÂ² relevance against ``y`` when provided (and non-constant),
         falling back to document frequency otherwise.
         """
         if top_k < 1:
@@ -605,6 +632,575 @@ class Cnn2Temporal1dDataset:
         blocks.append(sec_mean_sent)
         blocks.append(sec_maxabs)
         blocks.append(sec_pos_share)
+
+        if (
+            self.include_market_context
+            and self._panel is not None
+            and self._panel.n_market_features > 0
+        ):
+            mkt_arr = np.asarray(self._panel.adj_market[:n_days], dtype=np.float32)
+            mkt_mask = np.isfinite(mkt_arr).astype(np.float32)
+            blocks.append(mkt_arr)
+            blocks.append(mkt_mask)
+
+        return np.concatenate(blocks, axis=1).astype(np.float32, copy=False)
+
+    def __len__(self) -> int:
+        return int(len(self.day_indices))
+
+    def _slice_window(self, day_idx: int, market: str) -> np.ndarray:
+        w = self.window_days
+        p = self._panel
+        if (
+            p is not None
+            and market.lower() == "equity"
+            and len(self._eq_sessions) < p.n_days
+            and len(self._eq_sessions) > 0
+        ):
+            win = p.slice_window_sessions(self._daily_mat, day_idx, w, self._eq_sessions)
+        elif p is not None:
+            win = p.slice_window(self._daily_mat, day_idx, w)
+        else:
+            start = day_idx - w + 1
+            win = np.full((w, self._daily_mat.shape[1]), np.nan, dtype=np.float32)
+            src_lo = max(0, start)
+            src_hi = min(self._n_days, day_idx + 1)
+            if src_hi > src_lo:
+                dst_lo = src_lo - start
+                win[dst_lo : dst_lo + (src_hi - src_lo)] = self._daily_mat[src_lo:src_hi]
+        return win.transpose(1, 0)  # (F, W)
+
+    def get_batch(self, indices: np.ndarray) -> dict[str, torch.Tensor]:
+        idx_arr = np.asarray(indices, dtype=np.int64)
+        bsz = len(idx_arr)
+        x = np.empty((bsz, self.n_features, self.window_days), dtype=np.float32)
+        flags = np.zeros((bsz,), dtype=np.float32)
+        for b, i in enumerate(idx_arr):
+            ii = int(i)
+            mkt = self.markets[ii]
+            x[b] = self._slice_window(int(self.day_indices[ii]), mkt)
+            flags[b] = 1.0 if mkt.lower() == "crypto" else 0.0
+        return {
+            "x": torch.from_numpy(x),
+            "market_flag": torch.from_numpy(flags),
+        }
+
+
+def compute_pit_asset_weights(
+    dollar_vol_panel: np.ndarray,
+    market_mask: np.ndarray,
+    *,
+    lookback_days: int = 21,
+    power: float = 0.75,
+    clip_min: float = 0.1,
+    clip_max: float = 15.0,
+    megacap_top_frac: float = 0.10,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute strictly causal PIT asset importance weights and mega-cap flags from ADV.
+
+    Uses only bars in ``[max(0, t - lookback_days + 1), t]`` (zero lookahead). On each day ``t``,
+    restricted to ``market_mask``:
+        ``w(t, a) = clip(ADV(t, a)^power / mean_active(ADV(t, :)^power), clip_min, clip_max)``
+    Assets with no positive dollar volume in the trailing window default to weight ``1.0`` and
+    ``is_megacap = False``. Top ``megacap_top_frac`` (at least 1) of active assets on day ``t``
+    are flagged ``is_megacap = True``.
+
+    Returns:
+        ``(weights, is_megacap)`` with shapes ``(T, A)`` (``float32``) and ``(T, A)`` (``bool``).
+    """
+    if lookback_days < 1:
+        raise ValueError(f"lookback_days must be >= 1, got {lookback_days}")
+    dv = np.asarray(dollar_vol_panel, dtype=np.float64)
+    if dv.ndim != 2:
+        raise ValueError(f"dollar_vol_panel must be 2D (T, A), got shape {dv.shape}")
+    n_t, n_a = dv.shape
+    mask = np.asarray(market_mask, dtype=bool)
+    if mask.shape != (n_a,):
+        raise ValueError(f"market_mask shape {mask.shape} != ({n_a},)")
+
+    weights = np.ones((n_t, n_a), dtype=np.float32)
+    is_megacap = np.zeros((n_t, n_a), dtype=bool)
+    if n_t == 0 or n_a == 0 or not np.any(mask):
+        return weights, is_megacap
+
+    sub_dv = dv[:, mask]
+    valid = np.isfinite(sub_dv) & (sub_dv > 0.0)
+    safe_dv = np.where(valid, sub_dv, 0.0)
+    valid_f = valid.astype(np.float64)
+
+    # Strictly causal trailing window sums via prefix sums: window [t - L + 1, t].
+    csum_dv = np.cumsum(safe_dv, axis=0)
+    csum_cnt = np.cumsum(valid_f, axis=0)
+    if lookback_days < n_t:
+        win_dv = csum_dv.copy()
+        win_cnt = csum_cnt.copy()
+        win_dv[lookback_days:] -= csum_dv[:-lookback_days]
+        win_cnt[lookback_days:] -= csum_cnt[:-lookback_days]
+    else:
+        win_dv = csum_dv
+        win_cnt = csum_cnt
+
+    adv = np.where(win_cnt > 0.0, win_dv / np.maximum(win_cnt, 1.0), 0.0)
+    raw_w = np.where(adv > 0.0, np.power(np.maximum(adv, 0.0), float(power)), 0.0)
+    active = raw_w > 0.0
+
+    mkt_cols = np.flatnonzero(mask)
+    for t in range(n_t):
+        act_t = active[t]
+        n_act = int(act_t.sum())
+        if n_act == 0:
+            continue
+        rw_t = raw_w[t]
+        mean_act = float(rw_t[act_t].mean())
+        if mean_act > 0.0:
+            w_t = np.ones(len(mkt_cols), dtype=np.float32)
+            w_t[act_t] = np.clip(rw_t[act_t] / mean_act, clip_min, clip_max).astype(np.float32)
+            weights[t, mkt_cols] = w_t
+        adv_act = adv[t, act_t]
+        k = max(1, int(math.ceil(n_act * float(megacap_top_frac))))
+        thresh = float(np.partition(adv_act, n_act - k)[n_act - k])
+        is_megacap[t, mkt_cols] = act_t & (adv[t] >= thresh)
+
+    return weights, is_megacap
+
+
+def _causal_rolling_zscore(
+    x: np.ndarray,
+    *,
+    window: int = 20,
+    min_periods: int = 3,
+    clip: float = 5.0,
+) -> np.ndarray:
+    """Strictly causal rolling z-score along axis 0 over ``[max(0, t - window + 1), t]``."""
+    arr = np.asarray(x, dtype=np.float64)
+    n_t = arr.shape[0]
+    if n_t == 0:
+        return np.zeros_like(arr, dtype=np.float32)
+    w = max(2, int(window))
+    safe = np.where(np.isfinite(arr), arr, 0.0)
+    cs1 = np.cumsum(safe, axis=0)
+    cs2 = np.cumsum(safe * safe, axis=0)
+    sum1 = cs1.copy()
+    sum2 = cs2.copy()
+    if w < n_t:
+        sum1[w:] -= cs1[:-w]
+        sum2[w:] -= cs2[:-w]
+    counts = np.minimum(np.arange(1, n_t + 1, dtype=np.float64), float(w))
+    c_shape = (n_t,) + (1,) * (arr.ndim - 1)
+    cnt = counts.reshape(c_shape)
+    mean = sum1 / cnt
+    var = np.maximum(sum2 / cnt - mean * mean, 0.0)
+    std = np.sqrt(var)
+    valid = (cnt >= float(min_periods)) & (std > 1e-4)
+    z = np.where(valid, (safe - mean) / np.where(valid, std, 1.0), 0.0)
+    return np.clip(z, -float(clip), float(clip)).astype(np.float32)
+
+
+def _extract_record_item_codes(rec: ArticleDigestRecord) -> list[str]:
+    """Return canonical 8-K item codes from ``rec.item_codes`` or ``item_X_XX`` keywords."""
+    if rec.item_codes:
+        return [str(c).strip() for c in rec.item_codes if c]
+    out: list[str] = []
+    for kw in rec.keywords:
+        if kw.startswith("item_") and len(kw) == 9 and kw[6] == "_":
+            out.append(f"{kw[5]}.{kw[7:9]}")
+    return out
+
+
+class Cnn2StructuredEventDataset:
+    """EXP-028 structured-event, ADV-weighted, and ``delta_mlp`` 1D temporal CNN #2 dataset.
+
+    Produces ``(B, F_news, W)`` float32 sequences with zero chiÂ² bag-of-words overfitting:
+      1. 11 canonical ``event_type`` classes x 3 (33 ch):
+         ``log1p(w_cnt), w_sent_sum, w_event_share``
+      2. 10 canonical SEC 8-K item buckets x 2 (20 ch equity only, 0 ch crypto):
+         ``log1p(w_cnt), w_sent_sum``
+      3. Sector + ``ALL`` intensity & causal 20d z-score (``5 * (N_sectors + 1)`` ch):
+         ``log1p(w_cnt), w_mean_sent, max_abs_w_sent, w_pos_share, intensity_z20``
+      4. Market-wide breadth & mega-cap pulse (6 ch):
+         ``breadth_pct, weighted_breadth, sent_dispersion, net_pos_minus_neg,
+         megacap_cnt, megacap_sent``
+      5. ``delta_mlp`` dense news-shock & feature-delta summaries (9 ch):
+         ``w_shock_mean, w_shock_max, w_catalyst_mean, news_avail_share,
+         w_adj_asset_l2_mean, w_adj_asset_l2_max, w_adj_asset_signed_mean,
+         adj_market_l2, adj_market_signed_mean``
+
+    Total: 128 channels for equity (11 GICS sectors) / 53 channels for crypto (0 sectors).
+    """
+
+    def __init__(
+        self,
+        ordered_assets: Sequence[AssetMeta],
+        records_by_day: dict[int, list[ArticleDigestRecord]],
+        day_indices: Sequence[int] | np.ndarray,
+        markets: Sequence[str],
+        *,
+        window_days: int = 16,
+        panel: VotePanel | None = None,
+        asset_weights: np.ndarray | None = None,
+        is_megacap: np.ndarray | None = None,
+        market: str | None = None,
+        include_market_context: bool = False,
+        intensity_z_window: int = 20,
+        event_types: Sequence[str] = CNN2_EVENT_TYPES,
+        item_codes: Sequence[str] = CNN2_8K_ITEM_CODES,
+    ) -> None:
+        if len(day_indices) != len(markets):
+            raise ValueError(
+                f"day_indices ({len(day_indices)}) and markets ({len(markets)}) must match"
+            )
+        if window_days < 1:
+            raise ValueError(f"window_days must be >= 1, got {window_days}")
+
+        self.ordered_assets = list(ordered_assets)
+        self.day_indices = np.asarray(day_indices, dtype=np.int64)
+        self.markets = list(markets)
+        self.window_days = int(window_days)
+        self._panel = panel
+        self.include_market_context = bool(include_market_context and panel is not None)
+        self._intensity_z_window = int(intensity_z_window)
+        self._event_types = tuple(event_types)
+        self._event_to_idx = {e: i for i, e in enumerate(self._event_types)}
+        self._default_event_idx = self._event_to_idx.get("other", len(self._event_types) - 1)
+
+        inferred_mkt = (
+            market.strip().lower()
+            if market is not None
+            else (self.markets[0].lower() if self.markets else "equity")
+        )
+        self._is_crypto = inferred_mkt == "crypto"
+        self._item_codes = () if self._is_crypto else tuple(item_codes)
+        self._item_to_idx = {c: i for i, c in enumerate(self._item_codes)}
+
+        self._eq_sessions = (
+            panel.equity_session_indices() if panel is not None else np.empty(0, dtype=np.int64)
+        )
+        n_days = (
+            panel.n_days
+            if panel is not None
+            else (
+                max(
+                    [int(self.day_indices.max()) if len(self.day_indices) else 0]
+                    + list(records_by_day.keys())
+                )
+                + 1
+            )
+        )
+        self._n_days = max(1, int(n_days))
+
+        sectors = sorted(
+            {
+                a.gics_sector
+                for a in self.ordered_assets
+                if a.asset_class.lower() != "crypto" and a.gics_sector
+            }
+        )
+        self._sectors = sectors
+        self._sector_to_idx = {s: i for i, s in enumerate(sectors)}
+        self._asset_sector = {
+            a.asset_id: self._sector_to_idx.get(a.gics_sector or "", -1)
+            for a in self.ordered_assets
+        }
+        self._valid_assets = {a.asset_id for a in self.ordered_assets}
+
+        # Map asset_id -> column index in panel / asset_weights.
+        self._aid_to_panel_col: dict[int, int] = {}
+        if panel is not None:
+            for col_i, aid in enumerate(panel.asset_ids):
+                self._aid_to_panel_col[int(aid)] = col_i
+        else:
+            for col_i, a in enumerate(self.ordered_assets):
+                self._aid_to_panel_col[a.asset_id] = col_i
+
+        roll_to_sessions: np.ndarray | None = None
+        if (
+            not self._is_crypto
+            and panel is not None
+            and len(self._eq_sessions) < panel.n_days
+            and len(self._eq_sessions) > 0
+        ):
+            roll_to_sessions = self._eq_sessions
+
+        self._daily_mat = self._build_daily_matrix(
+            records_by_day,
+            n_days=self._n_days,
+            roll_to_sessions=roll_to_sessions,
+            asset_weights=asset_weights,
+            is_megacap=is_megacap,
+        )
+
+    @property
+    def n_features(self) -> int:
+        return int(self._daily_mat.shape[1])
+
+    def _compute_delta_mlp_channels(
+        self,
+        n_days: int,
+        asset_weights: np.ndarray | None,
+    ) -> np.ndarray:
+        """Compute 9 dense ``delta_mlp`` channels strictly per-day (zero lookahead)."""
+        out = np.zeros((n_days, 9), dtype=np.float32)
+        p = self._panel
+        if p is None:
+            return out
+
+        cols = [
+            self._aid_to_panel_col[a.asset_id]
+            for a in self.ordered_assets
+            if a.asset_id in self._aid_to_panel_col
+        ]
+        col_arr = np.asarray(cols, dtype=np.int64)
+        n_c = len(col_arr)
+        chunk_days = 256
+
+        if n_c > 0:
+            for s0 in range(0, n_days, chunk_days):
+                s1 = min(n_days, s0 + chunk_days)
+                w_sub = (
+                    np.asarray(asset_weights[s0:s1][:, col_arr], dtype=np.float32)
+                    if asset_weights is not None
+                    else np.ones((s1 - s0, n_c), dtype=np.float32)
+                )
+                w_sub = np.where(np.isfinite(w_sub) & (w_sub > 0.0), w_sub, 1.0)
+
+                # news_meta: [news_shock, news_catalyst, news_available]
+                nm = np.asarray(p.news_meta[s0:s1], dtype=np.float32)[:, col_arr, :]
+                shock = nm[:, :, 0]
+                cat = nm[:, :, 1]
+                avail = nm[:, :, 2]
+
+                shock_ok = np.isfinite(shock)
+                w_sh = np.where(shock_ok, w_sub, 0.0)
+                w_sh_sum = np.maximum(w_sh.sum(axis=1), 1e-6)
+                shock_safe = np.where(shock_ok, shock, 0.0)
+                out[s0:s1, 0] = (shock_safe * w_sh).sum(axis=1) / w_sh_sum
+                out[s0:s1, 1] = np.max(shock_safe * w_sh, axis=1)
+
+                cat_ok = np.isfinite(cat)
+                w_ct = np.where(cat_ok, w_sub, 0.0)
+                w_ct_sum = np.maximum(w_ct.sum(axis=1), 1e-6)
+                out[s0:s1, 2] = (np.where(cat_ok, cat, 0.0) * w_ct).sum(axis=1) / w_ct_sum
+
+                avail_ok = np.isfinite(avail)
+                avail_cnt = np.maximum(avail_ok.sum(axis=1), 1)
+                out[s0:s1, 3] = np.where(avail_ok, avail, 0.0).sum(axis=1) / avail_cnt
+
+                # adj_asset - raw_asset feature deltas
+                if p.n_asset_features > 0:
+                    raw_a = np.asarray(p.raw_asset[s0:s1], dtype=np.float32)[:, col_arr, :]
+                    adj_a = np.asarray(p.adj_asset[s0:s1], dtype=np.float32)[:, col_arr, :]
+                    diff_a = adj_a - raw_a
+                    diff_ok = np.isfinite(diff_a)
+                    diff_safe = np.where(diff_ok, diff_a, 0.0)
+                    cnt_f = np.maximum(diff_ok.sum(axis=2), 1)
+                    l2_a = np.sqrt((diff_safe * diff_safe).sum(axis=2) / cnt_f)
+                    signed_a = diff_safe.sum(axis=2) / cnt_f
+                    w_sum = np.maximum(w_sub.sum(axis=1), 1e-6)
+                    out[s0:s1, 4] = (l2_a * w_sub).sum(axis=1) / w_sum
+                    out[s0:s1, 5] = np.max(l2_a * w_sub, axis=1)
+                    out[s0:s1, 6] = (signed_a * w_sub).sum(axis=1) / w_sum
+
+        if p.n_market_features > 0:
+            raw_m = np.asarray(p.raw_market[:n_days], dtype=np.float32)
+            adj_m = np.asarray(p.adj_market[:n_days], dtype=np.float32)
+            diff_m = adj_m - raw_m
+            ok_m = np.isfinite(diff_m)
+            safe_m = np.where(ok_m, diff_m, 0.0)
+            cnt_m = np.maximum(ok_m.sum(axis=1), 1)
+            out[:, 7] = np.sqrt((safe_m * safe_m).sum(axis=1) / cnt_m)
+            out[:, 8] = safe_m.sum(axis=1) / cnt_m
+
+        return np.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=False)
+
+    def _build_daily_matrix(
+        self,
+        records_by_day: dict[int, list[ArticleDigestRecord]],
+        *,
+        n_days: int,
+        roll_to_sessions: np.ndarray | None,
+        asset_weights: np.ndarray | None,
+        is_megacap: np.ndarray | None,
+    ) -> np.ndarray:
+        n_ev = len(self._event_types)
+        n_items = len(self._item_codes)
+        n_sec_slots = len(self._sectors) + 1  # 0 = ALL, 1..N_sectors = GICS sectors
+
+        ev_wcnt = np.zeros((n_days, n_ev), dtype=np.float32)
+        ev_wsent = np.zeros((n_days, n_ev), dtype=np.float32)
+
+        item_wcnt = np.zeros((n_days, n_items), dtype=np.float32)
+        item_wsent = np.zeros((n_days, n_items), dtype=np.float32)
+
+        sec_wcnt = np.zeros((n_days, n_sec_slots), dtype=np.float32)
+        sec_wsent = np.zeros((n_days, n_sec_slots), dtype=np.float32)
+        sec_maxabs = np.zeros((n_days, n_sec_slots), dtype=np.float32)
+        sec_wpos = np.zeros((n_days, n_sec_slots), dtype=np.float32)
+
+        # Breadth & mega-cap accumulators per day.
+        day_mentioned: dict[int, set[int]] = {}
+        day_w_sum = np.zeros(n_days, dtype=np.float64)
+        day_w_sent_sum = np.zeros(n_days, dtype=np.float64)
+        day_w_sent2_sum = np.zeros(n_days, dtype=np.float64)
+        day_art_cnt = np.zeros(n_days, dtype=np.int32)
+        day_w_pos = np.zeros(n_days, dtype=np.float32)
+        day_w_neg = np.zeros(n_days, dtype=np.float32)
+        mega_wcnt = np.zeros(n_days, dtype=np.float32)
+        mega_wsent = np.zeros(n_days, dtype=np.float32)
+
+        w_shape = asset_weights.shape if asset_weights is not None else (0, 0)
+        mc_shape = is_megacap.shape if is_megacap is not None else (0, 0)
+
+        def _asset_w(day_i: int, aid: int) -> float:
+            if asset_weights is None:
+                return 1.0
+            col = self._aid_to_panel_col.get(aid, -1)
+            if 0 <= day_i < w_shape[0] and 0 <= col < w_shape[1]:
+                val = float(asset_weights[day_i, col])
+                return val if math.isfinite(val) and val > 0.0 else 1.0
+            return 1.0
+
+        def _asset_is_mega(day_i: int, aid: int) -> bool:
+            if is_megacap is None:
+                return False
+            col = self._aid_to_panel_col.get(aid, -1)
+            if 0 <= day_i < mc_shape[0] and 0 <= col < mc_shape[1]:
+                return bool(is_megacap[day_i, col])
+            return False
+
+        for day_key, recs in records_by_day.items():
+            if not recs:
+                continue
+            target_day = int(day_key)
+            if roll_to_sessions is not None:
+                pos = int(np.searchsorted(roll_to_sessions, target_day, side="left"))
+                if pos >= len(roll_to_sessions):
+                    continue
+                target_day = int(roll_to_sessions[pos])
+            if target_day < 0 or target_day >= n_days:
+                continue
+
+            for rec in recs:
+                if rec.day_idx != day_key:
+                    continue
+                matched_aids = [aid for aid in set(rec.asset_ids) if aid in self._valid_assets]
+                if not matched_aids:
+                    continue
+                # Strict PIT: use target_day (<= decision day) asset weight.
+                w_art = max(_asset_w(target_day, aid) for aid in matched_aids)
+                sent = float(rec.sentiment)
+                w_sent = w_art * sent
+                abs_w_sent = abs(w_sent)
+
+                # 1. Event-type channels
+                ev_idx = self._event_to_idx.get(rec.event_type.lower(), self._default_event_idx)
+                ev_wcnt[target_day, ev_idx] += w_art
+                ev_wsent[target_day, ev_idx] += w_sent
+
+                # 2. SEC 8-K item channels (equity only)
+                if n_items > 0:
+                    for code in _extract_record_item_codes(rec):
+                        ii = self._item_to_idx.get(code)
+                        if ii is not None:
+                            item_wcnt[target_day, ii] += w_art
+                            item_wsent[target_day, ii] += w_sent
+
+                # 3. Sector + ALL channels
+                sec_slots = {0}
+                for aid in matched_aids:
+                    si = self._asset_sector.get(aid, -1)
+                    if si >= 0:
+                        sec_slots.add(si + 1)
+                for sl in sec_slots:
+                    sec_wcnt[target_day, sl] += w_art
+                    sec_wsent[target_day, sl] += w_sent
+                    if abs_w_sent > sec_maxabs[target_day, sl]:
+                        sec_maxabs[target_day, sl] = abs_w_sent
+                    if sent > 0.0:
+                        sec_wpos[target_day, sl] += w_art
+
+                # 4. Breadth & mega-cap pulse
+                day_mentioned.setdefault(target_day, set()).update(matched_aids)
+                day_art_cnt[target_day] += 1
+                day_w_sum[target_day] += w_art
+                day_w_sent_sum[target_day] += w_sent
+                day_w_sent2_sum[target_day] += w_art * (sent * sent)
+                if sent > 0.0:
+                    day_w_pos[target_day] += w_art
+                elif sent < 0.0:
+                    day_w_neg[target_day] += w_art
+                if any(_asset_is_mega(target_day, aid) for aid in matched_aids):
+                    mega_wcnt[target_day] += w_art
+                    mega_wsent[target_day] += w_sent
+
+        blocks: list[np.ndarray] = []
+
+        # Block 1: 11 event types x 3 (33 ch)
+        ev_tot = ev_wcnt.sum(axis=1, keepdims=True)
+        ev_share = np.where(ev_tot > 0.0, ev_wcnt / np.maximum(ev_tot, 1e-6), 0.0).astype(
+            np.float32
+        )
+        blocks.append(np.log1p(ev_wcnt))
+        blocks.append(ev_wsent)
+        blocks.append(ev_share)
+
+        # Block 2: 10 8-K item buckets x 2 (20 ch equity, 0 ch crypto)
+        if n_items > 0:
+            blocks.append(np.log1p(item_wcnt))
+            blocks.append(item_wsent)
+
+        # Block 3: Sector + ALL x 5 (60 ch equity, 5 ch crypto)
+        log_sec_wcnt = np.log1p(sec_wcnt)
+        sec_wmean_sent = np.where(
+            sec_wcnt > 0.0, sec_wsent / np.maximum(sec_wcnt, 1e-6), 0.0
+        ).astype(np.float32)
+        sec_wpos_share = np.where(
+            sec_wcnt > 0.0, sec_wpos / np.maximum(sec_wcnt, 1e-6), 0.5
+        ).astype(np.float32)
+        if roll_to_sessions is not None and len(roll_to_sessions) > 0:
+            sec_z = np.zeros_like(log_sec_wcnt, dtype=np.float32)
+            valid_sess = roll_to_sessions[(roll_to_sessions >= 0) & (roll_to_sessions < n_days)]
+            if len(valid_sess) > 0:
+                sec_z[valid_sess] = _causal_rolling_zscore(
+                    log_sec_wcnt[valid_sess], window=self._intensity_z_window
+                )
+        else:
+            sec_z = _causal_rolling_zscore(log_sec_wcnt, window=self._intensity_z_window)
+        blocks.append(log_sec_wcnt)
+        blocks.append(sec_wmean_sent)
+        blocks.append(sec_maxabs)
+        blocks.append(sec_wpos_share)
+        blocks.append(sec_z)
+
+        # Block 4: Market-wide breadth & mega-cap pulse (6 ch)
+        n_assets_tot = max(len(self.ordered_assets), 1)
+        breadth_pct = np.zeros(n_days, dtype=np.float32)
+        weighted_breadth = np.zeros(n_days, dtype=np.float32)
+        for d_i, aids in day_mentioned.items():
+            breadth_pct[d_i] = float(len(aids)) / float(n_assets_tot)
+            weighted_breadth[d_i] = math.log1p(sum(_asset_w(d_i, aid) for aid in aids))
+        mean_s = np.where(day_w_sum > 0.0, day_w_sent_sum / np.maximum(day_w_sum, 1e-6), 0.0)
+        var_s = np.where(
+            day_art_cnt >= 2,
+            np.maximum(day_w_sent2_sum / np.maximum(day_w_sum, 1e-6) - mean_s * mean_s, 0.0),
+            0.0,
+        )
+        sent_disp = np.sqrt(var_s).astype(np.float32)
+        net_pos_neg = np.where(
+            day_w_sum > 0.0, (day_w_pos - day_w_neg) / np.maximum(day_w_sum, 1e-6), 0.0
+        ).astype(np.float32)
+        mega_log_cnt = np.log1p(mega_wcnt)
+        mega_sent = np.where(
+            mega_wcnt > 0.0, mega_wsent / np.maximum(mega_wcnt, 1e-6), 0.0
+        ).astype(np.float32)
+        blocks.append(
+            np.stack(
+                [breadth_pct, weighted_breadth, sent_disp, net_pos_neg, mega_log_cnt, mega_sent],
+                axis=1,
+            )
+        )
+
+        # Block 5: delta_mlp dense signals (9 ch)
+        blocks.append(self._compute_delta_mlp_channels(n_days, asset_weights))
 
         if (
             self.include_market_context
