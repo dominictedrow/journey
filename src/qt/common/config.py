@@ -1632,6 +1632,10 @@ class VoteCnn1Cfg(_Strict):
     row_order: Literal["family", "correlation"] = "family"
     row_mode: Literal["cross_section", "full"] = "cross_section"
     conv_dim: Literal[1, 2] = 2
+    temporal_1d: bool = False
+    drop_constant_families: list[str] = Field(default_factory=list)
+    scaler_mode: Literal["pixel", "per_row"] = "pixel"
+    warmup_frac: float = Field(default=0.0, ge=0.0, le=0.5)
     class_weight_mode: Literal["none", "balanced", "sqrt_balanced"] = "none"
     focal_gamma: float = Field(default=0.0, ge=0.0)
     directional_loss_weight: float = Field(default=0.0, ge=0.0)
@@ -1669,12 +1673,19 @@ class VoteCnn2Cfg(_Strict):
     channels: list[int] = Field(min_length=1)
     kernel: int = Field(ge=1)
     pool: int = Field(ge=1)
-    activation: Literal["gelu", "relu", "tanh"] = "gelu"
+    activation: Literal["gelu", "relu", "tanh", "silu", "mish"] = "gelu"
     init: Literal["xavier_normal", "kaiming_normal"] = "xavier_normal"
     spp_levels: list[int] = Field(min_length=1)
     use_spp: bool = True
     vocab_top_k: int = Field(ge=1)
+    min_df: int = Field(default=1, ge=1)
     include_crypto_rows: bool = True
+    separate_market_models: bool = False
+    use_article_text_keywords: bool = False
+    temporal_1d: bool = False
+    include_market_context: bool = False
+    scaler_mode: Literal["pixel", "per_channel_log1p", "per_row"] = "pixel"
+    warmup_frac: float = Field(default=0.0, ge=0.0, le=0.5)
     class_weight_mode: Literal["none", "balanced", "sqrt_balanced"] = "none"
     focal_gamma: float = Field(default=0.0, ge=0.0)
     directional_loss_weight: float = Field(default=0.0, ge=0.0)

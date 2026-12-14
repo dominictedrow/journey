@@ -31,8 +31,8 @@ slots:                      # ten slots (Stage B3 adds delta_mlp); kind = releva
   llm:                { kind: llm, seeds: 1, gpu: 0 }                       # Stage B2: 2-expert article-level MoE
   delta_mlp:          { kind: delta, seeds: 1, gpu: 0, lr: 1.0e-3, max_epochs: 25, patience: 5, dropout: 0.15 }  # Stage B3: standalone Δ MLP
   mlp:                { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }  # compact cross_section (~5k dims) on 5070
-  cnn1:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0, accum_steps: 1, max_epochs: 30, patience: 5, weight_decay: 5.0e-2 }  # EXP-025: stronger WD + split equity/crypto
-  cnn2:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0, compile: "off" }  # symbolic SPP shapes trigger Inductor LoweringException
+  cnn1:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0, lr: 3.0e-4, dropout: 0.3, accum_steps: 1, max_epochs: 30, patience: 6, weight_decay: 5.0e-2, compile: "off" }  # EXP-027: 1D temporal ResNet CNN + warmup/cosine
+  cnn2:               { kind: vote, seeds: 3, calibration: temperature, gpu: 0, lr: 3.0e-4, dropout: 0.3, max_epochs: 30, patience: 6, weight_decay: 5.0e-2, compile: "off" }  # EXP-027b: 1D temporal news + market context CNN
   transformer:        { kind: vote, seeds: 3, calibration: temperature, gpu: 0, compile: "off" }  # variable digest lengths trigger Inductor AssertionError/recompiles
   polymarket:         { kind: vote, seeds: 3, calibration: temperature, gpu: 0 }  # compact cross_section + poly branch on 5070
   meta:               { kind: meta, seeds: 3, calibration: isotonic, gpu: 0, lr: 3.0e-4, dropout: 0.25, weight_decay: 5.0e-2 }  # Wave 4: 3L x 128d + warmup/cosine
@@ -185,16 +185,20 @@ votes:
     micro_batch: 16
   cnn1:
     window_days: 32            # shortened 64 -> 32 per Dom (D-089) for practical training time
-    channels: [64, 128, 256, 512]  # Stage B4: 2x scale (1.77M -> 7.06M params)
+    channels: [128, 256, 256, 512]  # EXP-027: 1D temporal ResNet CNN channels
     kernel: 3
     pool: 2
     activation: silu           # Stage B4: silu/mish smooth non-monotonic activations
     init: xavier_normal
     spp_levels: [1, 2, 4]
-    use_spp: true
+    use_spp: false             # EXP-027: global avg+max pool over time (removes 5.5M SPP head bloat)
     row_order: family          # family | correlation (EXP-005)
     row_mode: cross_section    # cross_section (D-090) | full
-    conv_dim: 2                # 2 | 1 (EXP-005)
+    conv_dim: 1                # EXP-027: 1D temporal convolution along W=32 days
+    temporal_1d: true          # EXP-027: mix all H features jointly at each timestep via 1x1 stem + residual 1D convs
+    drop_constant_families: [xs_rank, xs_sector_rank]  # EXP-027: strip 410 constant cross-sectional rank rows
+    scaler_mode: per_row       # EXP-027: per-feature (1, H, 1) scaling instead of per-lag (1, H, W)
+    warmup_frac: 0.1           # EXP-027: linear warmup + cosine LR decay
     class_weight_mode: sqrt_balanced  # Stage B4: gentler sqrt inverse-freq weighting vs over-penalized balanced
     focal_gamma: 1.5           # Stage B4: focal modulation to recover log_loss without flat collapse
     directional_loss_weight: 0.25
@@ -218,22 +222,29 @@ votes:
     min_news_months: 6
     micro_batch: 8
   cnn2:
-    window_days: 5
-    channels: [32, 64, 128, 256]
+    window_days: 16            # EXP-027b: 16-session 1D temporal news + context window
+    channels: [128, 256, 256, 512]  # EXP-027b: 1D temporal residual CNN channels (matches vote_cnn1@6)
     kernel: 3
     pool: 2
-    activation: gelu
+    activation: silu
     init: xavier_normal
     spp_levels: [1, 2, 4]
-    use_spp: true
-    vocab_top_k: 500
+    use_spp: false             # global avg+max pool over time
+    vocab_top_k: 128           # top 128 chi2 keywords x 3 daily stats (count, sent, tfidf) + sector stats + market context
+    min_df: 5                  # prune hapax terms before chi2 selection
     include_crypto_rows: true
-    class_weight_mode: sqrt_balanced  # EXP-025: focal + sqrt_balanced + directional loss only
+    separate_market_models: true       # dedicated equity & crypto 1D temporal models & vocabs
+    use_article_text_keywords: true    # clean financial/crypto keywords + 8-K items + merged articles.tickers
+    temporal_1d: true          # EXP-027b: 1D temporal residual CNN over (F_news + F_ctx, W=16)
+    include_market_context: true       # condition news time series on market price/vol/macro context
+    scaler_mode: per_row       # per-feature (F, 1) scaling over (B, W)
+    warmup_frac: 0.1           # linear warmup + cosine LR decay
+    class_weight_mode: sqrt_balanced
     focal_gamma: 1.5
     directional_loss_weight: 0.25
-    aux_ret_loss_weight: 0.35  # EXP-026: continuous vol-scaled return aux head (Huber)
+    aux_ret_loss_weight: 0.35
     min_news_months: 6
-    micro_batch: 8
+    micro_batch: 32
   polymarket:
     window_days: 5
     hidden: 256
@@ -263,7 +274,7 @@ meta:
   align_to_oof_votes: true     # Wave 4: drop pre-OOF years (2016-2020) when votes are all neutral
   compact_include_xs: true     # EXP-026: retain _xs / _xs_sec cross-sectional features in --compact
   compact_include_adj_delta: true  # EXP-026: append (adj_asset - raw_asset) delta_mlp news deltas
-  drop_vote_slots: [cnn1, cnn2]  # EXP-026: keep positive-IC v2 vote slots (mlp, polymarket, transformer)
+  drop_vote_slots: [cnn2]      # EXP-027: include vote_cnn1@6 (+0.0360 IC); keep all 4 positive-IC vote slots (mlp, polymarket, transformer, cnn1)
   isotonic_eps: 0.02           # Wave 4: smooth calibrated probs away from exact 0.0 / 1.0
   screened_only_equities: true
   crypto_bypass_screen: true

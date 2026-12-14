@@ -73,9 +73,11 @@ from qt.models.votes.cnn2 import (
     ArticleDigestRecord,
     AssetMeta,
     ClosedKeywordVocab,
+    Cnn2Temporal1dDataset,
     Cnn2VoteDataset,
     VoteCnn2,
     order_cnn2_assets,
+    order_cnn2_market_assets,
     train_cnn2_seeds,
 )
 from qt.models.votes.data import (
@@ -88,6 +90,7 @@ from qt.models.votes.data import (
 )
 from qt.models.votes.eval import evaluate_oof_votes, write_live_votes, write_oof_votes
 from qt.models.votes.mlp import MlpVoteDataset, VoteMlp
+from qt.models.votes.news_keywords import extract_article_keywords
 from qt.models.votes.polymarket import (
     DAYS_PER_MONTH,
     PolymarketVoteDataset,
@@ -205,8 +208,14 @@ def _load_raw_digests(
     min_asof: datetime | None = None,
     max_asof: datetime | None = None,
     max_asof_exclusive: datetime | None = None,
+    use_article_text_keywords: bool = False,
 ) -> list[_RawDigestRow]:
-    """Load PIT ``article_digest`` rows joined to ``articles.released_at``."""
+    """Load PIT ``article_digest`` rows joined to ``articles.released_at``.
+
+    When ``use_article_text_keywords=True``, merges ground-truth ``articles.tickers`` with
+    ``article_digest.tickers`` and extracts clean, stopword/boilerplate-free keywords + 8-K item
+    codes from ``articles.title`` and ``articles.body``.
+    """
     clauses: list[str] = []
     params: list[Any] = []
     if llm_model is not None and llm_version is not None:
@@ -223,6 +232,69 @@ def _load_raw_digests(
         params.append(max_asof_exclusive)
 
     where_sql = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+    if use_article_text_keywords:
+        # Disable parallel gather to avoid Docker /dev/shm exhaustion when dual-GPU workers
+        # load 100k+ article bodies concurrently; sort the compact extracted rows in Python.
+        conn.execute("SET max_parallel_workers_per_gather = 0")
+        sql = (
+            "SELECT a.released_at, d.article_id, d.tickers, a.tickers, d.keywords, d.sentiment, "
+            "d.event_type, a.source, a.title, LEFT(COALESCE(a.body, ''), 12000) "
+            "FROM article_digest d JOIN articles a USING (article_id) "
+            f"{where_sql}"
+        )
+        rows = conn.execute(sql, tuple(params) if params else None).fetchall()
+        extracted_rows: list[tuple[datetime, int, _RawDigestRow]] = []
+        for (
+            released_at,
+            article_id,
+            d_tickers,
+            a_tickers,
+            d_keywords,
+            sentiment,
+            event_type,
+            source,
+            title,
+            body,
+        ) in rows:
+            di = _panel_day_for_released(panel, released_at)
+            if di < 0:
+                continue
+            merged_tickers = tuple(
+                dict.fromkeys(
+                    [
+                        *(str(t) for t in (d_tickers or ()) if t),
+                        *(str(t) for t in (a_tickers or ()) if t),
+                    ]
+                )
+            )
+            ev_str = str(event_type or "other")
+            extracted = extract_article_keywords(
+                str(title or ""),
+                str(body or ""),
+                str(source or ""),
+                event_type=ev_str,
+            )
+            if not extracted:
+                extracted = tuple(
+                    str(k).strip() for k in (d_keywords or ()) if k and str(k).strip()
+                )
+            extracted_rows.append(
+                (
+                    released_at,
+                    int(article_id),
+                    _RawDigestRow(
+                        released_at=released_at,
+                        day_idx=di,
+                        tickers=merged_tickers,
+                        keywords=extracted,
+                        sentiment=float(sentiment),
+                        event_type=ev_str,
+                    ),
+                )
+            )
+        extracted_rows.sort(key=lambda r: (r[0], r[1]))
+        return [r[2] for r in extracted_rows]
+
     sql = (
         "SELECT a.released_at, d.tickers, d.keywords, d.sentiment, d.event_type "
         "FROM article_digest d JOIN articles a USING (article_id) "
@@ -230,7 +302,7 @@ def _load_raw_digests(
     )
     rows = conn.execute(sql, tuple(params) if params else None).fetchall()
 
-    out: list[_RawDigestRow] = []
+    out = []
     for released_at, tickers, keywords, sentiment, event_type in rows:
         di = _panel_day_for_released(panel, released_at)
         if di < 0:
@@ -462,7 +534,12 @@ def _prepare_cnn1_market_fold(
     row_perm: np.ndarray | None = None
     if cfg.row_mode == "cross_section" and cs_tables is not None:
         fit_days = np.unique(day_indices[fit_row_indices])
-        active_cols = active_market_row_indices(cs_tables[market][0], fit_days)
+        active_cols = active_market_row_indices(
+            cs_tables[market][0],
+            fit_days,
+            specs=cs_tables[market][1],
+            drop_families=tuple(getattr(cfg, "drop_constant_families", ())),
+        )
         if len(active_cols) > 0:
             row_perm = active_cols
     elif cfg.row_order == "correlation":
@@ -480,19 +557,146 @@ def _prepare_cnn1_market_fold(
         cs_tables=cs_tables,
         include_market_flag=False,
     )
+    n_rows = ds.n_rows
     return _FoldArtifacts(
         dataset=ds,
-        build_model=lambda: VoteCnn1(2, cfg, dropout=dropout),
+        build_model=lambda: VoteCnn1(2, cfg, dropout=dropout, n_rows=n_rows),
         meta_extra={
             "in_channels": 2,
+            "n_rows": n_rows,
             "window_days": cfg.window_days,
             "row_order": cfg.row_order,
             "row_mode": cfg.row_mode,
             "separate_market_models": True,
+            "scaler_mode": str(getattr(cfg, "scaler_mode", "pixel")),
+            "warmup_frac": float(getattr(cfg, "warmup_frac", 0.0)),
             "class_weight_mode": str(getattr(cfg, "class_weight_mode", "none")),
             "directional_loss_weight": float(getattr(cfg, "directional_loss_weight", 0.0)),
         },
         row_perm=row_perm,
+    )
+
+
+def _prepare_cnn2_market_fold(
+    cfg: VoteCnn2Cfg,
+    panel: VotePanel,
+    day_indices: np.ndarray,
+    markets: Sequence[str],
+    fit_row_indices: np.ndarray,
+    market: str,
+    dropout: float,
+    aux: dict[str, Any],
+    *,
+    targets_y: np.ndarray | None = None,
+) -> _FoldArtifacts:
+    """Build a dedicated single-market CNN #2 dataset, PIT vocab, and model (EXP-027)."""
+    ordered_assets: list[AssetMeta] = aux["ordered_assets_by_market"][market]
+    records_by_day: dict[int, list[ArticleDigestRecord]] = aux["records_by_day_by_market"][market]
+    fit_days = {int(d) for d in day_indices[fit_row_indices]}
+    fit_records = [
+        rec
+        for d in sorted(fit_days)
+        for rec in records_by_day.get(d, ())
+        if rec.asset_ids and rec.keywords
+    ]
+
+    fit_y: np.ndarray | None = None
+    if targets_y is not None and fit_records:
+        day_y: dict[int, int] = {}
+        for ri in fit_row_indices:
+            r_i = int(ri)
+            day_y[int(day_indices[r_i])] = int(targets_y[r_i])
+        aligned_recs: list[ArticleDigestRecord] = []
+        aligned_y: list[int] = []
+        for rec in fit_records:
+            yi_opt = day_y.get(rec.day_idx)
+            if yi_opt is not None:
+                aligned_recs.append(rec)
+                aligned_y.append(yi_opt)
+        if aligned_recs:
+            fit_records = aligned_recs
+            fit_y = np.asarray(aligned_y, dtype=np.int64)
+
+    min_df = int(getattr(cfg, "min_df", 1))
+    vocab = ClosedKeywordVocab.fit(fit_records, top_k=cfg.vocab_top_k, y=fit_y, min_df=min_df)
+    if len(vocab) == 0 and min_df > 1:
+        vocab = ClosedKeywordVocab.fit(fit_records, top_k=cfg.vocab_top_k, y=fit_y, min_df=1)
+    if len(vocab) == 0:
+        raise _EmptyNewsFoldError(
+            f"cnn2 {market!r} fit fold has no closed-vocab keywords in article_digest"
+        )
+
+    temporal_1d = bool(getattr(cfg, "temporal_1d", False))
+    include_ctx = bool(getattr(cfg, "include_market_context", False))
+    if temporal_1d:
+        ds: StreamingDataset = Cnn2Temporal1dDataset(
+            vocab=vocab,
+            ordered_assets=ordered_assets,
+            records_by_day=records_by_day,
+            day_indices=day_indices,
+            markets=markets,
+            window_days=cfg.window_days,
+            panel=panel,
+            include_market_context=include_ctx,
+            market=market,
+        )
+        n_feat = ds.n_features
+
+        def _build_1d() -> nn.Module:
+            return VoteCnn2(
+                in_channels=CNN2_NUM_CHANNELS,
+                cfg=cfg,
+                dropout=dropout,
+                include_market_flag=False,
+                n_features=n_feat,
+            )
+
+        build_fn: Callable[[], nn.Module] = _build_1d
+    else:
+        log1p_ch = str(getattr(cfg, "scaler_mode", "pixel")) == "per_channel_log1p"
+        ds = Cnn2VoteDataset(
+            vocab=vocab,
+            ordered_assets=ordered_assets,
+            records_by_day=records_by_day,
+            day_indices=day_indices,
+            markets=markets,
+            window_days=cfg.window_days,
+            log1p_count_channels=log1p_ch,
+        )
+        n_feat = 0
+
+        def _build_2d() -> nn.Module:
+            return VoteCnn2(
+                in_channels=CNN2_NUM_CHANNELS,
+                cfg=cfg,
+                dropout=dropout,
+                include_market_flag=False,
+            )
+
+        build_fn = _build_2d
+    return _FoldArtifacts(
+        dataset=ds,
+        build_model=build_fn,
+        meta_extra={
+            "in_channels": CNN2_NUM_CHANNELS,
+            "n_features": n_feat,
+            "temporal_1d": temporal_1d,
+            "include_market_context": include_ctx,
+            "window_days": cfg.window_days,
+            "separate_market_models": True,
+            "use_article_text_keywords": bool(getattr(cfg, "use_article_text_keywords", False)),
+            "scaler_mode": str(getattr(cfg, "scaler_mode", "pixel")),
+            "ordered_assets": [
+                {
+                    "asset_id": a.asset_id,
+                    "ticker": a.ticker,
+                    "asset_class": a.asset_class,
+                    "gics_sector": a.gics_sector,
+                }
+                for a in ordered_assets
+            ],
+        },
+        cnn2_vocab=vocab,
     )
 
 
@@ -588,15 +792,19 @@ def _prepare_fold(
             row_mode=cfg.row_mode,
             cs_tables=cs_tables,
         )
+        n_rows = ds.n_rows
         return _FoldArtifacts(
             dataset=ds,
-            build_model=lambda: VoteCnn1(3, cfg, dropout=dropout),
+            build_model=lambda: VoteCnn1(3, cfg, dropout=dropout, n_rows=n_rows),
             meta_extra={
                 "in_channels": 3,
+                "n_rows": n_rows,
                 "window_days": cfg.window_days,
                 "row_order": cfg.row_order,
                 "row_mode": cfg.row_mode,
                 "has_row_perm": row_perm is not None,
+                "scaler_mode": str(getattr(cfg, "scaler_mode", "pixel")),
+                "warmup_frac": float(getattr(cfg, "warmup_frac", 0.0)),
                 "class_weight_mode": str(getattr(cfg, "class_weight_mode", "none")),
                 "directional_loss_weight": float(getattr(cfg, "directional_loss_weight", 0.0)),
             },
@@ -740,11 +948,15 @@ def _prepare_fold(
                 fit_records = aligned_recs
                 fit_y = np.asarray(aligned_y, dtype=np.int64)
 
-        vocab = ClosedKeywordVocab.fit(fit_records, top_k=cfg.vocab_top_k, y=fit_y)
+        min_df = int(getattr(cfg, "min_df", 1))
+        vocab = ClosedKeywordVocab.fit(fit_records, top_k=cfg.vocab_top_k, y=fit_y, min_df=min_df)
+        if len(vocab) == 0 and min_df > 1:
+            vocab = ClosedKeywordVocab.fit(fit_records, top_k=cfg.vocab_top_k, y=fit_y, min_df=1)
         if len(vocab) == 0:
             raise _EmptyNewsFoldError(
                 "cnn2 fit fold has no closed-vocab keywords in article_digest"
             )
+        log1p_ch = str(getattr(cfg, "scaler_mode", "pixel")) == "per_channel_log1p"
         ds = Cnn2VoteDataset(
             vocab=vocab,
             ordered_assets=ordered_assets,
@@ -752,6 +964,7 @@ def _prepare_fold(
             day_indices=day_indices,
             markets=markets,
             window_days=cfg.window_days,
+            log1p_count_channels=log1p_ch,
         )
         return _FoldArtifacts(
             dataset=ds,
@@ -761,6 +974,8 @@ def _prepare_fold(
             meta_extra={
                 "in_channels": CNN2_NUM_CHANNELS,
                 "window_days": cfg.window_days,
+                "use_article_text_keywords": bool(getattr(cfg, "use_article_text_keywords", False)),
+                "scaler_mode": str(getattr(cfg, "scaler_mode", "pixel")),
                 "ordered_assets": [
                     {
                         "asset_id": a.asset_id,
@@ -848,12 +1063,14 @@ def fit_slot(
             if llm_version_override is not None
             else _resolve_llm_model_version(conn)
         )
+        use_text_kw = slot == "cnn2" and bool(getattr(cfg, "use_article_text_keywords", False))
         raw_digests = _load_raw_digests(
             conn,
             panel,
             llm_model=llm_pin[0] if llm_pin is not None else None,
             llm_version=llm_pin[1] if llm_pin is not None else None,
             max_asof_exclusive=holdout_cutoff_utc,
+            use_article_text_keywords=use_text_kw,
         )
         digest_dates = [r.released_at for r in raw_digests]
         meets, span_months = check_news_history_months(digest_dates, cfg.min_news_months)
@@ -872,6 +1089,13 @@ def fit_slot(
             ticker_map = _ticker_to_asset_id(ordered_assets)
             aux["ordered_assets"] = ordered_assets
             aux["records_by_day"] = _digests_to_cnn2_records(raw_digests, ticker_map)
+            if bool(getattr(cfg, "separate_market_models", False)):
+                by_mkt_assets = {mkt: order_cnn2_market_assets(metas, mkt) for mkt in MARKETS}
+                aux["ordered_assets_by_market"] = by_mkt_assets
+                aux["records_by_day_by_market"] = {
+                    mkt: _digests_to_cnn2_records(raw_digests, _ticker_to_asset_id(m_assets))
+                    for mkt, m_assets in by_mkt_assets.items()
+                }
 
     folds = list(walk_forward(targets.decision, targets.known, val_cfg))
     if not folds:
@@ -928,7 +1152,16 @@ def fit_slot(
             dir_w = float(getattr(cfg, "directional_loss_weight", 0.0))
             focal_g = float(getattr(cfg, "focal_gamma", 0.0))
             aux_w = float(getattr(cfg, "aux_ret_loss_weight", 0.0))
-            if cw_mode != "none" or dir_w > 0.0 or focal_g > 0.0 or aux_w > 0.0:
+            sc_mode = str(getattr(cfg, "scaler_mode", "pixel"))
+            wf = float(getattr(cfg, "warmup_frac", 0.0))
+            if (
+                cw_mode != "none"
+                or dir_w > 0.0
+                or focal_g > 0.0
+                or aux_w > 0.0
+                or sc_mode != "pixel"
+                or wf > 0.0
+            ):
                 return train_cnn1_seeds(
                     art.build_model,
                     art.dataset,
@@ -944,6 +1177,8 @@ def fit_slot(
                     focal_gamma=focal_g,
                     y_cont=targets.y_cont,
                     aux_ret_loss_weight=aux_w,
+                    scaler_mode=sc_mode,
+                    warmup_frac=wf,
                     resources_cfg=res_cfg,
                 )
         elif slot == "cnn2":
@@ -951,7 +1186,16 @@ def fit_slot(
             dir_w = float(getattr(cfg, "directional_loss_weight", 0.0))
             focal_g = float(getattr(cfg, "focal_gamma", 0.0))
             aux_w = float(getattr(cfg, "aux_ret_loss_weight", 0.0))
-            if cw_mode != "none" or dir_w > 0.0 or focal_g > 0.0 or aux_w > 0.0:
+            sc_mode = str(getattr(cfg, "scaler_mode", "pixel"))
+            wf = float(getattr(cfg, "warmup_frac", 0.0))
+            if (
+                cw_mode != "none"
+                or dir_w > 0.0
+                or focal_g > 0.0
+                or aux_w > 0.0
+                or sc_mode != "pixel"
+                or wf > 0.0
+            ):
                 return train_cnn2_seeds(
                     art.build_model,
                     art.dataset,
@@ -967,6 +1211,8 @@ def fit_slot(
                     focal_gamma=focal_g,
                     y_cont=targets.y_cont,
                     aux_ret_loss_weight=aux_w,
+                    scaler_mode=sc_mode,
+                    warmup_frac=wf,
                     resources_cfg=res_cfg,
                 )
         elif slot == "transformer":
@@ -1041,6 +1287,65 @@ def fit_slot(
                 gc.collect()
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
+            tmp_ckpt = fold_ckpt.with_name(fold_ckpt.name + f".tmp{os.getpid()}.npy")
+            np.save(tmp_ckpt, preds)
+            tmp_ckpt.replace(fold_ckpt)
+            print(
+                f"vote_fold_done slot={slot} fold={fold_pos}/{len(folds)} "
+                f"id={fold.id} n_test={len(fold.test_idx)} pid={os.getpid()} split_mkt=True",
+                flush=True,
+            )
+            return preds
+        if slot == "cnn2" and bool(getattr(cfg, "separate_market_models", False)):
+            assert isinstance(cfg, VoteCnn2Cfg)
+            preds = np.full((len(fold.test_idx), 3), 1.0 / 3.0, dtype=np.float64)
+            mkt_arr = np.asarray(targets.markets)
+            trained_any = False
+            for m_idx, mkt in enumerate(MARKETS):
+                mkt_inner = _filter_inner_by_market(inner, targets.markets, mkt)
+                test_local = np.flatnonzero(mkt_arr[fold.test_idx] == mkt)
+                if len(mkt_inner.fit) == 0 or len(test_local) == 0:
+                    continue
+                try:
+                    mkt_art = _prepare_cnn2_market_fold(
+                        cfg,
+                        panel,
+                        targets.day_indices,
+                        targets.markets,
+                        mkt_inner.fit,
+                        mkt,
+                        ms.dropout,
+                        aux,
+                        targets_y=targets.y,
+                    )
+                except _EmptyNewsFoldError:
+                    continue
+                trained_any = True
+                fits = _train_seeds(
+                    mkt_art,
+                    mkt_inner,
+                    base_seed=(fold.id * 2 + m_idx) * ms.seeds,
+                )
+                mkt_preds = predict_streaming_ensemble(
+                    fits, mkt_art.dataset, fold.test_idx[test_local], micro_batch
+                )
+                preds[test_local] = mkt_preds
+                del fits, mkt_art
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            if not trained_any:
+                log.warning(
+                    "vote_fold_skipped_empty_news",
+                    extra={"slot": slot, "fold_id": fold.id, "reason": "empty_news_both_markets"},
+                )
+                fold_queue.mark_skipped(fold.id, "empty_news_both_markets")
+                print(
+                    f"vote_fold_skipped slot={slot} fold={fold_pos}/{len(folds)} "
+                    f"id={fold.id} reason=empty_news",
+                    flush=True,
+                )
+                return None
             tmp_ckpt = fold_ckpt.with_name(fold_ckpt.name + f".tmp{os.getpid()}.npy")
             np.save(tmp_ckpt, preds)
             tmp_ckpt.replace(fold_ckpt)
@@ -1200,6 +1505,7 @@ def fit_slot(
         val_cfg.holdout,
     )
     separate_cnn1 = slot == "cnn1" and bool(getattr(cfg, "separate_market_models", False))
+    separate_cnn2 = slot == "cnn2" and bool(getattr(cfg, "separate_market_models", False))
     conf = {
         "slot": slot,
         "slot_cfg": cfg.model_dump(mode="json"),
@@ -1232,12 +1538,14 @@ def fit_slot(
         n_oof = write_oof_votes(conn, model_name, version, oof_rows)
 
         market_row_perms: dict[str, bool] = {}
+        market_n_rows: dict[str, int] = {}
         n_final_seeds = 0
         for mkt, (mkt_art, mkt_seed_fits) in market_fits.items():
             mkt_dir = out_dir / mkt
             for k, fit in enumerate(mkt_seed_fits):
                 fit.save(mkt_dir / f"seed_{k}")
             n_final_seeds = len(mkt_seed_fits)
+            market_n_rows[mkt] = int(mkt_art.meta_extra.get("n_rows", 0))
             if mkt_art.row_perm is not None:
                 _atomic_save_npy(mkt_dir / "row_perm.npy", mkt_art.row_perm)
                 market_row_perms[mkt] = True
@@ -1263,9 +1571,76 @@ def fit_slot(
             "row_mode": cfg.row_mode,
             "separate_market_models": True,
             "market_row_perms": market_row_perms,
+            "market_n_rows": market_n_rows,
+            "scaler_mode": str(getattr(cfg, "scaler_mode", "pixel")),
+            "warmup_frac": float(getattr(cfg, "warmup_frac", 0.0)),
             "class_weight_mode": str(getattr(cfg, "class_weight_mode", "none")),
             "directional_loss_weight": float(getattr(cfg, "directional_loss_weight", 0.0)),
         }
+        _atomic_write_json(out_dir / "artifact_meta.json", artifact_meta)
+    elif separate_cnn2:
+        assert isinstance(cfg, VoteCnn2Cfg)
+        cnn2_market_fits: dict[str, tuple[_FoldArtifacts, list[FittedStreaming]]] = {}
+        for m_idx, mkt in enumerate(MARKETS):
+            mkt_inner = _filter_inner_by_market(final_inner, targets.markets, mkt)
+            if len(mkt_inner.fit) == 0:
+                raise RuntimeError(f"cnn2 separate_market_models has 0 fit rows for {mkt!r}")
+            mkt_art = _prepare_cnn2_market_fold(
+                cfg,
+                panel,
+                targets.day_indices,
+                targets.markets,
+                mkt_inner.fit,
+                mkt,
+                ms.dropout,
+                aux,
+                targets_y=targets.y,
+            )
+            mkt_seed_fits = _train_seeds(mkt_art, mkt_inner, base_seed=m_idx * ms.seeds)
+            cnn2_market_fits[mkt] = (mkt_art, mkt_seed_fits)
+
+        out_dir = registry.register(conn, model_name, version, slot, conf, {}, metrics, root=root)
+        n_oof = write_oof_votes(conn, model_name, version, oof_rows)
+
+        market_ordered_assets: dict[str, list[dict[str, Any]]] = {}
+        market_n_features: dict[str, int] = {}
+        n_final_seeds = 0
+        for mkt, (mkt_art, mkt_seed_fits) in cnn2_market_fits.items():
+            mkt_dir = out_dir / mkt
+            for k, fit in enumerate(mkt_seed_fits):
+                fit.save(mkt_dir / f"seed_{k}")
+            n_final_seeds = len(mkt_seed_fits)
+            if mkt_art.cnn2_vocab is not None:
+                mkt_art.cnn2_vocab.save(mkt_dir / "vocab.json")
+            market_ordered_assets[mkt] = list(mkt_art.meta_extra["ordered_assets"])
+            market_n_features[mkt] = int(mkt_art.meta_extra.get("n_features", 0))
+        del cnn2_market_fits
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+        artifact_meta = {
+            "slot": slot,
+            "model": model_name,
+            "version": version,
+            "n_seeds": n_final_seeds,
+            "use_scaler": use_scaler,
+            "micro_batch": micro_batch,
+            "dropout": float(ms.dropout),
+            "cfg": cfg.model_dump(mode="json"),
+            "in_channels": CNN2_NUM_CHANNELS,
+            "window_days": cfg.window_days,
+            "temporal_1d": bool(getattr(cfg, "temporal_1d", False)),
+            "include_market_context": bool(getattr(cfg, "include_market_context", False)),
+            "separate_market_models": True,
+            "use_article_text_keywords": bool(getattr(cfg, "use_article_text_keywords", False)),
+            "scaler_mode": str(getattr(cfg, "scaler_mode", "pixel")),
+            "market_ordered_assets": market_ordered_assets,
+            "market_n_features": market_n_features,
+        }
+        if llm_pin is not None:
+            artifact_meta["llm_model"] = llm_pin[0]
+            artifact_meta["llm_version"] = llm_pin[1]
         _atomic_write_json(out_dir / "artifact_meta.json", artifact_meta)
     else:
         final_art = _prepare_fold(
@@ -1342,7 +1717,13 @@ def _build_model_from_meta(slot: str, meta: dict[str, Any]) -> nn.Module:
     if slot == "mlp":
         return VoteMlp(int(meta["in_dim"]), VoteMlpCfg.model_validate(raw_cfg), dropout=0.0)
     if slot == "cnn1":
-        return VoteCnn1(int(meta["in_channels"]), VoteCnn1Cfg.model_validate(raw_cfg), dropout=0.0)
+        n_rows_val = meta.get("n_rows")
+        return VoteCnn1(
+            int(meta["in_channels"]),
+            VoteCnn1Cfg.model_validate(raw_cfg),
+            dropout=0.0,
+            n_rows=None if n_rows_val is None else int(n_rows_val),
+        )
     if slot == "polymarket":
         return VotePolymarket(
             int(meta["in_dim"]),
@@ -1360,10 +1741,13 @@ def _build_model_from_meta(slot: str, meta: dict[str, Any]) -> nn.Module:
             dropout=0.0,
         )
     if slot == "cnn2":
+        n_feat_val = meta.get("n_features")
         return VoteCnn2(
             in_channels=int(meta["in_channels"]),
             cfg=VoteCnn2Cfg.model_validate(raw_cfg),
             dropout=0.0,
+            include_market_flag=not bool(meta.get("separate_market_models", False)),
+            n_features=None if n_feat_val is None else int(n_feat_val),
         )
     raise ValueError(f"unsupported vote slot {slot!r}")
 
@@ -1462,7 +1846,9 @@ def score_slot(
                     cs_tables=cs_tables,
                     include_market_flag=False,
                 )
-                mkt_fits = _load_ensemble(mkt_dir, slot, meta)
+                mkt_meta = dict(meta)
+                mkt_meta["n_rows"] = (meta.get("market_n_rows") or {}).get(mkt, mkt_ds.n_rows)
+                mkt_fits = _load_ensemble(mkt_dir, slot, mkt_meta)
                 mkt_probs = predict_streaming_ensemble(
                     mkt_fits,
                     mkt_ds,
@@ -1548,6 +1934,85 @@ def score_slot(
             digest_len_bucket=int(meta.get("digest_len_bucket", 1)),
         )
     elif slot == "cnn2":
+        llm_model = meta.get("llm_model")
+        llm_version = meta.get("llm_version")
+        if llm_model is None or llm_version is None:
+            resolved = _resolve_llm_model_version(conn)
+            if resolved is not None:
+                llm_model, llm_version = resolved
+        temporal_1d = bool(meta.get("temporal_1d", False))
+        include_ctx = bool(meta.get("include_market_context", False))
+        min_idx = max(0, day_idx - (2 * window_days + 5 if temporal_1d else window_days))
+        min_asof = pd.Timestamp(panel.dates[min_idx]).tz_localize("UTC").to_pydatetime()
+        use_text_kw = bool(meta.get("use_article_text_keywords", False))
+        log1p_ch = str(meta.get("scaler_mode", "pixel")) == "per_channel_log1p"
+        raw_digests = _load_raw_digests(
+            conn,
+            panel,
+            llm_model=llm_model,
+            llm_version=llm_version,
+            min_asof=min_asof,
+            max_asof=asof,
+            use_article_text_keywords=use_text_kw,
+        )
+        if meta.get("separate_market_models"):
+            probs_by_market = {}
+            mkt_assets_map = meta.get("market_ordered_assets") or {}
+            mkt_n_feat_map = meta.get("market_n_features") or {}
+            for mkt in markets:
+                mkt_dir = model_path / mkt
+                vocab = ClosedKeywordVocab.load(mkt_dir / "vocab.json")
+                ordered_assets = [
+                    AssetMeta(
+                        asset_id=int(a["asset_id"]),
+                        ticker=str(a["ticker"]),
+                        asset_class=str(a["asset_class"]),
+                        gics_sector=a.get("gics_sector"),
+                    )
+                    for a in mkt_assets_map[mkt]
+                ]
+                records_by_day = _digests_to_cnn2_records(
+                    raw_digests, _ticker_to_asset_id(ordered_assets)
+                )
+                if temporal_1d:
+                    mkt_ds: StreamingDataset = Cnn2Temporal1dDataset(
+                        vocab=vocab,
+                        ordered_assets=ordered_assets,
+                        records_by_day=records_by_day,
+                        day_indices=np.array([day_idx], dtype=np.int64),
+                        markets=[mkt],
+                        window_days=window_days,
+                        panel=panel,
+                        include_market_context=include_ctx,
+                        market=mkt,
+                    )
+                else:
+                    mkt_ds = Cnn2VoteDataset(
+                        vocab=vocab,
+                        ordered_assets=ordered_assets,
+                        records_by_day=records_by_day,
+                        day_indices=np.array([day_idx], dtype=np.int64),
+                        markets=[mkt],
+                        window_days=window_days,
+                        log1p_count_channels=log1p_ch,
+                    )
+                mkt_meta = dict(meta)
+                if temporal_1d:
+                    mkt_meta["n_features"] = mkt_n_feat_map.get(mkt, mkt_ds.n_features)
+                mkt_fits = _load_ensemble(mkt_dir, slot, mkt_meta)
+                mkt_probs = predict_streaming_ensemble(
+                    mkt_fits,
+                    mkt_ds,
+                    np.array([0], dtype=np.int64),
+                    batch_size=1,
+                )
+                probs_by_market[mkt] = (
+                    float(mkt_probs[0, 0]),
+                    float(mkt_probs[0, 1]),
+                    float(mkt_probs[0, 2]),
+                )
+            return write_live_votes(conn, run_id, asof, model_name, version, probs_by_market)
+
         vocab = ClosedKeywordVocab.load(model_path / "vocab.json")
         ordered_assets = [
             AssetMeta(
@@ -1558,22 +2023,6 @@ def score_slot(
             )
             for a in meta["ordered_assets"]
         ]
-        llm_model = meta.get("llm_model")
-        llm_version = meta.get("llm_version")
-        if llm_model is None or llm_version is None:
-            resolved = _resolve_llm_model_version(conn)
-            if resolved is not None:
-                llm_model, llm_version = resolved
-        min_idx = max(0, day_idx - window_days)
-        min_asof = pd.Timestamp(panel.dates[min_idx]).tz_localize("UTC").to_pydatetime()
-        raw_digests = _load_raw_digests(
-            conn,
-            panel,
-            llm_model=llm_model,
-            llm_version=llm_version,
-            min_asof=min_asof,
-            max_asof=asof,
-        )
         records_by_day = _digests_to_cnn2_records(raw_digests, _ticker_to_asset_id(ordered_assets))
         dataset = Cnn2VoteDataset(
             vocab=vocab,
@@ -1582,6 +2031,7 @@ def score_slot(
             day_indices=day_indices,
             markets=markets,
             window_days=window_days,
+            log1p_count_channels=log1p_ch,
         )
     else:
         raise ValueError(f"unsupported vote slot {slot!r}")

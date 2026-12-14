@@ -4,7 +4,30 @@
 
 ---
 
-## CURRENT CHECKPOINT: v34 / 2026-12-13 (Session 30, EXP-026 — `labels.version = 2`, 2016–2020 crypto backfill, aux heads & positive-IC `vote_transformer@4` + `meta_learner@7`)
+## CURRENT CHECKPOINT: v35 / 2026-12-13 (Session 31, EXP-027 — 1D Temporal ResNet `vote_cnn1@6` activated, `vote_cnn2@5/@6`, `meta_learner@8`)
+
+| | |
+|---|---|
+| **Phase** | **EXP-027 COMPLETE (D-095):** Verified the live paper model chain (`slots.run_chain`, 790/790 finite `meta_scores`, 3m 10s), diagnosed & fixed `vote_cnn1` and `vote_cnn2` structural bottlenecks, and upgraded both to 1D Temporal Residual CNNs. **`vote_cnn1@6` achieved first-ever positive OOF IC on both markets (`+0.0360` overall, `+0.0376` eq, `+0.0387` cr, eq LL `1.0778 < 1.0833` prior, ECE `0.0143`) and was activated off `stub_cnn1@1` (now 8 / 10 live trained models, 4 / 5 vote slots positive IC).** `vote_cnn2@5` (`-0.0441`) and `@6` (`-0.0345`) improved density & IC but remained negative — kept on `stub_cnn2@1`. Retrained `meta_learner@8` (`drop_vote_slots: [cnn2]`, 4 votes): lower LL (`0.7042` vs `0.7077`) and Brier (`0.2546` vs `0.2553`), lower Spearman IC (`+0.0005` vs `+0.0102`) — kept `meta_learner@7` active pending Dom's call. |
+| **Last session** | S31 ([handoff](docs/handoffs/2026-12-13_s31_exp027_1d_cnns.md)) |
+| **DB / Live** | Migrations through **018**. Scheduler restarted (`\quant_trader\scheduler`). **Active paper slots (8 trained + 2 stubs):** `svm_relevance@1`, `llm_news@2`, `delta_mlp@1`, `vote_mlp@4`, **`vote_cnn1@6`**, `vote_polymarket@4`, `vote_transformer@4`, `meta_learner@7`; stubs: `stub_cnn2@1`, `stub_market_transformer@1` (`market_transformer@3` waiting on 300 paper fills). |
+| **Git** | `EXP-026` pushed (`e382c13`). `EXP-027` code, 2 new test suites (`test_vote_cnn1_temporal.py`, `test_vote_cnn2_upgrade.py`), `D-095`, and `EXP-027` docs committed cleanly on `vibe/quant_trader` — not pushed yet (needs Dom's OK). |
+
+### Next exact task
+1. **Meta & Push check (Dom):** Decide whether to keep `meta_learner@7` (`+0.0102` IC, `0.7077` LL) active or switch to `meta_learner@8` (`+0.0005` IC, `0.7042` LL), and OK pushing `EXP-027` on `vibe/quant_trader` to `origin`.
+2. **Monitor live paper run:** Confirm the next daily `rules_daily` / model chain run includes newly active `vote_cnn1@6`.
+3. **Operational carry-overs:** Market-hours (`10:00–15:15 ET`) `$1` live smoke test (`QT_LIVE_SMOKE=1 python -m pytest tests/test_live_smoke.py -s`); confirm first `exec_preopen` with equity holdings (D-075).
+
+### Open questions for Dom
+- [ ] Keep `meta_learner@7` active (`+0.0102` IC) or activate `meta_learner@8` (`0.7042` LL)?
+- [ ] Push `EXP-027` commit on `vibe/quant_trader` to `origin`?
+- [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; crypto volume source
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v34 / 2026-12-13 (Session 30, EXP-026 — `labels.version = 2`, 2016–2020 crypto backfill, aux heads & positive-IC `vote_transformer@4` + `meta_learner@7`)
 
 | | |
 |---|---|
