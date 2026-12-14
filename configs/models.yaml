@@ -222,21 +222,27 @@ votes:
     min_news_months: 6
     micro_batch: 8
   cnn2:
-    window_days: 16            # EXP-027b: 16-session 1D temporal news + context window
-    channels: [128, 256, 256, 512]  # EXP-027b: 1D temporal residual CNN channels (matches vote_cnn1@6)
+    window_days: 16            # EXP-028: 16-session 1D temporal structured-event + delta_mlp news window
+    channels: [128, 256, 256, 512]  # 1D temporal residual CNN channels (matches vote_cnn1@6)
     kernel: 3
     pool: 2
     activation: silu
     init: xavier_normal
     spp_levels: [1, 2, 4]
     use_spp: false             # global avg+max pool over time
-    vocab_top_k: 128           # top 128 chi2 keywords x 3 daily stats (count, sent, tfidf) + sector stats + market context
-    min_df: 5                  # prune hapax terms before chi2 selection
+    vocab_top_k: 128           # used only in legacy keywords mode
+    min_df: 5                  # used only in legacy keywords mode
     include_crypto_rows: true
-    separate_market_models: true       # dedicated equity & crypto 1D temporal models & vocabs
-    use_article_text_keywords: true    # clean financial/crypto keywords + 8-K items + merged articles.tickers
-    temporal_1d: true          # EXP-027b: 1D temporal residual CNN over (F_news + F_ctx, W=16)
-    include_market_context: true       # condition news time series on market price/vol/macro context
+    separate_market_models: true       # dedicated equity & crypto 1D temporal models
+    use_article_text_keywords: false   # EXP-028: structured_events extracts 8-K item codes directly (0 chi2 keywords)
+    temporal_1d: true          # 1D temporal residual CNN over (F_news, W=16)
+    feature_mode: structured_events    # EXP-028: 11 events + 10 8-K items + sector z20 + breadth/megacap + delta_mlp
+    weight_lookback_days: 21   # PIT trailing 21d ADV weighting
+    weight_power: 0.75         # sublinear ADV^0.75 importance exponent
+    weight_clip_min: 0.1
+    weight_clip_max: 15.0
+    intensity_z_window: 20     # causal 20-day rolling intensity z-score window
+    include_market_context: false      # EXP-028: pure orthogonal news/event model (no macro clone of cnn1)
     scaler_mode: per_row       # per-feature (F, 1) scaling over (B, W)
     warmup_frac: 0.1           # linear warmup + cosine LR decay
     class_weight_mode: sqrt_balanced
@@ -274,7 +280,7 @@ meta:
   align_to_oof_votes: true     # Wave 4: drop pre-OOF years (2016-2020) when votes are all neutral
   compact_include_xs: true     # EXP-026: retain _xs / _xs_sec cross-sectional features in --compact
   compact_include_adj_delta: true  # EXP-026: append (adj_asset - raw_asset) delta_mlp news deltas
-  drop_vote_slots: [cnn2]      # EXP-027: include vote_cnn1@6 (+0.0360 IC); keep all 4 positive-IC vote slots (mlp, polymarket, transformer, cnn1)
+  drop_vote_slots: []          # EXP-028: all 5 vote slots positive IC (mlp, polymarket, transformer, cnn1, cnn2)
   isotonic_eps: 0.02           # Wave 4: smooth calibrated probs away from exact 0.0 / 1.0
   screened_only_equities: true
   crypto_bypass_screen: true

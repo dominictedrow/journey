@@ -450,3 +450,201 @@ def test_vote_cnn2_temporal_1d_end_to_end() -> None:
     assert logits.shape == (4, 3)
     assert aux.shape == (4,)
     assert torch.isfinite(logits).all() and torch.isfinite(aux).all()
+
+
+def test_compute_pit_asset_weights_strict_causality_and_megacap() -> None:
+    from qt.models.votes.cnn2 import _causal_rolling_zscore, compute_pit_asset_weights
+
+    n_t, n_a = 30, 10
+    dv = np.full((n_t, n_a), 1.0e8, dtype=np.float32)
+    dv[:, 0] = 1.0e10  # mega-cap
+    dv[:, 9] = 1.0e6   # small-cap
+    mask = np.ones(n_a, dtype=bool)
+
+    w1, mc1 = compute_pit_asset_weights(
+        dv, mask, lookback_days=21, power=0.75, clip_min=0.1, clip_max=15.0
+    )
+    assert w1.shape == (n_t, n_a)
+    assert mc1.shape == (n_t, n_a)
+    assert np.all(w1 >= 0.1) and np.all(w1 <= 15.0)
+    assert float(w1[25, 0]) > float(w1[25, 1]) > float(w1[25, 9])
+    assert bool(mc1[25, 0]) is True
+    assert bool(mc1[25, 9]) is False
+
+    # Strict PIT guard: mutating future dollar volume at t >= 15 must not alter t < 15.
+    dv_future = dv.copy()
+    dv_future[15:, 9] = 1.0e12
+    w2, mc2 = compute_pit_asset_weights(
+        dv_future, mask, lookback_days=21, power=0.75, clip_min=0.1, clip_max=15.0
+    )
+    np.testing.assert_array_equal(w1[:15], w2[:15])
+    np.testing.assert_array_equal(mc1[:15], mc2[:15])
+
+    # Strict PIT guard on causal rolling z-score.
+    seq = np.linspace(0.1, 2.0, 30, dtype=np.float32).reshape(30, 1)
+    z1 = _causal_rolling_zscore(seq, window=10)
+    seq_future = seq.copy()
+    seq_future[12:, :] = 999.0
+    z2 = _causal_rolling_zscore(seq_future, window=10)
+    np.testing.assert_array_equal(z1[:12], z2[:12])
+
+
+def test_cnn2_structured_event_dataset_shapes_weights_delta_and_1d_forward() -> None:
+    from qt.models.votes.cnn2 import (
+        Cnn2StructuredEventDataset,
+        compute_pit_asset_weights,
+    )
+    from qt.models.votes.data import VotePanel
+    from qt.models.votes.news_keywords import extract_8k_item_codes
+
+    assert extract_8k_item_codes(
+        "ACME 8-K Item 2.02 Results", "Item 5.02 Departure of Directors", "edgar_8k"
+    ) == ("2.02", "5.02")
+    assert extract_8k_item_codes("BTC rallies", "Item 2.02", "crypto_archive") == ()
+
+    sectors = [
+        "Communication Services",
+        "Consumer Discretionary",
+        "Consumer Staples",
+        "Energy",
+        "Financials",
+        "Health Care",
+        "Industrials",
+        "Information Technology",
+        "Materials",
+        "Real Estate",
+        "Utilities",
+    ]
+    eq_metas = [
+        AssetMeta(asset_id=i + 1, ticker=f"EQ{i:02d}", asset_class="equity", gics_sector=sec)
+        for i, sec in enumerate(sectors)
+    ]
+    cr_metas = [
+        AssetMeta(asset_id=101, ticker="BTC/USD", asset_class="crypto", gics_sector=None),
+        AssetMeta(asset_id=102, ticker="ETH/USD", asset_class="crypto", gics_sector=None),
+        AssetMeta(asset_id=103, ticker="SOL/USD", asset_class="crypto", gics_sector=None),
+    ]
+    all_metas = eq_metas + cr_metas
+    n_t, n_a, n_fa, n_fm = 40, len(all_metas), 4, 3
+
+    dates = np.array(
+        [np.datetime64("2025-01-01") + np.timedelta64(d, "D") for d in range(n_t)],
+        dtype="datetime64[ns]",
+    )
+    rng = np.random.default_rng(123)
+    raw_asset = rng.normal(0.0, 1.0, size=(n_t, n_a, n_fa)).astype(np.float32)
+    adj_asset = raw_asset + 0.25
+    raw_market = rng.normal(0.0, 1.0, size=(n_t, n_fm)).astype(np.float32)
+    adj_market = raw_market - 0.15
+    news_meta = np.zeros((n_t, n_a, 3), dtype=np.float32)
+    news_meta[:, 0, :] = [0.8, 1.0, 1.0]
+    news_meta[:, 11, :] = [0.6, 0.5, 1.0]
+
+    panel = VotePanel(
+        dates=dates,
+        asset_ids=np.array([a.asset_id for a in all_metas], dtype=np.int64),
+        asset_features=[f"af_{i}" for i in range(n_fa)],
+        market_features=[f"mf_{i}" for i in range(n_fm)],
+        feature_families={f"af_{i}": "tech" for i in range(n_fa)},
+        raw_asset=raw_asset,
+        adj_asset=adj_asset,
+        raw_market=raw_market,
+        adj_market=adj_market,
+        news_meta=news_meta,
+        asset_classes=[a.asset_class for a in all_metas],
+    )
+
+    dv = np.full((n_t, n_a), 1.0e8, dtype=np.float32)
+    dv[:, 0] = 2.0e10   # mega-cap equity
+    dv[:, 11] = 5.0e10  # mega-cap crypto (BTC)
+    eq_w, eq_mc = compute_pit_asset_weights(dv, panel.market_asset_mask("equity"))
+    cr_w, cr_mc = compute_pit_asset_weights(dv, panel.market_asset_mask("crypto"))
+
+    eq_recs: dict[int, list[ArticleDigestRecord]] = {}
+    cr_recs: dict[int, list[ArticleDigestRecord]] = {}
+    for d in range(n_t):
+        eq_recs[d] = [
+            ArticleDigestRecord(
+                day_idx=d,
+                asset_ids=[1 if d % 2 == 0 else 2],
+                keywords=[],
+                sentiment=0.75 if d % 2 == 0 else -0.4,
+                event_type="earnings" if d % 2 == 0 else "guidance",
+                item_codes=("2.02",) if d % 2 == 0 else ("7.01",),
+            )
+        ]
+        cr_recs[d] = [
+            ArticleDigestRecord(
+                day_idx=d,
+                asset_ids=[101 if d % 2 == 0 else 103],
+                keywords=[],
+                sentiment=0.6 if d % 2 == 0 else -0.3,
+                event_type="protocol_upgrade" if d % 2 == 0 else "regulation",
+            )
+        ]
+
+    days = np.arange(16, n_t, dtype=np.int64)
+    ds_eq = Cnn2StructuredEventDataset(
+        ordered_assets=order_cnn2_market_assets(all_metas, "equity"),
+        records_by_day=eq_recs,
+        day_indices=days,
+        markets=["equity"] * len(days),
+        window_days=16,
+        panel=panel,
+        asset_weights=eq_w,
+        is_megacap=eq_mc,
+        market="equity",
+        include_market_context=False,
+    )
+    ds_cr = Cnn2StructuredEventDataset(
+        ordered_assets=order_cnn2_market_assets(all_metas, "crypto"),
+        records_by_day=cr_recs,
+        day_indices=days,
+        markets=["crypto"] * len(days),
+        window_days=16,
+        panel=panel,
+        asset_weights=cr_w,
+        is_megacap=cr_mc,
+        market="crypto",
+        include_market_context=False,
+    )
+
+    # Exact channel counts: 33 + 20 + 60 + 6 + 9 = 128 (equity), 33 + 0 + 5 + 6 + 9 = 53 (crypto).
+    assert ds_eq.n_features == 128
+    assert ds_cr.n_features == 53
+
+    # Verify delta_mlp channels (last 9 channels) are finite and non-zero.
+    assert np.all(np.isfinite(ds_eq._daily_mat[:, -9:]))
+    assert float(np.abs(ds_eq._daily_mat[:, -9:]).sum()) > 0.0
+    # Verify mega-cap pulse channel is strictly higher on mega-cap news days than non-mega days.
+    assert float(ds_eq._daily_mat[20, -11]) > float(ds_eq._daily_mat[21, -11])
+
+    b_eq = ds_eq.get_batch(np.arange(4, dtype=np.int64))
+    b_cr = ds_cr.get_batch(np.arange(4, dtype=np.int64))
+    assert b_eq["x"].shape == (4, 128, 16)
+    assert b_cr["x"].shape == (4, 53, 16)
+
+    scaler_eq = fit_cnn2_scaler(ds_eq, np.arange(len(days), dtype=np.int64), 8, "per_row")
+    assert scaler_eq.mean.shape == (128, 1)
+    assert scaler_eq.std.shape == (128, 1)
+
+    cfg = _tiny_cnn2_cfg(
+        activation="silu",
+        use_spp=False,
+        temporal_1d=True,
+        feature_mode="structured_events",
+        include_market_context=False,
+        scaler_mode="per_row",
+        warmup_frac=0.1,
+    )
+    model_eq = VoteCnn2(
+        in_channels=CNN2_NUM_CHANNELS,
+        cfg=cfg,
+        dropout=0.1,
+        include_market_flag=False,
+        n_features=ds_eq.n_features,
+    )
+    logits, aux = model_eq(b_eq["x"], return_aux=True)
+    assert logits.shape == (4, 3)
+    assert aux.shape == (4,)
+    assert torch.isfinite(logits).all() and torch.isfinite(aux).all()
