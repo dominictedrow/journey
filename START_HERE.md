@@ -4,26 +4,38 @@
 
 ---
 
-## CURRENT CHECKPOINT: v36 / 2026-12-14 (Session 32, EXP-028 — `vote_cnn2@7` salvaged & activated, 9 / 10 live trained models, 5 / 5 positive-IC vote models)
+## CURRENT CHECKPOINT: v37 / 2026-12-14 (Session 33 — **10 / 10 Live Trained Models on Paper**, Objective Shift to Model Quality & System Extension)
+
+| | |
+|---|---|
+| **Phase** | **10 / 10 LIVE TRAINED MODELS MILESTONE (D-097):** Verified `market_transformer@3` with a 2025 pre-holdout fill-rate-matched comparison vs `q70` (`n = 280,904`: tied on equity at matched `63.39%` fill `-71.79` vs `-72.31 bps`, while cleanly hitting the `70%` target fill rate at `71.49%` eq / `74.30%` cr) and a live `pricing.py` + `limit_price_for_order` smoke check (`AAPL` & `BTC/USD`, buy & sell, 0 fallbacks, ~250ms/order). **Activated `market_transformer@3` off `stub_market_transformer@1` — all 10 / 10 model slots are now live with trained models (zero stubs remaining).** **New objective:** shift from unblocking stubs to **improving model quality even further and extending the system where appropriate**. |
+| **Last session** | S33 ([handoff](docs/handoffs/2026-12-14_s33_all_10_models_live.md)) |
+| **DB / Live** | Migrations through **018**. Scheduler running (`\quant_trader\scheduler`). **Active paper slots (10 / 10 trained, 0 stubs):** `svm_relevance@1`, `llm_news@2`, `delta_mlp@1`, `vote_mlp@4`, `vote_cnn1@6`, `vote_cnn2@7`, `vote_transformer@4`, `vote_polymarket@4`, `meta_learner@7`, **`market_transformer@3`**. |
+| **Git** | Branch `vibe/quant_trader` (`a05714c` + S33 docs update for `D-097` / 10-of-10 live milestone). |
+
+### Next exact task
+1. **Model quality upgrades & system extensions (new primary focus):** Prioritize the highest-leverage quality improvements across the live 10-model stack (e.g., `meta_learner` cross-sectional IC & 5-vote fusion, `market_transformer` Stage 2 once real paper fills + L2 accumulate, `vote_transformer` / `vote_cnn2` crypto edge, or new alpha/data extensions).
+2. **Verify full 10/10 live cycle:** Confirm tonight's `18:10 ET` `rules_daily` / `slots.run_chain` run and tomorrow's `09:45 ET` `exec_place` using `market_transformer@3` live limit pricing.
+3. **Operational carry-overs:** Market-hours (`10:00–15:15 ET`) `$1` live smoke test (`QT_LIVE_SMOKE=1 python -m pytest tests/test_live_smoke.py -s`); confirm first `exec_preopen` with equity holdings (D-075).
+
+### Open questions for Dom
+- [ ] Which model quality upgrade or system extension do we want to tackle first?
+- [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; crypto volume source
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v36 / 2026-12-14 (Session 32, EXP-028 — `vote_cnn2@7` salvaged & activated, 9 / 10 live trained models, 5 / 5 positive-IC vote models)
 
 | | |
 |---|---|
 | **Phase** | **EXP-028 COMPLETE (D-096):** Replaced `vote_cnn2`'s overfitting χ² bag-of-words + macro clone with fixed structured events (`11` event types, `10` SEC 8-K item buckets, sector causal `z20`, breadth/mega-cap pulse, `9` `delta_mlp` dense channels; `128` eq / `53` cr, `include_market_context: false`) weighted by strictly causal PIT `ADV_21d` (`raw_prices` `1d`, `ADV^0.75`, top-10% mega-cap flag). **`vote_cnn2@7` flipped from `-0.0345` to `+0.0229` overall IC (`+0.0345` equity, `+0.0072` crypto, dir acc `54.8%` eq / `52.4%` cr, ECE `0.0169` eq) and was activated off `stub_cnn2@1` — bringing us to 9 / 10 live trained models and 5 / 5 positive-IC vote models.** Verified live `score_slot(cnn2@7)` in `9.76s`. Retrained `meta_learner@9` (`drop_vote_slots: []`, all 5 votes): `+0.0010` IC / `0.2861` Huber — kept stronger **`meta_learner@7`** (`+0.0102` IC / `0.2846` Huber) active while all 5 live vote models feed `rules_daily` consensus & `RISK_DISAGREE` directly. |
 | **Last session** | S32 ([handoff](docs/handoffs/2026-12-14_s32_exp028_cnn2_structured_events.md)) |
 | **DB / Live** | Migrations through **018**. Scheduler restarted (`\quant_trader\scheduler`). **Active paper slots (9 trained + 1 stub):** `svm_relevance@1`, `llm_news@2`, `delta_mlp@1`, `vote_mlp@4`, `vote_cnn1@6`, **`vote_cnn2@7`**, `vote_polymarket@4`, `vote_transformer@4`, `meta_learner@7`; stub: `stub_market_transformer@1` (`market_transformer@3` waiting on `min_paper_fills: 300`). |
-| **Git** | `EXP-028` code, PIT/shape unit tests, `D-096`, `EXP-028` docs, and S32 handoff committed and pushed on `vibe/quant_trader` (`ruff check .` + targeted `pytest` green). |
-
-### Next exact task
-1. **Watch full 9/10 live system in action:** Verify tonight's `18:10 ET` `rules_daily` / `slots.run_chain` run produces live votes from all 5 trained vote models (`vote_mlp@4`, `vote_cnn1@6`, `vote_cnn2@7`, `vote_transformer@4`, `vote_polymarket@4`) + `meta_learner@7`.
-2. **Accumulate paper fills toward `min_paper_fills: 300`** to unlock `market_transformer` off its stub (the final 10/10 slot).
-3. **Operational carry-overs:** Market-hours (`10:00–15:15 ET`) `$1` live smoke test (`QT_LIVE_SMOKE=1 python -m pytest tests/test_live_smoke.py -s`); confirm first `exec_preopen` with equity holdings (D-075).
-
-### Open questions for Dom
-- [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; crypto volume source
+| **Git** | `EXP-028` committed (`a05714c`) and pushed to `origin/vibe/quant_trader`. |
 
 ---
-
-## Prior checkpoints
 
 ## CHECKPOINT: v35 / 2026-12-13 (Session 31, EXP-027 — 1D Temporal ResNet `vote_cnn1@6` activated, `vote_cnn2@5/@6`, `meta_learner@8`)
 
