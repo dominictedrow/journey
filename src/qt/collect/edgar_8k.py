@@ -131,6 +131,8 @@ class Edgar8kCollector(EdgarFactsCollector):
         budget, stored, failed_docs, failed = k.max_filings_per_run, 0, 0, {}
         pending = 0
         for cik, tickers in rows:
+            if budget <= 0:
+                break
             cik10 = str(cik).zfill(10)
             try:
                 sub = self._get(ctx, cfg.submissions_url.format(cik=cik10))

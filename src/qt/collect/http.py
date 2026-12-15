@@ -27,7 +27,8 @@ from qt.common.config import HttpCfg
 
 log = logging.getLogger("qt.collect.http")
 
-RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504, 520, 521, 522, 524})
+RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530})
+_RATE_LIMITER_PRUNE_THRESHOLD = 500
 
 
 class HttpError(RuntimeError):
@@ -63,6 +64,8 @@ class HostRateLimiter:
     def wait(self, host: str) -> None:
         with self._lock:
             now = self._clock()
+            if len(self._next) > _RATE_LIMITER_PRUNE_THRESHOLD:
+                self._next = {h: ts for h, ts in self._next.items() if ts >= now}
             slot = max(now, self._next.get(host, now))
             self._next[host] = slot + self.interval(host)
         delay = slot - now
@@ -123,7 +126,10 @@ class HttpClient:
         return min(d, self.cfg.backoff_max_s)
 
     def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
-        req = self._client.build_request(method, url, **kwargs)
+        try:
+            req = self._client.build_request(method, url, **kwargs)
+        except (httpx.HTTPError, httpx.InvalidURL) as e:
+            raise HttpError(f"{method} {url} failed ({type(e).__name__}: {e})") from e
         where = safe_url(req.url)
         attempts = self.cfg.retries + 1
         last: str = ""
@@ -134,6 +140,8 @@ class HttpClient:
                 resp = self._client.send(req)
             except httpx.TransportError as e:
                 last = f"{type(e).__name__}"
+            except (httpx.HTTPError, httpx.InvalidURL) as e:
+                raise HttpError(f"{method} {where} failed ({type(e).__name__}: {e})") from e
             else:
                 if resp.status_code < 400:
                     if attempt > 1:
@@ -149,6 +157,9 @@ class HttpClient:
                 ra = _retry_after(resp)
                 if ra is not None:
                     delay = min(ra, self.cfg.backoff_max_s)
+            finally:
+                if self._client.cookies:
+                    self._client.cookies.clear()
             if attempt == attempts:
                 break
             self._sleep(delay if delay is not None else self.backoff(attempt))

@@ -109,21 +109,23 @@ class StreamingScaler:
     def _device_stats(self, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
         stats = self._dev_cache.get(device)
         if stats is None:
-            mean_t = torch.as_tensor(self.mean, dtype=torch.float32, device=device)
-            std_t = torch.as_tensor(self.std, dtype=torch.float32, device=device)
+            with torch.inference_mode(False), torch.no_grad():
+                mean_t = torch.as_tensor(self.mean, dtype=torch.float32, device=device)
+                std_t = torch.as_tensor(self.std, dtype=torch.float32, device=device)
             stats = (mean_t, std_t)
             self._dev_cache[device] = stats
         return stats
+
+    def clear_device_cache(self) -> None:
+        """Release cached per-device mean/std tensors so GPU VRAM can be reclaimed."""
+        self._dev_cache.clear()
 
     def transform_tensor(
         self, x: torch.Tensor, device: torch.device | None = None
     ) -> torch.Tensor:
         dev = device if device is not None else x.device
         if x.device != dev:
-            if dev.type == "cuda" and x.device.type == "cpu":
-                x = x.pin_memory().to(dev, non_blocking=True)
-            else:
-                x = x.to(dev)
+            x = x.to(dev)
         mean, std = self._device_stats(dev)
         z = (x.float() - mean) / std
         return torch.nan_to_num(z, nan=0.0, posinf=0.0, neginf=0.0)
@@ -149,8 +151,6 @@ def _default_extract(batch: Any) -> np.ndarray:
 
 def _to_device(batch: Any, dev: torch.device) -> Any:
     if isinstance(batch, torch.Tensor):
-        if dev.type == "cuda" and batch.device.type == "cpu":
-            return batch.pin_memory().to(dev, non_blocking=True)
         return batch.to(dev)
     if isinstance(batch, dict):
         return {k: _to_device(v, dev) for k, v in batch.items()}
@@ -191,7 +191,7 @@ def _maybe_compile_streaming(
         else contextlib.nullcontext
     )
     try:
-        cm = torch.compile(model)
+        cm = torch.compile(model, dynamic=True)
         with cast():
             _forward_model(cm, probe).float().sum().backward()
         model.zero_grad(set_to_none=True)
@@ -241,6 +241,8 @@ class FittedStreaming:
         finally:
             if was_cpu:
                 self.model.to("cpu")
+                if self.scaler is not None:
+                    self.scaler.clear_device_cache()
                 if dev.type == "cuda":
                     torch.cuda.empty_cache()
         if not chunks:
@@ -373,6 +375,8 @@ def train_streaming_one(
         model.load_state_dict({k: v.to(dev) for k, v in best_state.items()})
         del best_state
     del opt, fwd
+    if compiled:
+        torch._dynamo.reset()
     fitted = FittedStreaming(
         model=model,
         scaler=scaler,
@@ -387,6 +391,8 @@ def train_streaming_one(
     # Offload finished seed to CPU so multi-seed ensembles don't stack weights in VRAM.
     if dev.type == "cuda":
         fitted.model.to("cpu")
+        if fitted.scaler is not None:
+            fitted.scaler.clear_device_cache()
         gc.collect()
         torch.cuda.empty_cache()
     return fitted

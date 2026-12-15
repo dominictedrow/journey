@@ -21,7 +21,7 @@ import bisect
 import logging
 import math
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -995,6 +995,9 @@ class MetaScaler:
 
     mean: np.ndarray  # (F,) float32
     std: np.ndarray  # (F,) float32
+    _dev_cache: dict[torch.device, tuple[torch.Tensor, torch.Tensor]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     @classmethod
     def fit_days(cls, dataset: MetaDayDataset, fit_indices: np.ndarray) -> MetaScaler:
@@ -1036,10 +1039,23 @@ class MetaScaler:
         mean = np.where(np.isfinite(mean), mean, 0.0)
         return cls(mean=mean.astype(np.float32), std=std.astype(np.float32))
 
+    def _device_stats(self, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        stats = self._dev_cache.get(device)
+        if stats is None:
+            with torch.inference_mode(False), torch.no_grad():
+                mean_t = torch.as_tensor(self.mean, dtype=torch.float32, device=device)
+                std_t = torch.as_tensor(self.std, dtype=torch.float32, device=device)
+            stats = (mean_t, std_t)
+            self._dev_cache[device] = stats
+        return stats
+
+    def clear_device_cache(self) -> None:
+        """Release cached per-device mean/std tensors so GPU VRAM can be reclaimed."""
+        self._dev_cache.clear()
+
     def transform_tensor(self, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         """Standardize ``(B, N, F)``, replace NaNs with 0, and zero out padded tokens."""
-        mean = torch.as_tensor(self.mean, dtype=torch.float32, device=x.device)
-        std = torch.as_tensor(self.std, dtype=torch.float32, device=x.device)
+        mean, std = self._device_stats(x.device)
         z = (x.float() - mean) / std
         z = torch.nan_to_num(z, nan=0.0, posinf=0.0, neginf=0.0)
         return z * mask.to(dtype=torch.bool).unsqueeze(-1).to(dtype=z.dtype)

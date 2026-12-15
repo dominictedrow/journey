@@ -94,10 +94,17 @@ class Alpaca:
             guard = min(guard, stop.astimezone(UTC))
         return guard.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    def _paged(self, url: str, params: dict[str, Any]) -> dict[str, list[Bar]]:
+    def _paged(
+        self, url: str, params: dict[str, Any], *, max_pages: int = 500
+    ) -> dict[str, list[Bar]]:
         out: dict[str, list[Bar]] = {}
-        token = None
+        token: str | None = None
+        seen_tokens: set[str] = set()
+        pages = 0
         while True:
+            pages += 1
+            if pages > max_pages:
+                raise RuntimeError(f"Alpaca pagination exceeded {max_pages} pages for {url}")
             q = dict(params, limit=self.cfg.page_limit)
             if token:
                 q["page_token"] = token
@@ -107,6 +114,9 @@ class Alpaca:
             token = j.get("next_page_token")
             if not token:
                 return out
+            if token in seen_tokens:
+                raise RuntimeError(f"Alpaca pagination repeated page_token {token!r} for {url}")
+            seen_tokens.add(token)
 
     def stock_bars(
         self, symbol: str, start: date, end: date | None = None, adjustment: str = "raw"
@@ -143,20 +153,35 @@ class Alpaca:
 
     # ------------------------------------------------------------ corporate actions
     def corporate_actions(
-        self, symbols: list[str], start: date, end: date, limit: int = 1000
+        self,
+        symbols: list[str],
+        start: date,
+        end: date,
+        limit: int = 1000,
+        *,
+        max_pages: int = 500,
     ) -> list[tuple[str, dict[str, Any]]]:
         """``(type, record)`` for every corporate action of ``symbols`` with a date in range
         (``cash_dividends``, ``forward_splits``, ``reverse_splits``, ``name_changes``, ...)."""
         out: list[tuple[str, dict[str, Any]]] = []
-        token = None
+        token: str | None = None
+        seen_tokens: set[str] = set()
+        pages = 0
+        url = f"{self.cfg.data_url}/v1/corporate-actions"
         while True:
+            pages += 1
+            if pages > max_pages:
+                raise RuntimeError(f"Alpaca pagination exceeded {max_pages} pages for {url}")
             q: dict[str, Any] = {"symbols": ",".join(symbols), "start": start.isoformat(),
                                  "end": end.isoformat(), "limit": limit}  # fmt: skip
             if token:
                 q["page_token"] = token
-            j = self._get(f"{self.cfg.data_url}/v1/corporate-actions", **q)
+            j = self._get(url, **q)
             for kind, recs in (j.get("corporate_actions") or {}).items():
                 out += [(kind, r) for r in recs]
             token = j.get("next_page_token")
             if not token:
                 return out
+            if token in seen_tokens:
+                raise RuntimeError(f"Alpaca pagination repeated page_token {token!r} for {url}")
+            seen_tokens.add(token)

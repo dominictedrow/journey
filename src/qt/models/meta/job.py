@@ -20,7 +20,7 @@ import os
 import sys
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +42,7 @@ from qt.models.meta.data import (
     MetaDayDataset,
     MetaDaySample,
     MetaScaler,
+    RegimeRow,
     build_day_sample,
     build_meta_dataset_from_db,
     collate_meta_days,
@@ -49,8 +50,6 @@ from qt.models.meta.data import (
     load_digest_events,
     load_live_votes,
     load_reconciled_portfolio_weights,
-    load_regime_rows,
-    load_universe_weekly,
     select_compact_asset_feature_indices,
 )
 from qt.models.meta.model import MetaLearner, meta_composite_loss
@@ -60,7 +59,12 @@ from qt.models.train.device import DevicePlan, detect
 from qt.models.train.parallel import FoldWorkQueue, parse_gpu_list, run_worker_processes
 from qt.models.train.resources import check_start
 from qt.models.train.split import Inner, inner_split
-from qt.models.votes.data import VotePanel, open_vote_panel
+from qt.models.votes.data import (
+    VotePanel,
+    build_live_vote_panel_from_db,
+    open_vote_panel,
+    panel_is_fresh_for,
+)
 from qt.validation.holdout import check_training, in_holdout
 from qt.validation.splits import walk_forward
 
@@ -989,6 +993,52 @@ def load_meta_artifacts(
     return seeds, calibrator, meta
 
 
+def _load_latest_universe_weekly(
+    conn: psycopg.Connection,
+    max_week: date,
+) -> dict[date, set[int]]:
+    """Load only the newest ``universe_weekly`` snapshot ``<= max_week`` for live scoring."""
+    wk_row = conn.execute(
+        "SELECT week FROM universe_weekly "
+        "WHERE tier_eligible = true AND week <= %s "
+        "ORDER BY week DESC LIMIT 1",
+        (max_week,),
+    ).fetchone()
+    if wk_row is None or wk_row[0] is None:
+        return {}
+    latest_week = wk_row[0]
+    rows = conn.execute(
+        "SELECT asset_id FROM universe_weekly "
+        "WHERE tier_eligible = true AND week = %s ORDER BY asset_id",
+        (latest_week,),
+    ).fetchall()
+    return {latest_week: {int(r[0]) for r in rows}}
+
+
+def _load_latest_regime_row(
+    conn: psycopg.Connection,
+    max_asof: datetime,
+) -> RegimeRow | None:
+    """Load only the single latest ``regime`` row ``<= max_asof`` for live scoring."""
+    row = conn.execute(
+        "SELECT asof, hmm_calm, hmm_normal, hmm_stress, quadrant "
+        "FROM regime WHERE asof <= %s "
+        "ORDER BY asof DESC, regime_version DESC LIMIT 1",
+        (max_asof,),
+    ).fetchone()
+    if row is None:
+        return None
+    r_asof, calm, norm, stress, quad = row
+    r_asof_utc = r_asof.replace(tzinfo=UTC) if r_asof.tzinfo is None else r_asof.astimezone(UTC)
+    return RegimeRow(
+        asof=r_asof_utc,
+        hmm_calm=float(calm) if calm is not None else float("nan"),
+        hmm_normal=float(norm) if norm is not None else float("nan"),
+        hmm_stress=float(stress) if stress is not None else float("nan"),
+        quadrant=None if quad is None else str(quad),
+    )
+
+
 def score_day(
     conn: psycopg.Connection,
     settings: Settings,
@@ -1013,7 +1063,17 @@ def score_day(
     events = list(meta.get("events", settings.config.models.llm.events))
 
     resolved_panel = resolve_panel_dir(settings, panel_dir)
-    p = panel if panel is not None else open_vote_panel(resolved_panel)
+    if panel is not None:
+        p = panel
+    elif (resolved_panel / "meta.json").exists():
+        disk_panel = open_vote_panel(resolved_panel)
+        p = (
+            disk_panel
+            if panel_is_fresh_for(disk_panel, asof)
+            else build_live_vote_panel_from_db(conn, settings, asof, reference_dir=resolved_panel)
+        )
+    else:
+        p = build_live_vote_panel_from_db(conn, settings, asof, reference_dir=resolved_panel)
     day_idx = p.day_index(asof)
     if day_idx < 0:
         raise RuntimeError(f"vote panel has no data <= {asof.isoformat()} for meta scoring")
@@ -1023,9 +1083,8 @@ def score_day(
     votes_for_day = {(v.slot, v.market): v for v in live_votes}
 
     asof_utc = asof.replace(tzinfo=UTC) if asof.tzinfo is None else asof.astimezone(UTC)
-    universe_weekly = load_universe_weekly(conn, max_week=asof_utc.date())
-    regime_rows = load_regime_rows(conn, max_asof=asof_utc) if cfg.include_regime else []
-    regime_row = regime_rows[-1] if regime_rows else None
+    universe_weekly = _load_latest_universe_weekly(conn, asof_utc.date())
+    regime_row = _load_latest_regime_row(conn, asof_utc) if cfg.include_regime else None
 
     vote_dim = len(VOTE_SLOTS) * len(MARKETS) * VOTE_FEATURES_PER_MARKET
     regime_dim = (3 + len(REGIME_QUADRANTS)) if cfg.include_regime else 0

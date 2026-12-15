@@ -20,7 +20,7 @@ from typing import Any
 
 from psycopg.types.json import Jsonb
 
-from qt.collect.base import CollectResult, RunCtx, insert_rows
+from qt.collect.base import CollectResult, RunCtx, exceeds_failure_budget, insert_rows
 from qt.collect.http import HttpError
 
 log = logging.getLogger("qt.collect.polymarket")
@@ -313,6 +313,8 @@ class PolymarketCollector:
         tick_rows: list[tuple[str, datetime, float, float | None, datetime]] = []
         gone_market_ids: list[str] = []
         markets_in_batch = 0
+        clob_attempted = 0
+        clob_failed: dict[str, str] = {}
 
         def _flush_ticks() -> None:
             nonlocal markets_in_batch
@@ -328,6 +330,7 @@ class PolymarketCollector:
             is_closed = m["resolved_at"] is not None
             if is_closed and (tok in synced_tokens or tok in gone_tokens):
                 continue
+            clob_attempted += 1
             try:
                 payload = ctx.http.get(
                     cfg.clob_url,
@@ -339,15 +342,18 @@ class PolymarketCollector:
                 ).json()
             except HttpError as exc:
                 if exc.status == 410 and is_closed:
+                    clob_attempted -= 1  # expected retirement of closed market, not an outage
                     gone_market_ids.append(m["market_id"])
                     gone_tokens.add(tok)
                     continue
+                clob_failed[m["market_id"]] = f"{type(exc).__name__}: {exc}"
                 log.warning(
                     "polymarket_clob_fetch_failed",
                     extra={"market_id": m["market_id"], "token": tok, "error": str(exc)},
                 )
                 continue
             except Exception as exc:  # noqa: BLE001
+                clob_failed[m["market_id"]] = f"{type(exc).__name__}: {exc}"
                 log.warning(
                     "polymarket_clob_fetch_failed",
                     extra={"market_id": m["market_id"], "token": tok, "error": str(exc)},
@@ -373,6 +379,12 @@ class PolymarketCollector:
             log.info(
                 "polymarket_clob_gone_marked",
                 extra={"count": marked},
+            )
+
+        if clob_failed and exceeds_failure_budget(len(clob_failed), clob_attempted):
+            raise RuntimeError(
+                f"{len(clob_failed)}/{clob_attempted} Polymarket CLOB fetches failed: "
+                f"{dict(list(clob_failed.items())[:10])}"
             )
 
         res.cursor = {

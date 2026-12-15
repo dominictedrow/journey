@@ -85,10 +85,12 @@ from qt.models.votes.cnn2 import (
 from qt.models.votes.data import (
     VotePanel,
     VoteTargets,
+    build_live_vote_panel_from_db,
     build_mlp_cross_section_tables,
     build_vote_panel_from_db,
     load_market_cash_targets,
     open_vote_panel,
+    panel_is_fresh_for,
 )
 from qt.models.votes.eval import evaluate_oof_votes, write_live_votes, write_oof_votes
 from qt.models.votes.mlp import MlpVoteDataset, VoteMlp
@@ -1983,7 +1985,22 @@ def score_slot(
 
     resolved_panel_dir = resolve_panel_dir(settings, panel_dir)
     if panel is None:
-        panel = open_vote_panel(resolved_panel_dir)
+        if (resolved_panel_dir / "meta.json").exists():
+            disk_panel = open_vote_panel(resolved_panel_dir)
+            if panel_is_fresh_for(disk_panel, asof):
+                panel = disk_panel
+            else:
+                log.info(
+                    "vote_panel_disk_stale_falling_back_to_db",
+                    extra={"slot": slot, "asof": asof.isoformat()},
+                )
+                panel = build_live_vote_panel_from_db(
+                    conn, settings, asof, reference_dir=resolved_panel_dir
+                )
+        else:
+            panel = build_live_vote_panel_from_db(
+                conn, settings, asof, reference_dir=resolved_panel_dir
+            )
 
     day_idx = panel.day_index(asof)
     if day_idx < 0:
@@ -2282,8 +2299,10 @@ def _make_runner(slot: str) -> VoteRunner:
         version: int,
         run_id: str,
         asof: datetime,
+        *,
+        panel: VotePanel | None = None,
     ) -> int:
-        return score_slot(conn, settings, slot, model_name, version, run_id, asof)
+        return score_slot(conn, settings, slot, model_name, version, run_id, asof, panel=panel)
 
     _runner.__name__ = f"score_{slot}_runner"
     return _runner

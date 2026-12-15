@@ -9,6 +9,7 @@ Turns a day's SVM-selected articles + raw feature panel into:
 
 from __future__ import annotations
 
+import gc
 import html
 import json
 import logging
@@ -42,6 +43,7 @@ from qt.models.llm.passes import (
     route_article_domain,
 )
 from qt.models.svm.vocab import Vocab
+from qt.models.train.comm import default_staging_pool
 from qt.models.train.device import available_devices, detect
 
 log = logging.getLogger(__name__)
@@ -726,7 +728,28 @@ def _load_selected_articles(
     return df.sort_values("_rank").drop(columns=["_rank"]).reset_index(drop=True)
 
 
-@torch.no_grad()
+def _lang_out_to_cpu(lang_out: LanguageOutputs) -> LanguageOutputs:
+    """Move the 4 decoded head tensors to CPU float32 once per micro-batch."""
+    return LanguageOutputs(
+        tickers=lang_out.tickers.detach().float().cpu(),
+        keywords=lang_out.keywords.detach().float().cpu(),
+        sentiment=lang_out.sentiment.detach().float().cpu(),
+        event=lang_out.event.detach().float().cpu(),
+        pooled=lang_out.pooled,
+    )
+
+
+def _release_cuda_resources() -> None:
+    """Release pinned staging buffers and empty CUDA caches across all devices."""
+    gc.collect()
+    default_staging_pool().clear()
+    if torch.cuda.is_available():
+        for d in range(torch.cuda.device_count()):
+            with torch.cuda.device(d):
+                torch.cuda.empty_cache()
+
+
+@torch.inference_mode()
 def score_day(
     conn: psycopg.Connection,
     settings: Settings,
@@ -756,9 +779,13 @@ def score_day(
             ),
         )
 
-        raw_assets, raw_market = _panel_from_matrix(
-            conn, asof, loaded, lookback_days=cfg.infer.lookback_days
-        )
+        if not loaded.is_moe:
+            raw_assets, raw_market = _panel_from_matrix(
+                conn, asof, loaded, lookback_days=cfg.infer.lookback_days
+            )
+        else:
+            raw_assets = np.empty((0, 0), dtype=np.float32)
+            raw_market = np.empty((0,), dtype=np.float32)
 
         arts = _load_selected_articles(conn, article_ids, cfg.infer.max_chars)
         arts = filter_sources(
@@ -791,17 +818,17 @@ def score_day(
                     chunk = encoded_moe[start : start + mb]
                     b = len(chunk)
                     max_t = max(len(ids_l) for _, ids_l, _ in chunk)
-                    ids_t = torch.full((b, max_t), pad_id, dtype=torch.long, device=loaded.device)
-                    text_mask = torch.zeros((b, max_t), dtype=torch.bool, device=loaded.device)
-                    route_t = torch.tensor(
-                        [dom for _, _, dom in chunk], dtype=torch.long, device=loaded.device
-                    )
-                    for i, (_, ids_l, _) in enumerate(chunk):
+                    ids_np = np.full((b, max_t), pad_id, dtype=np.int64)
+                    mask_np = np.zeros((b, max_t), dtype=bool)
+                    route_np = np.empty((b,), dtype=np.int64)
+                    for i, (_, ids_l, dom) in enumerate(chunk):
                         n_tok = len(ids_l)
-                        ids_t[i, :n_tok] = torch.tensor(
-                            ids_l, dtype=torch.long, device=loaded.device
-                        )
-                        text_mask[i, :n_tok] = True
+                        ids_np[i, :n_tok] = ids_l
+                        mask_np[i, :n_tok] = True
+                        route_np[i] = dom
+                    ids_t = torch.from_numpy(ids_np).to(device=loaded.device)
+                    text_mask = torch.from_numpy(mask_np).to(device=loaded.device)
+                    route_t = torch.from_numpy(route_np)
                     if use_cuda:
                         with torch.autocast("cuda", dtype=torch.bfloat16):
                             lang_out = loaded.model.language_pass(
@@ -811,11 +838,12 @@ def score_day(
                         lang_out = loaded.model.language_pass(
                             ids_t, text_mask=text_mask, route_ids=route_t
                         )
+                    lang_out_cpu = _lang_out_to_cpu(lang_out)
                     for i, (aid_i, _, _) in enumerate(chunk):
                         digests_moe.append(
                             decode_digest(
                                 aid_i,
-                                lang_out,
+                                lang_out_cpu,
                                 asset_tickers=loaded.asset_tickers,
                                 vocab_terms=loaded.vocab.terms,
                                 cfg=cfg,
@@ -869,12 +897,14 @@ def score_day(
                 chunk = encoded_rows[start : start + mb]
                 b = len(chunk)
                 max_t = max(len(ids_l) for _, ids_l, _ in chunk)
-                ids_t = torch.full((b, max_t), pad_id, dtype=torch.long, device=loaded.device)
-                text_mask = torch.zeros((b, max_t), dtype=torch.bool, device=loaded.device)
+                ids_np = np.full((b, max_t), pad_id, dtype=np.int64)
+                mask_np = np.zeros((b, max_t), dtype=bool)
                 for i, (_, ids_l, _) in enumerate(chunk):
                     n_tok = len(ids_l)
-                    ids_t[i, :n_tok] = torch.tensor(ids_l, dtype=torch.long, device=loaded.device)
-                    text_mask[i, :n_tok] = True
+                    ids_np[i, :n_tok] = ids_l
+                    mask_np[i, :n_tok] = True
+                ids_t = torch.from_numpy(ids_np).to(device=loaded.device)
+                text_mask = torch.from_numpy(mask_np).to(device=loaded.device)
                 ment_t = torch.from_numpy(np.stack([m for _, _, m in chunk])).to(
                     device=loaded.device, dtype=torch.bool
                 )
@@ -903,19 +933,22 @@ def score_day(
                         context=ctx_mode,
                     )
 
+                lang_out_cpu = _lang_out_to_cpu(lang_out)
+                a_delta_cpu = delta_out.asset_delta.detach().float().cpu().numpy()
+                m_delta_cpu = delta_out.market_delta.detach().float().cpu().numpy()
                 for i, (aid_i, _, _) in enumerate(chunk):
                     digests.append(
                         decode_digest(
                             aid_i,
-                            lang_out,
+                            lang_out_cpu,
                             asset_tickers=loaded.asset_tickers,
                             vocab_terms=loaded.vocab.terms,
                             cfg=cfg,
                             batch_index=i,
                         )
                     )
-                    a_deltas.append(delta_out.asset_delta[i].detach().float().cpu().numpy())
-                    m_deltas.append(delta_out.market_delta[i].detach().float().cpu().numpy())
+                    a_deltas.append(a_delta_cpu[i])
+                    m_deltas.append(m_delta_cpu[i])
                     used_ids.append(aid_i)
 
         per_a = (
@@ -978,8 +1011,7 @@ def score_day(
         return result
     finally:
         del loaded
-        if use_cuda:
-            torch.cuda.empty_cache()
+        _release_cuda_resources()
 
 
 def pending_digest_article_ids(
@@ -1016,7 +1048,7 @@ def pending_digest_article_ids(
     return [int(r[0]) for r in rows]
 
 
-@torch.no_grad()
+@torch.inference_mode()
 def backfill_language_digests(
     conn: psycopg.Connection,
     settings: Settings,
@@ -1120,13 +1152,9 @@ def backfill_language_digests(
                     ids_np[i, :n_tok] = ids_l
                     mask_np[i, :n_tok] = True
                     route_np[i] = dom
-                ids_t = torch.from_numpy(ids_np).to(device=loaded.device, non_blocking=use_cuda)
-                text_mask = torch.from_numpy(mask_np).to(
-                    device=loaded.device, non_blocking=use_cuda
-                )
-                route_t = torch.from_numpy(route_np).to(
-                    device=loaded.device, non_blocking=use_cuda
-                )
+                ids_t = torch.from_numpy(ids_np).to(device=loaded.device)
+                text_mask = torch.from_numpy(mask_np).to(device=loaded.device)
+                route_t = torch.from_numpy(route_np)
 
                 if use_cuda:
                     with torch.autocast("cuda", dtype=torch.bfloat16):
@@ -1146,11 +1174,12 @@ def backfill_language_digests(
                     else:
                         lang_out = loaded.model.language_pass(ids_t, text_mask=text_mask)
 
+                lang_out_cpu = _lang_out_to_cpu(lang_out)
                 for i, (aid_i, _, _) in enumerate(batch):
                     digests.append(
                         decode_digest(
                             aid_i,
-                            lang_out,
+                            lang_out_cpu,
                             asset_tickers=loaded.asset_tickers,
                             vocab_terms=loaded.vocab.terms,
                             cfg=loaded.cfg,
@@ -1183,5 +1212,4 @@ def backfill_language_digests(
         return total_written
     finally:
         del loaded
-        if use_cuda:
-            torch.cuda.empty_cache()
+        _release_cuda_resources()

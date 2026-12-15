@@ -15,19 +15,25 @@ on the fly per micro-batch, keeping CPU RSS well under ``resources.ram_cap_gb`` 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import warnings
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 import psycopg
 
 from qt.common.config import Settings
+from qt.common.paths import REPO_ROOT
 from qt.labels.build import MARKET_NAME
+
+log = logging.getLogger(__name__)
+_ET = ZoneInfo("America/New_York")
 
 NEWS_META_COLS = ("news_shock", "news_catalyst", "news_available")
 _CS_STATS = ("mean", "std", "p10", "p50", "p90")
@@ -117,6 +123,9 @@ class VotePanel:
     adj_market: np.ndarray  # (T, Fm)
     news_meta: np.ndarray  # (T, A, 3)
     asset_classes: list[str] | None = None  # optional (A,) e.g. "equity" | "etf" | "crypto"
+    _eq_session_cache: np.ndarray | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
     @property
     def n_days(self) -> int:
@@ -193,12 +202,16 @@ class VotePanel:
         Skips weekend/holiday days where all equity assets are NaN so equity lookback windows
         are aligned to actual trading sessions rather than a 7-day calendar.
         """
+        if self._eq_session_cache is not None:
+            return self._eq_session_cache
         n_t = self.n_days
         if n_t == 0:
-            return np.zeros(0, dtype=np.int64)
+            self._eq_session_cache = np.zeros(0, dtype=np.int64)
+            return self._eq_session_cache
         eq_mask = self.market_asset_mask("equity")
         if self.n_assets == 0 or self.n_asset_features == 0 or not np.any(eq_mask):
-            return np.arange(n_t, dtype=np.int64)
+            self._eq_session_cache = np.arange(n_t, dtype=np.int64)
+            return self._eq_session_cache
 
         has_eq = np.zeros(n_t, dtype=bool)
         for s0 in range(0, n_t, chunk_days):
@@ -206,7 +219,8 @@ class VotePanel:
             a_blk = np.asarray(self.adj_asset[s0:s1], dtype=np.float32)[:, eq_mask, :]
             has_eq[s0:s1] = np.any(np.isfinite(a_blk), axis=(1, 2))
         idx = np.flatnonzero(has_eq).astype(np.int64)
-        return idx if len(idx) > 0 else np.arange(n_t, dtype=np.int64)
+        self._eq_session_cache = idx if len(idx) > 0 else np.arange(n_t, dtype=np.int64)
+        return self._eq_session_cache
 
     def slice_window_sessions(
         self,
@@ -431,6 +445,198 @@ def build_vote_panel_from_db(
     tmp.write_text(json.dumps(meta), encoding="utf-8")
     tmp.replace(meta_path)
     return open_vote_panel(panel_dir)
+
+
+def panel_is_fresh_for(panel: VotePanel, asof: datetime) -> bool:
+    """Return True if ``panel.dates[-1]`` covers ``asof``'s America/New_York calendar date."""
+    if panel.n_days == 0:
+        return False
+    asof_utc = asof.replace(tzinfo=UTC) if asof.tzinfo is None else asof.astimezone(UTC)
+    asof_et = asof_utc.astimezone(_ET).date()
+    last_et = pd.Timestamp(panel.dates[-1], tz="UTC").tz_convert(_ET).date()
+    return last_et >= asof_et
+
+
+def build_live_vote_panel_from_db(
+    conn: psycopg.Connection,
+    settings: Settings,
+    asof: datetime,
+    *,
+    lookback_days: int = 160,
+    reference_dir: Path | None = None,
+) -> VotePanel:
+    """Build a compact in-memory ``VotePanel`` directly from Postgres ``features``.
+
+    Covers ``[asof - lookback_days, asof]`` (~160 calendar days, ~50-60 MB in RAM instead of
+    the 3.2 GB full-history on-disk memmap), aligned to the exact ``asset_ids``,
+    ``asset_features``, ``market_features``, and ``asset_classes`` schema of ``reference_dir``
+    (or ``settings.config.models.votes.panel_dir``) when ``meta.json`` is present.
+    Raises ``RuntimeError`` if Postgres ``features`` does not cover ``asof``'s ET date.
+    """
+    from qt.features import catalog
+    from qt.features import registry as feat_reg
+
+    if reference_dir is not None:
+        ref_dir = Path(reference_dir)
+    else:
+        p = Path(settings.config.models.votes.panel_dir)
+        ref_dir = p if p.is_absolute() else (REPO_ROOT / p)
+
+    catalog.register_all(settings.config.features)
+    specs = feat_reg.current_specs()
+    offset = int(settings.config.models.llm.infer.news_feature_version_offset)
+
+    meta_path = ref_dir / "meta.json"
+    if meta_path.exists():
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        asset_ids = [int(a) for a in meta["asset_ids"]]
+        asset_features = list(meta["asset_features"])
+        market_features = list(meta["market_features"])
+        families = dict(meta.get("feature_families", {}))
+        if "asset_classes" in meta and len(meta["asset_classes"]) == len(asset_ids):
+            asset_classes: list[str] | None = [str(c) for c in meta["asset_classes"]]
+        elif asset_ids:
+            cls_rows = conn.execute(
+                "SELECT asset_id, asset_class FROM assets WHERE asset_id = ANY(%s)",
+                (asset_ids,),
+            ).fetchall()
+            cls_map = {int(aid): str(c or "equity") for aid, c in cls_rows}
+            asset_classes = [cls_map.get(a, "equity") for a in asset_ids]
+        else:
+            asset_classes = []
+    else:
+        asset_specs = [s for s in specs if s.kind == "asset"]
+        market_specs = [s for s in specs if s.kind == "market"]
+        asset_features = sorted(s.name for s in asset_specs)
+        market_features = sorted(s.name for s in market_specs)
+        families = {s.name: s.group for s in specs}
+        asset_rows = conn.execute(
+            "SELECT asset_id, asset_class FROM assets WHERE asset_id > 0 ORDER BY asset_id"
+        ).fetchall()
+        asset_ids = [int(r[0]) for r in asset_rows]
+        asset_classes = [
+            str(r[1]) if len(r) > 1 and r[1] is not None else "equity" for r in asset_rows
+        ]
+
+    raw_versions = {s.name: int(s.version) for s in specs}
+    for name in asset_features:
+        raw_versions.setdefault(name, 1)
+    for name in market_features:
+        raw_versions.setdefault(name, 1)
+    adj_versions = {name: ver + offset for name, ver in raw_versions.items()}
+
+    asof_utc = asof.replace(tzinfo=UTC) if asof.tzinfo is None else asof.astimezone(UTC)
+    asof_et = asof_utc.astimezone(_ET).date()
+    lo_utc = asof_utc - timedelta(days=int(lookback_days))
+
+    asof_rows = conn.execute(
+        "SELECT DISTINCT asof FROM features WHERE asof >= %s AND asof <= %s ORDER BY asof",
+        (lo_utc, asof_utc),
+    ).fetchall()
+    if not asof_rows:
+        raise RuntimeError(
+            f"features table has no rows in [{lo_utc.isoformat()}, {asof_utc.isoformat()}]; "
+            "cannot build live vote panel"
+        )
+    dates = [r[0] for r in asof_rows]
+    last_dt = dates[-1]
+    last_utc = last_dt.replace(tzinfo=UTC) if last_dt.tzinfo is None else last_dt.astimezone(UTC)
+    last_et = last_utc.astimezone(_ET).date()
+    if last_et < asof_et:
+        raise RuntimeError(
+            f"live vote panel is stale: latest feature date {last_et.isoformat()} < "
+            f"asof ET date {asof_et.isoformat()}"
+        )
+
+    date_to_i: dict[datetime, int] = {
+        (d.replace(tzinfo=UTC) if d.tzinfo is None else d.astimezone(UTC)): i
+        for i, d in enumerate(dates)
+    }
+    asset_to_j = {a: j for j, a in enumerate(asset_ids)}
+    af_idx = {n: i for i, n in enumerate(asset_features)}
+    mf_idx = {n: i for i, n in enumerate(market_features)}
+    nm_idx = {n: i for i, n in enumerate(NEWS_META_COLS)}
+
+    n_t, n_a, n_fa, n_fm = len(dates), len(asset_ids), len(asset_features), len(market_features)
+    raw_asset = np.full((n_t, n_a, n_fa), np.nan, dtype=np.float32)
+    adj_asset = np.full((n_t, n_a, n_fa), np.nan, dtype=np.float32)
+    raw_market = np.full((n_t, n_fm), np.nan, dtype=np.float32)
+    adj_market = np.full((n_t, n_fm), np.nan, dtype=np.float32)
+    news_meta = np.zeros((n_t, n_a, 3), dtype=np.float32)
+
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT asof, asset_id, feature_name, feature_version, value "
+            "FROM features WHERE asof >= %s AND asof <= %s",
+            (dates[0], dates[-1]),
+        )
+        while True:
+            batch = cur.fetchmany(100_000)
+            if not batch:
+                break
+            for row_asof, aid, fname, fver, val in batch:
+                if val is None:
+                    continue
+                key_dt = (
+                    row_asof.replace(tzinfo=UTC)
+                    if row_asof.tzinfo is None
+                    else row_asof.astimezone(UTC)
+                )
+                ti = date_to_i.get(key_dt)
+                if ti is None:
+                    continue
+                v = float(val)
+                if fname in nm_idx and aid in asset_to_j:
+                    news_meta[ti, asset_to_j[aid], nm_idx[fname]] = v
+                    continue
+                if aid is None or aid == 0:
+                    k = mf_idx.get(fname)
+                    if k is None:
+                        continue
+                    if fver == raw_versions.get(fname):
+                        raw_market[ti, k] = v
+                    elif fver == adj_versions.get(fname):
+                        adj_market[ti, k] = v
+                else:
+                    j = asset_to_j.get(aid)
+                    k = af_idx.get(fname)
+                    if j is None or k is None:
+                        continue
+                    if fver == raw_versions.get(fname):
+                        raw_asset[ti, j, k] = v
+                    elif fver == adj_versions.get(fname):
+                        adj_asset[ti, j, k] = v
+
+    adj_asset = np.where(np.isfinite(adj_asset), adj_asset, raw_asset)
+    adj_market = np.where(np.isfinite(adj_market), adj_market, raw_market)
+    d_arr = (
+        pd.DatetimeIndex(pd.to_datetime(dates, utc=True))
+        .as_unit("ns")
+        .tz_localize(None)
+        .to_numpy()
+    )
+    log.info(
+        "live_vote_panel_built",
+        extra={
+            "days": n_t,
+            "assets": n_a,
+            "last_et": last_et.isoformat(),
+            "asof_et": asof_et.isoformat(),
+        },
+    )
+    return VotePanel(
+        dates=d_arr,
+        asset_ids=np.asarray(asset_ids, dtype=np.int64),
+        asset_features=asset_features,
+        market_features=market_features,
+        feature_families=families,
+        raw_asset=raw_asset,
+        adj_asset=adj_asset,
+        raw_market=raw_market,
+        adj_market=adj_market,
+        news_meta=news_meta,
+        asset_classes=asset_classes,
+    )
 
 
 @dataclass(frozen=True)

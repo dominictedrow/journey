@@ -52,6 +52,7 @@ class Alerter:
     os_notify: Callable[[str, str], bool] | None = None
     sink: Sink | None = None  # e.g. alerts_log writer
     clock: Callable[[], float] = time.monotonic
+    max_seen: int = 1000
     _seen: dict[str, _Pending] = field(default_factory=dict)
     _lock: threading.RLock = field(default_factory=threading.RLock)
 
@@ -91,6 +92,12 @@ class Alerter:
                 if pending and pending.count:
                     deliver_title = f"{title} (+{pending.count} suppressed)"
                 self._seen[key] = _Pending(severity, title, body, first_sent=now)
+                if len(self._seen) > self.max_seen:
+                    excess = len(self._seen) - self.max_seen
+                    oldest = sorted(self._seen.items(), key=lambda kv: kv[1].first_sent)
+                    for old_k, _ in oldest[:excess]:
+                        if old_k != key:
+                            del self._seen[old_k]
                 should_deliver = True
         for exp_sev, exp_event, exp_title, exp_body in expired:
             self._deliver(exp_sev, exp_event, exp_title, exp_body)
@@ -165,12 +172,12 @@ def os_notify(title: str, body: str) -> bool:
                 "Start-Sleep -s 5;$n.Dispose()"
             )
             env = {**os.environ, "QT_N_TITLE": title, "QT_N_BODY": body[:200]}
-            subprocess.run(
+            subprocess.Popen(
                 ["powershell", "-NoProfile", "-Command", ps],
                 env=env,
-                timeout=15,
-                check=False,
-                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             return True

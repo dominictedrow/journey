@@ -129,13 +129,20 @@ def test_news_all_feeds_down_persists_cursor_and_escalates(env):
         router.routes[u] = httpx.ConnectError("down")
     c = NewsCollector(archive=HtmlArchive(tmp / "arc"))
     out = run_collector(c, **kw)
-    assert out.status == "ok"
-    assert out.result.cursor["feed_failures"] == {"a": 1, "b": 1}
-    assert not [s for s in fake.sent if s[0] == "critical"]  # transient blip only warns
+    assert out.status == "failed"  # 100% outage must freeze last_ok_at for freshness gate
+    with kw["connect"]() as cx:
+        cur1 = cx.execute(
+            "SELECT cursor FROM collector_state WHERE collector = 'news'"
+        ).fetchone()[0]
+    assert cur1["feed_failures"] == {"a": 1, "b": 1}
     for _ in range(3):
         out = run_collector(c, **kw)
-    assert out.status == "ok"
-    assert out.result.cursor["feed_failures"] == {"a": 4, "b": 4}
+    assert out.status == "failed"
+    with kw["connect"]() as cx:
+        cur4 = cx.execute(
+            "SELECT cursor FROM collector_state WHERE collector = 'news'"
+        ).fetchone()[0]
+    assert cur4["feed_failures"] == {"a": 4, "b": 4}
     assert any("feed_down:" in s[1] for s in fake.sent if s[0] == "critical")
 
 
@@ -286,11 +293,19 @@ def test_fed_all_feeds_down_persists_cursor_and_escalates(env):
         router.routes[u] = httpx.ConnectError("down")
     c = FedRssCollector(clock=lambda: T0)
     out = run_collector(c, **kw)
-    assert out.status == "ok"
-    assert out.result.cursor.get("initialized") is not True
-    assert out.result.cursor["feed_failures"] == {k: 1 for k in FED_FEEDS}
-    assert not [s for s in fake.sent if s[0] == "critical"]
+    assert out.status == "failed"  # 100% outage must freeze last_ok_at for freshness gate
+    with kw["connect"]() as cx:
+        cur1 = cx.execute(
+            "SELECT cursor FROM collector_state WHERE collector = 'fed_rss'"
+        ).fetchone()[0]
+    assert cur1.get("initialized") is not True
+    assert cur1["feed_failures"] == {k: 1 for k in FED_FEEDS}
     for _ in range(3):
         out = run_collector(c, **kw)
-    assert out.result.cursor["feed_failures"] == {k: 4 for k in FED_FEEDS}
+    assert out.status == "failed"
+    with kw["connect"]() as cx:
+        cur4 = cx.execute(
+            "SELECT cursor FROM collector_state WHERE collector = 'fed_rss'"
+        ).fetchone()[0]
+    assert cur4["feed_failures"] == {k: 4 for k in FED_FEEDS}
     assert any("feed_down:" in s[1] for s in fake.sent if s[0] == "critical")

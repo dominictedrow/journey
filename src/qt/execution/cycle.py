@@ -171,7 +171,7 @@ def _slot_scores(conn, settings: Settings, run_id: str, t: datetime, scores: pd.
                 slots.STUB_VERSION,
             )
             got = slots.load_meta_scores_asof(conn, t, active_meta[0], active_meta[1])
-            if got.empty and not scores.empty:
+            if got.empty:
                 raise RuntimeError("no stored meta_scores for this decision time")
             return got, ()
         with conn.transaction():  # a failing slot rolls back its own rows
@@ -793,7 +793,12 @@ def exec_place(settings: Settings, connect, broker, now: datetime | None = None,
         pos, qn = _sync(conn, broker, cfg, session, run_id, marks)  # instant fills (crypto)
         arm_stops(conn, broker, cfg, session, pos, qn, marks, run_id, now=now)
 
-    return _run_exec("exec_place", settings, connect, broker, now, body)
+    from qt.models.market_transformer.job import clear_artifact_cache
+
+    try:
+        return _run_exec("exec_place", settings, connect, broker, now, body)
+    finally:
+        clear_artifact_cache()
 
 
 def exec_fills(settings: Settings, connect, broker, now: datetime | None = None) -> str:

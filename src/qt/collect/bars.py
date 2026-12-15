@@ -313,8 +313,9 @@ class SuccessorBarsCollector:
     def collect(self, ctx: RunCtx, *, since: datetime | None, until: datetime) -> CollectResult:
         c = ctx.settings.config.collect
         now = self.clock()
-        cursor = dict(ctx.cursor)
+        cursor = ctx.cursor  # mutate in-place so base.py persists partial progress on exception
         done = dict(cursor.get("done") or {})
+        cursor["done"] = done
         res = CollectResult(cursor=cursor)
         todo = [o for o in c.identity_overrides if o.successor is not None]
         api = None

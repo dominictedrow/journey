@@ -228,21 +228,33 @@ def load_inputs(
             parts = []
             if hmm_ids:
                 parts.append(
-                    inputs.load_bars(conn, until, f.bars, asset_ids=sorted(hmm_ids), exclude=excl)
+                    inputs.load_bars(
+                        conn, until, f.bars, asset_ids=sorted(hmm_ids), exclude=excl, assets=assets
+                    )
                 )
             if non_hmm_ids:
                 parts.append(
                     inputs.load_bars(
-                        conn, until, f.bars, asset_ids=non_hmm_ids, since=bar_since_dt, exclude=excl
+                        conn,
+                        until,
+                        f.bars,
+                        asset_ids=non_hmm_ids,
+                        since=bar_since_dt,
+                        exclude=excl,
+                        assets=assets,
                     )
                 )
             bars = (
                 pd.concat(parts, ignore_index=True)
                 if parts
-                else inputs.load_bars(conn, until, f.bars, asset_ids=[], exclude=excl)
+                else inputs.load_bars(
+                    conn, until, f.bars, asset_ids=[], exclude=excl, assets=assets
+                )
             )
         else:
-            bars = inputs.load_bars(conn, until, f.bars, asset_ids=needed_ids, exclude=excl)
+            bars = inputs.load_bars(
+                conn, until, f.bars, asset_ids=needed_ids, exclude=excl, assets=assets
+            )
 
         eq_mask = (
             (assets["asset_class"] == "equity")
@@ -251,7 +263,7 @@ def load_inputs(
         )
         eq_ids = assets.loc[eq_mask, "asset_id"].astype(int).tolist()
     else:
-        bars = inputs.load_bars(conn, until, f.bars, exclude=excl)
+        bars = inputs.load_bars(conn, until, f.bars, exclude=excl, assets=assets)
         eq = assets[(assets["asset_class"] == "equity") & assets["cik"].notna()]["asset_id"]
         eq_ids = eq.astype(int).tolist()
 
@@ -284,6 +296,54 @@ def load_inputs(
                                            "macro": len(macro),
                                            "lookback_since": str(bar_since_date),
                                            "secs": round(time.monotonic() - t0, 1)})  # fmt: skip
+    return out
+
+
+def load_hmm_inputs(
+    conn: psycopg.Connection,
+    settings: Settings,
+    until: datetime,
+) -> BuildInputs:
+    """Minimal ``BuildInputs`` for :func:`ensure_fits` (only HMM tickers + ``BAA10Y`` macro)."""
+    f = settings.config.features
+    t0 = time.monotonic()
+    assets = inputs.load_assets(conn)
+    excl = inputs.bar_exclusions(conn, settings.config.collect.identity_overrides)
+    hmm_ids = assets.loc[assets["ticker"].isin(_hmm_tickers(f)), "asset_id"].astype(int).tolist()
+    bars = inputs.load_bars(conn, until, f.bars, asset_ids=hmm_ids, exclude=excl, assets=assets)
+    actions = inputs.mapped_corp_actions(conn, until, bars, f.adjust.manual)
+    macro = inputs.load_macro(conn, ["BAA10Y"], until, f.market.macro_fixes)
+    empty_metrics = pd.DataFrame(columns=["metric", "subject", "ts", "value", "released_at"])
+    empty_derivs = pd.DataFrame(
+        columns=["venue", "symbol", "ts", "funding_rate", "funding_interval_h", "oi_usd",
+                 "released_at"]
+    )
+    empty_sched = pd.DataFrame(columns=["year", "dates", "released_at"])
+    empty_mem = pd.DataFrame(columns=["snapshot_at", "ticker", "source", "asset_id", "released_at"])
+    out = BuildInputs(
+        until=pd.Timestamp(until),
+        assets=assets,
+        bars=bars,
+        actions=actions,
+        earnings=pd.DataFrame(columns=inputs.EARNINGS_COLUMNS),
+        facts=inputs_empty_facts(),
+        membership=empty_mem,
+        macro=macro,
+        fomc=empty_sched,
+        cpi=empty_sched.copy(),
+        crypto=CryptoInputs(
+            dominance=empty_metrics,
+            mcap=empty_metrics.copy(),
+            stablecoins=empty_metrics.copy(),
+            etf=empty_metrics.copy(),
+            funding=empty_derivs,
+            oi=empty_derivs.copy(),
+        ),
+    )
+    log.info(
+        "hmm_inputs_loaded",
+        extra={"bars": len(bars), "macro": len(macro), "secs": round(time.monotonic() - t0, 1)},
+    )
     return out
 
 
@@ -1067,10 +1127,8 @@ def run_refit(settings: Settings, connect, now: datetime | None = None) -> list[
     from qt.common.runs import run_context
 
     now = now or datetime.now(UTC)
-    f = settings.config.features
     with run_context("hmm_refit", settings, connect) as run, connect() as conn:
-        cat = catalog_mod.register_all(f)
-        inp = load_inputs(conn, settings, now, cat)
+        inp = load_hmm_inputs(conn, settings, now)
         _, new = ensure_fits(conn, settings, inp, now, run_id=run.run_id, alert=alerts.alert)
         conn.commit()
         if new:

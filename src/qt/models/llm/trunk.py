@@ -203,15 +203,32 @@ class DecoderTrunk(nn.Module):
         head_dim = spec.d // spec.heads
         inv_freq = 1.0 / (spec.rope_base ** (torch.arange(0, head_dim, 2).float() / head_dim))
         self.register_buffer("_inv_freq", inv_freq, persistent=False)
+        self.register_buffer("_rope_cos_cache", None, persistent=False)
+        self.register_buffer("_rope_sin_cache", None, persistent=False)
+        self._rope_max_len: int = 0
 
     def _rope(
         self, seq_len: int, device: torch.device, dtype: torch.dtype
     ) -> tuple[Tensor, Tensor]:
-        pos = torch.arange(seq_len, device=device, dtype=torch.float32)
-        freqs = torch.outer(pos, self._inv_freq.to(device=device, dtype=torch.float32))
-        cos = freqs.cos().to(dtype=dtype).view(1, 1, seq_len, -1)
-        sin = freqs.sin().to(dtype=dtype).view(1, 1, seq_len, -1)
-        return cos, sin
+        cos_cache = self._rope_cos_cache
+        sin_cache = self._rope_sin_cache
+        if (
+            cos_cache is None
+            or sin_cache is None
+            or self._rope_max_len < seq_len
+            or cos_cache.device != device
+            or cos_cache.dtype != dtype
+        ):
+            cache_len = max(seq_len, self._rope_max_len)
+            with torch.inference_mode(False), torch.no_grad():
+                pos = torch.arange(cache_len, device=device, dtype=torch.float32)
+                freqs = torch.outer(pos, self._inv_freq.to(device=device, dtype=torch.float32))
+                cos_cache = freqs.cos().to(dtype=dtype).view(1, 1, cache_len, -1)
+                sin_cache = freqs.sin().to(dtype=dtype).view(1, 1, cache_len, -1)
+            self._rope_cos_cache = cos_cache
+            self._rope_sin_cache = sin_cache
+            self._rope_max_len = cache_len
+        return cos_cache[:, :, :seq_len, :], sin_cache[:, :, :seq_len, :]
 
     def embed_tokens(self, token_ids: Tensor) -> Tensor:
         return self.emb_drop(self.tok_emb(token_ids))

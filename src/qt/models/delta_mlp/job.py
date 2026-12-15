@@ -288,7 +288,9 @@ def fit_delta_mlp(
         model.parameters(),
         lr=slot_cfg.lr,
         weight_decay=slot_cfg.weight_decay,
+        fused=plan.fused_adamw or None,
     )
+    acc_dtype = torch.float32 if device.type == "mps" else torch.float64
 
     best_val_loss = float("inf")
     best_state: dict[str, torch.Tensor] = {
@@ -299,45 +301,13 @@ def fit_delta_mlp(
     last_train_loss = float("nan")
     epochs_ran = 0
 
-    for epoch in range(1, slot_cfg.max_epochs + 1):
-        epochs_ran = epoch
-        model.train()
-        tr_sum = 0.0
-        tr_n = 0
-        for a_in, m_in, ment, dig, tgt_a, tgt_m in train_loader:
-            bs = int(a_in.shape[0])
-            a_in = a_in.to(device)
-            m_in = m_in.to(device)
-            ment = ment.to(device)
-            dig = dig.to(device)
-            tgt_a = tgt_a.to(device)
-            tgt_m = tgt_m.to(device)
-
-            optimizer.zero_grad(set_to_none=True)
-            if use_cuda:
-                with torch.autocast("cuda", dtype=torch.bfloat16):
-                    pred_a, pred_m = model(a_in, m_in, ment, dig)
-                    loss = delta_mlp_loss(
-                        pred_a, pred_m, tgt_a, tgt_m, huber_delta=cfg.huber_delta
-                    )
-            else:
-                pred_a, pred_m = model(a_in, m_in, ment, dig)
-                loss = delta_mlp_loss(
-                    pred_a, pred_m, tgt_a, tgt_m, huber_delta=cfg.huber_delta
-                )
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), slot_cfg.grad_clip)
-            optimizer.step()
-
-            tr_sum += float(loss.detach().cpu()) * bs
-            tr_n += bs
-        last_train_loss = tr_sum / max(1, tr_n)
-
-        model.eval()
-        va_sum = 0.0
-        va_n = 0
-        with torch.no_grad():
-            for a_in, m_in, ment, dig, tgt_a, tgt_m in val_loader:
+    try:
+        for epoch in range(1, slot_cfg.max_epochs + 1):
+            epochs_ran = epoch
+            model.train()
+            tr_sum = torch.zeros((), dtype=acc_dtype, device=device)
+            tr_n = 0
+            for a_in, m_in, ment, dig, tgt_a, tgt_m in train_loader:
                 bs = int(a_in.shape[0])
                 a_in = a_in.to(device)
                 m_in = m_in.to(device)
@@ -345,39 +315,78 @@ def fit_delta_mlp(
                 dig = dig.to(device)
                 tgt_a = tgt_a.to(device)
                 tgt_m = tgt_m.to(device)
+
+                optimizer.zero_grad(set_to_none=True)
                 if use_cuda:
                     with torch.autocast("cuda", dtype=torch.bfloat16):
                         pred_a, pred_m = model(a_in, m_in, ment, dig)
-                        vloss = delta_mlp_loss(
+                        loss = delta_mlp_loss(
                             pred_a, pred_m, tgt_a, tgt_m, huber_delta=cfg.huber_delta
                         )
                 else:
                     pred_a, pred_m = model(a_in, m_in, ment, dig)
-                    vloss = delta_mlp_loss(
+                    loss = delta_mlp_loss(
                         pred_a, pred_m, tgt_a, tgt_m, huber_delta=cfg.huber_delta
                     )
-                va_sum += float(vloss.detach().cpu()) * bs
-                va_n += bs
-        val_loss = va_sum / max(1, va_n)
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), slot_cfg.grad_clip)
+                optimizer.step()
 
-        log.info(
-            "delta_mlp_epoch epoch=%d train_loss=%.6f val_loss=%.6f",
-            epoch,
-            last_train_loss,
-            val_loss,
-        )
+                tr_sum += loss.detach().to(acc_dtype) * bs
+                tr_n += bs
+            last_train_loss = float(tr_sum.item()) / max(1, tr_n)
 
-        if val_loss + slot_cfg.min_delta < best_val_loss:
-            best_val_loss = val_loss
-            best_epoch = epoch
-            best_state = copy.deepcopy(
-                {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            model.eval()
+            va_sum = torch.zeros((), dtype=acc_dtype, device=device)
+            va_n = 0
+            with torch.no_grad():
+                for a_in, m_in, ment, dig, tgt_a, tgt_m in val_loader:
+                    bs = int(a_in.shape[0])
+                    a_in = a_in.to(device)
+                    m_in = m_in.to(device)
+                    ment = ment.to(device)
+                    dig = dig.to(device)
+                    tgt_a = tgt_a.to(device)
+                    tgt_m = tgt_m.to(device)
+                    if use_cuda:
+                        with torch.autocast("cuda", dtype=torch.bfloat16):
+                            pred_a, pred_m = model(a_in, m_in, ment, dig)
+                            vloss = delta_mlp_loss(
+                                pred_a, pred_m, tgt_a, tgt_m, huber_delta=cfg.huber_delta
+                            )
+                    else:
+                        pred_a, pred_m = model(a_in, m_in, ment, dig)
+                        vloss = delta_mlp_loss(
+                            pred_a, pred_m, tgt_a, tgt_m, huber_delta=cfg.huber_delta
+                        )
+                    va_sum += vloss.detach().to(acc_dtype) * bs
+                    va_n += bs
+            val_loss = float(va_sum.item()) / max(1, va_n)
+
+            log.info(
+                "delta_mlp_epoch epoch=%d train_loss=%.6f val_loss=%.6f",
+                epoch,
+                last_train_loss,
+                val_loss,
             )
-            bad_epochs = 0
-        else:
-            bad_epochs += 1
-            if bad_epochs >= slot_cfg.patience:
-                break
+
+            if val_loss + slot_cfg.min_delta < best_val_loss:
+                best_val_loss = val_loss
+                best_epoch = epoch
+                best_state = copy.deepcopy(
+                    {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                )
+                bad_epochs = 0
+            else:
+                bad_epochs += 1
+                if bad_epochs >= slot_cfg.patience:
+                    break
+    finally:
+        model.to("cpu")
+        del model, optimizer
+        gc.collect()
+        if use_cuda:
+            torch.cuda.empty_cache()
 
     version = _next_version(conn, NAME)
     conf: dict[str, Any] = {

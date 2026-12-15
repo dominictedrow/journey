@@ -18,6 +18,8 @@ no-op stub, so the daily cycle decides exactly as the momentum baseline does tod
 
 from __future__ import annotations
 
+import gc
+import inspect
 import json
 from collections.abc import Iterable
 from datetime import date, datetime
@@ -222,30 +224,89 @@ def run_chain(conn: psycopg.Connection, settings: Settings, run_id: str, asof: d
         from qt.models.llm.infer import score_day
 
         score_day(conn, settings, llm[0], llm[1], run_id, asof, selected)
+        gc.collect()
 
     delta_mlp = registry.active(conn, "delta_mlp")
     if delta_mlp != (stub_name("delta_mlp"), STUB_VERSION):
         from qt.models.delta_mlp.job import score_day as score_delta_mlp
 
         score_delta_mlp(conn, settings, delta_mlp[0], delta_mlp[1], run_id, asof)
+        gc.collect()
+
+    def _accepts_panel(fn: object) -> bool:
+        try:
+            return "panel" in inspect.signature(fn).parameters  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return False
 
     # Phase 9 per-slot vote dispatch (D-085 (b)): active trained slots run their runner;
-    # remaining slots write their prior stub.
-    labs = market_labels(conn, settings, asof, settings.config.validation.holdout.start)
-    for slot in VOTE_SLOTS:
-        active_vote = registry.active(conn, slot)
-        if active_vote == (stub_name(slot), STUB_VERSION):
-            vote_stub_slot(conn, slot, labs, run_id, asof)
-        else:
-            from qt.models.votes import score_vote_slot
-
-            score_vote_slot(conn, settings, slot, active_vote[0], active_vote[1], run_id, asof)
-
-    conn.execute("UPDATE runs SET model_versions = %s WHERE run_id = %s",
-                 (json.dumps(active_versions(conn)), run_id))  # fmt: skip
+    # remaining slots write their prior stub. Build ONE compact live VotePanel from Postgres
+    # after llm/delta_mlp finish writing today's adjusted features and share it across votes + meta.
+    active_votes = {slot: registry.active(conn, slot) for slot in VOTE_SLOTS}
     meta = registry.active(conn, "meta")
-    if meta == (stub_name("meta"), STUB_VERSION):
-        return meta_stub(conn, run_id, asof, baseline_scores)
-    from qt.models.meta.job import score_day
+    vote_runners: dict[str, object] = {}
+    if any(v != (stub_name(s), STUB_VERSION) for s, v in active_votes.items()):
+        from qt.models import votes as votes_pkg
 
-    return score_day(conn, settings, meta[0], meta[1], run_id, asof)
+        for slot, active_vote in active_votes.items():
+            if active_vote == (stub_name(slot), STUB_VERSION):
+                continue
+            runner = votes_pkg.get_vote_runner(slot)
+            if runner is None:
+                try:
+                    from qt.models.votes import job as _vote_job  # noqa: F401
+                except ImportError:
+                    pass
+                runner = votes_pkg.get_vote_runner(slot)
+            vote_runners[slot] = runner
+
+    meta_score_day = None
+    if meta != (stub_name("meta"), STUB_VERSION):
+        from qt.models.meta.job import score_day as meta_score_day
+
+    needs_live_panel = any(
+        r is not None and _accepts_panel(r) for r in vote_runners.values()
+    ) or (meta_score_day is not None and _accepts_panel(meta_score_day))
+
+    live_panel = None
+    if needs_live_panel:
+        from qt.models.votes.data import build_live_vote_panel_from_db
+
+        live_panel = build_live_vote_panel_from_db(conn, settings, asof)
+
+    try:
+        labs = market_labels(conn, settings, asof, settings.config.validation.holdout.start)
+        for slot in VOTE_SLOTS:
+            active_vote = active_votes[slot]
+            if active_vote == (stub_name(slot), STUB_VERSION):
+                vote_stub_slot(conn, slot, labs, run_id, asof)
+            else:
+                runner = vote_runners.get(slot)
+                if live_panel is not None and runner is not None and _accepts_panel(runner):
+                    runner(  # type: ignore[operator]
+                        conn, settings, active_vote[0], active_vote[1], run_id, asof,
+                        panel=live_panel,
+                    )
+                else:
+                    from qt.models.votes import score_vote_slot
+
+                    score_vote_slot(
+                        conn, settings, slot, active_vote[0], active_vote[1], run_id, asof
+                    )
+        del labs
+        gc.collect()
+
+        conn.execute("UPDATE runs SET model_versions = %s WHERE run_id = %s",
+                     (json.dumps(active_versions(conn)), run_id))  # fmt: skip
+        if meta == (stub_name("meta"), STUB_VERSION):
+            return meta_stub(conn, run_id, asof, baseline_scores)
+        assert meta_score_day is not None
+        if live_panel is not None and _accepts_panel(meta_score_day):
+            out = meta_score_day(conn, settings, meta[0], meta[1], run_id, asof, panel=live_panel)
+        else:
+            out = meta_score_day(conn, settings, meta[0], meta[1], run_id, asof)
+        gc.collect()
+        return out
+    finally:
+        del live_panel
+        gc.collect()

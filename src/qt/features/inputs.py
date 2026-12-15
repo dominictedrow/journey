@@ -66,6 +66,7 @@ def load_bars(
     asset_ids: Iterable[int] | None = None,
     since: datetime | None = None,
     exclude: Iterable[tuple[int, str]] = (),
+    assets: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Daily bars released by ``asof``, one row per (asset, date) after source priority.
 
@@ -74,20 +75,28 @@ def load_bars(
     Columns: asset_id, date, open, high, low, close, volume, source, released_at, asset_class.
     """
     where_in = {"asset_id": list(asset_ids)} if asset_ids is not None else None
+    since_ts = None
+    if since is not None:
+        ts = pd.Timestamp(since)
+        ts_utc = ts.tz_localize(UTC) if ts.tzinfo is None else ts.tz_convert(UTC)
+        since_ts = ts_utc.to_pydatetime()
+    where_gte = {"ts": since_ts} if since_ts is not None else None
     df = frame_asof(
         conn,
         "raw_prices",
         asof,
         where={"timeframe": "1d"},
         where_in=where_in,
+        where_gte=where_gte,
         columns=BAR_COLUMNS,
         order_by=("asset_id", "ts"),
     )
     if df.empty:
         return df.assign(date=pd.Series(dtype=object), asset_class=pd.Series(dtype=object))
-    if since is not None:
-        df = df[pd.to_datetime(df["ts"], utc=True) >= pd.Timestamp(since)]
-    classes = load_assets(conn).set_index("asset_id")["asset_class"]
+    if since_ts is not None:
+        df = df[pd.to_datetime(df["ts"], utc=True) >= pd.Timestamp(since_ts)]
+    assets_df = load_assets(conn) if assets is None else assets
+    classes = assets_df.set_index("asset_id")["asset_class"]
     df = df.assign(asset_class=df["asset_id"].map(classes))
     df = df[df["source"].isin(cfg.source_priority)]
     excl = set(exclude)
@@ -372,16 +381,24 @@ def load_fundamentals(
     asof: datetime,
     metrics: Sequence[str],
     asset_ids: Iterable[int] | None = None,
+    *,
+    since: datetime | None = None,
 ) -> pd.DataFrame:
     """EDGAR facts released by ``asof`` (every accession, so restatements stay visible in time)."""
     where_in: dict[str, list] = {"metric": list(metrics)}
     if asset_ids is not None:
         where_in["asset_id"] = list(asset_ids)
+    where_gte = None
+    if since is not None:
+        ts = pd.Timestamp(since)
+        ts_utc = ts.tz_localize(UTC) if ts.tzinfo is None else ts.tz_convert(UTC)
+        where_gte = {"released_at": ts_utc.to_pydatetime()}
     df = frame_asof(
         conn,
         "raw_fundamentals",
         asof,
         where_in=where_in,
+        where_gte=where_gte,
         columns=["asset_id", "fiscal_period", "metric", "value", "unit", "accession",
                  "released_at"],  # fmt: skip
         order_by=("asset_id", "released_at", "accession"),

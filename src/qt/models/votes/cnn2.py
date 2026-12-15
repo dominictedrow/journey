@@ -1724,6 +1724,8 @@ def train_cnn2_one(
         model.load_state_dict({k: v.to(dev) for k, v in best_state.items()})
         del best_state
     del opt, fwd
+    if compiled:
+        torch._dynamo.reset()
     fitted = FittedStreaming(
         model=model,
         scaler=scaler,
@@ -1737,6 +1739,8 @@ def train_cnn2_one(
         fitted.temperature = fit_temperature(cal_logits, y_cls[inner.cal])
     if dev.type == "cuda":
         fitted.model.to("cpu")
+        if fitted.scaler is not None:
+            fitted.scaler.clear_device_cache()
         gc.collect()
         torch.cuda.empty_cache()
     return fitted

@@ -82,7 +82,7 @@ class MetaEncoderBlock(nn.Module):
     def forward(
         self,
         x: torch.Tensor,
-        attn_mask: torch.Tensor,
+        attn_mask: torch.Tensor | None,
         token_mask_f: torch.Tensor,
     ) -> torch.Tensor:
         """Apply one pre-LN self-attention + FFN block.
@@ -212,7 +212,9 @@ class MetaLearner(nn.Module):
         h = self.in_proj(x_clean) + self.class_emb(cls_clean)
         h = self.in_drop(self.in_norm(h)) * token_mask_f
 
-        attn_mask = self._build_attn_mask(valid)
+        # Single-day batches (B == 1) have no cross-row padding, so attn_mask=None unlocks
+        # FlashAttention with zero (1, 1, N, N) mask allocation.
+        attn_mask = None if x.shape[0] == 1 else self._build_attn_mask(valid)
         for block in self.blocks:
             h = block(h, attn_mask, token_mask_f)
 
@@ -232,10 +234,7 @@ def masked_huber_loss(
     target_safe = torch.where(mask, target, torch.zeros_like(target))
     elem = F.huber_loss(pred_safe, target_safe, reduction="none", delta=float(delta))
     m = mask.to(dtype=elem.dtype)
-    denom = m.sum()
-    if denom.item() == 0.0:
-        return pred.sum() * 0.0
-    return (elem * m).sum() / denom
+    return (elem * m).sum() / m.sum().clamp_min(1.0)
 
 
 def cross_sectional_rank_loss(
@@ -256,44 +255,47 @@ def cross_sectional_rank_loss(
     """
     if temperature <= 0.0:
         raise ValueError(f"temperature must be > 0, got {temperature}")
+    if kind not in ("listnet", "corr"):
+        raise ValueError(f"unsupported rank_loss_type {kind!r}; expected 'listnet' or 'corr'")
+
     mask = valid_mask.to(dtype=torch.bool) & torch.isfinite(target)
     counts = mask.sum(dim=-1)  # (B,)
-    valid_days = counts >= 2
-    if not torch.any(valid_days):
-        return pred.sum() * 0.0
+    valid_days = counts >= 2  # (B,)
+    valid_days_f = valid_days.to(dtype=torch.float32)
+    day_denom = valid_days_f.sum().clamp_min(1.0)
 
-    p = pred[valid_days].float()
-    y = target[valid_days].float()
-    m = mask[valid_days]
+    p = pred.float()
+    y = target.float()
+    day_ok = valid_days.unsqueeze(-1)
+    m = mask & day_ok
 
     if kind == "listnet":
         neg_inf = torch.tensor(float("-inf"), dtype=torch.float32, device=p.device)
         inv_t = 1.0 / float(temperature)
-        y_masked = torch.where(m, y * inv_t, neg_inf)
-        p_masked = torch.where(m, p * inv_t, neg_inf)
+        y_safe = torch.where(m, y * inv_t, torch.zeros_like(y))
+        p_safe = torch.where(m, p * inv_t, torch.zeros_like(p))
+        y_masked = torch.where(day_ok, torch.where(m, y_safe, neg_inf), torch.zeros_like(y))
+        p_masked = torch.where(day_ok, torch.where(m, p_safe, neg_inf), torch.zeros_like(p))
         q = torch.softmax(y_masked, dim=-1)
         log_p = torch.log_softmax(p_masked, dim=-1)
         q_safe = torch.where(m, q, torch.zeros_like(q))
         log_p_safe = torch.where(m, log_p, torch.zeros_like(log_p))
         ce = -(q_safe * log_p_safe).sum(dim=-1)
-        return ce.mean()
+        return (ce * valid_days_f).sum() / day_denom
 
-    if kind == "corr":
-        mf = m.to(dtype=torch.float32)
-        cnt = mf.sum(dim=-1, keepdim=True).clamp_min(1.0)
-        p_zero = torch.where(m, p, torch.zeros_like(p))
-        y_zero = torch.where(m, y, torch.zeros_like(y))
-        p_mean = p_zero.sum(dim=-1, keepdim=True) / cnt
-        y_mean = y_zero.sum(dim=-1, keepdim=True) / cnt
-        dp = torch.where(m, p - p_mean, torch.zeros_like(p))
-        dy = torch.where(m, y - y_mean, torch.zeros_like(y))
-        cov = (dp * dy).sum(dim=-1)
-        p_std = torch.sqrt((dp * dp).sum(dim=-1) + 1e-8)
-        y_std = torch.sqrt((dy * dy).sum(dim=-1) + 1e-8)
-        corr = (cov / (p_std * y_std)).clamp(-1.0, 1.0)
-        return (1.0 - corr).mean()
-
-    raise ValueError(f"unsupported rank_loss_type {kind!r}; expected 'listnet' or 'corr'")
+    mf = m.to(dtype=torch.float32)
+    cnt = mf.sum(dim=-1, keepdim=True).clamp_min(1.0)
+    p_zero = torch.where(m, p, torch.zeros_like(p))
+    y_zero = torch.where(m, y, torch.zeros_like(y))
+    p_mean = p_zero.sum(dim=-1, keepdim=True) / cnt
+    y_mean = y_zero.sum(dim=-1, keepdim=True) / cnt
+    dp = torch.where(m, p - p_mean, torch.zeros_like(p))
+    dy = torch.where(m, y - y_mean, torch.zeros_like(y))
+    cov = (dp * dy).sum(dim=-1)
+    p_std = torch.sqrt((dp * dp).sum(dim=-1) + 1e-8)
+    y_std = torch.sqrt((dy * dy).sum(dim=-1) + 1e-8)
+    corr = (cov / (p_std * y_std)).clamp(-1.0, 1.0)
+    return ((1.0 - corr) * valid_days_f).sum() / day_denom
 
 
 def meta_composite_loss(

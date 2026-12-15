@@ -231,11 +231,14 @@ def compute_polymarket_features(
     if not asofs:
         return build_bucket_features(pd.DataFrame(), pd.DataFrame(), asofs, buckets)
 
-    max_asof = max(_to_utc_ts(a) for a in asofs).to_pydatetime()
+    utc_asofs = [_to_utc_ts(a) for a in asofs]
+    min_asof = min(utc_asofs).to_pydatetime()
+    max_asof = max(utc_asofs).to_pydatetime()
     m_rows = conn.execute(
         "SELECT market_id, bucket, yes_token_id, created_at, end_date, resolved_at "
-        "FROM polymarket_markets WHERE bucket = ANY(%s)",
-        (list(buckets),),
+        "FROM polymarket_markets "
+        "WHERE bucket = ANY(%s) AND (resolved_at IS NULL OR resolved_at > %s)",
+        (list(buckets), min_asof),
     ).fetchall()
     markets = pd.DataFrame(
         m_rows,

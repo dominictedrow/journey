@@ -1059,11 +1059,11 @@ def cnn1_vote_loss(
     if directional_loss_weight <= 0.0:
         return ce
     non_flat = y_cls != 1
-    if not torch.any(non_flat):
-        return ce
-    dir_logit = logits[non_flat, 2] - logits[non_flat, 0]
-    dir_target = (y_cls[non_flat] == 2).to(dtype=dir_logit.dtype)
-    dir_loss = F.binary_cross_entropy_with_logits(dir_logit, dir_target)
+    dir_logit = logits[:, 2] - logits[:, 0]
+    dir_target = (y_cls == 2).to(dtype=dir_logit.dtype)
+    dir_elem = F.binary_cross_entropy_with_logits(dir_logit, dir_target, reduction="none")
+    nf_f = non_flat.to(dtype=dir_elem.dtype)
+    dir_loss = (dir_elem * nf_f).sum() / nf_f.sum().clamp_min(1.0)
     return ce + float(directional_loss_weight) * dir_loss
 
 
@@ -1078,9 +1078,11 @@ def masked_aux_huber_loss(
     pred = aux_pred.reshape(-1)
     target = y_cont.reshape(-1)
     mask = torch.isfinite(target)
-    if not torch.any(mask):
-        return pred.sum() * 0.0
-    return F.smooth_l1_loss(pred[mask], target[mask].to(dtype=pred.dtype), beta=beta)
+    safe_pred = torch.where(mask, pred, torch.zeros_like(pred))
+    safe_target = torch.where(mask, target.to(dtype=pred.dtype), torch.zeros_like(pred))
+    elem = F.smooth_l1_loss(safe_pred, safe_target, reduction="none", beta=beta)
+    m_f = mask.to(dtype=elem.dtype)
+    return (elem * m_f).sum() / m_f.sum().clamp_min(1.0)
 
 
 def _forward_model_aux(
@@ -1276,6 +1278,8 @@ def train_cnn1_one(
         model.load_state_dict({k: v.to(dev) for k, v in best_state.items()})
         del best_state
     del opt, fwd, scheduler
+    if compiled:
+        torch._dynamo.reset()
     fitted = FittedStreaming(
         model=model,
         scaler=scaler,
@@ -1289,6 +1293,8 @@ def train_cnn1_one(
         fitted.temperature = fit_temperature(cal_logits, y_cls[inner.cal])
     if dev.type == "cuda":
         fitted.model.to("cpu")
+        if fitted.scaler is not None:
+            fitted.scaler.clear_device_cache()
         gc.collect()
         torch.cuda.empty_cache()
     return fitted
