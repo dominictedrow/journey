@@ -28,7 +28,7 @@ from datetime import UTC, date, datetime, time
 from typing import Any
 
 from qt.collect import pit
-from qt.collect.base import CollectResult, RunCtx, insert_rows
+from qt.collect.base import CollectResult, RunCtx, exceeds_failure_budget, insert_rows
 from qt.collect.fed import EVENT_COLS
 from qt.collect.http import HttpError
 from qt.common.calendar import ET
@@ -142,7 +142,7 @@ class CongressCollector:
         cfg = ctx.settings.config.collect.congress
         pit_cfg = ctx.settings.config.collect.pit
         now = self.clock()
-        cursor = dict(ctx.cursor)
+        cursor = ctx.cursor  # mutate in-place so base.py persists partial progress on exception
         res = CollectResult(cursor=cursor)
         first_run = "live_since" not in cursor
         live_since = now if first_run else datetime.fromisoformat(cursor["live_since"])
@@ -161,6 +161,8 @@ class CongressCollector:
 
         # live slice: bills updated since the last run
         seen = 0
+        live_attempted = 0
+        live_failed: dict[str, str] = {}
         if not first_run:
             for _, page in self._pages(
                 ctx, "bill", "bills", sort="updateDate+asc",
@@ -169,9 +171,29 @@ class CongressCollector:
             ):  # fmt: skip
                 for b in page:
                     if is_candidate(cfg, b):
-                        store(b, backfill=False)
-                        seen += 1
-                ctx.conn.commit()
+                        live_attempted += 1
+                        try:
+                            store(b, backfill=False)
+                            ctx.conn.commit()
+                            seen += 1
+                        except Exception as e:  # noqa: BLE001  (one bad bill never aborts the slice)
+                            ctx.conn.rollback()
+                            bid = bill_id(b)
+                            live_failed[bid] = f"{type(e).__name__}: {e}"
+                            log.warning(
+                                "congress_live_bill_failed",
+                                extra={"bill": bid, "error": live_failed[bid]},
+                            )
+                cursor["live_bills"] = seen
+        if live_failed:
+            cursor["live_failed"] = len(live_failed)
+            if exceeds_failure_budget(len(live_failed), live_attempted):
+                raise RuntimeError(
+                    f"{len(live_failed)}/{live_attempted} congress live bills failed: "
+                    f"{dict(list(live_failed.items())[:10])}"
+                )
+        else:
+            cursor.pop("live_failed", None)
         cursor["live_since"] = now.isoformat()
         cursor["live_bills"] = seen
 

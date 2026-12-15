@@ -158,10 +158,13 @@ class DeltaMlp(nn.Module):
 
 
 def _masked_huber(pred: Tensor, target: Tensor, huber_delta: float) -> Tensor:
+    pred_f = pred.float()
     valid = torch.isfinite(target)
-    if not valid.any():
-        return pred.float().sum() * 0.0
-    return F.huber_loss(pred.float()[valid], target.float()[valid], delta=huber_delta)
+    safe_pred = torch.where(valid, pred_f, torch.zeros_like(pred_f))
+    safe_target = torch.where(valid, target.float(), torch.zeros_like(pred_f))
+    elem = F.huber_loss(safe_pred, safe_target, reduction="none", delta=huber_delta)
+    valid_f = valid.to(dtype=pred_f.dtype)
+    return (elem * valid_f).sum() / valid_f.sum().clamp_min(1.0)
 
 
 def delta_mlp_loss(

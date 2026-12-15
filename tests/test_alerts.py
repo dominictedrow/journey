@@ -180,11 +180,11 @@ def test_deliver_releases_lock_before_http_post(cfg):
 def test_os_notify_win32_passes_create_no_window(monkeypatch):
     captured: dict[str, object] = {}
 
-    def fake_run(*args, **kwargs):
+    def fake_popen(*args, **kwargs):
         captured.update(kwargs)
 
     monkeypatch.setattr("qt.common.alerts.sys.platform", "win32")
-    monkeypatch.setattr("qt.common.alerts.subprocess.run", fake_run)
+    monkeypatch.setattr("qt.common.alerts.subprocess.Popen", fake_popen)
     if not hasattr(subprocess, "CREATE_NO_WINDOW"):
         monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
     assert alerts.os_notify("title", "body") is True

@@ -102,10 +102,11 @@ def frame_asof(
     *,
     where: Mapping[str, Any] | None = None,
     where_in: Mapping[str, Sequence[Any]] | None = None,
+    where_gte: Mapping[str, Any] | None = None,
     columns: Sequence[str] | None = None,
     order_by: Sequence[str] = ("released_at",),
 ) -> pd.DataFrame:
-    """Bulk form of :func:`latest_rows` as a DataFrame, with ``IN`` filters for many keys.
+    """Bulk form of :func:`latest_rows` as a DataFrame, with ``IN`` and ``>=`` filters.
 
     Same rule: only rows with ``released_at <= asof``. Phase 3 loads a whole history once with the
     run's last decision time, then cuts each earlier decision time in memory on ``released_at``.
@@ -121,6 +122,9 @@ def frame_asof(
     for k, vs in (where_in or {}).items():
         conds.append(sql.SQL("{} = ANY(%s)").format(sql.Identifier(k)))
         params.append(list(vs))
+    for k, v in (where_gte or {}).items():
+        conds.append(sql.SQL("{} >= %s").format(sql.Identifier(k)))
+        params.append(v)
     q = sql.SQL("SELECT {} FROM {} WHERE {} ORDER BY {}").format(
         cols,
         sql.Identifier(table),

@@ -73,7 +73,7 @@ class CorpActionsCollector:
         cfg = ctx.settings.config.collect.corp_actions
         now = self.clock()
         today = now.astimezone(ET).date()
-        cursor = dict(ctx.cursor)
+        cursor = ctx.cursor  # mutate in-place so base.py persists partial progress on exception
         res = CollectResult(cursor=cursor)
         end = today + timedelta(days=cfg.lookahead_days)
         symbols = [r[0] for r in ctx.conn.execute(
@@ -108,6 +108,7 @@ class CorpActionsCollector:
                     res.add("raw_events", insert_rows(ctx.conn, "raw_events", EVENT_COLS, rows))
                     ctx.conn.commit()
                     succeeded.update(chunk)
+                    cursor["symbols_done"] = sorted(done | succeeded)
                 except Exception as e:  # noqa: BLE001  (one bad batch never stops the rest)
                     ctx.conn.rollback()
                     err = f"{type(e).__name__}: {e}"

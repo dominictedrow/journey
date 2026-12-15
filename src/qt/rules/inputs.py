@@ -221,6 +221,7 @@ class InputBuilder:
         hi = end + timedelta(days=ic.fill_lookahead_days)
         self._conn = conn
         self._lo = lo
+        self._start = start
         self._end = end
         self._live = live
         self._news_loaded = False
@@ -304,7 +305,25 @@ class InputBuilder:
         self.bars = df
 
     def _load_membership(self, conn, end: date) -> None:
-        m = finputs.load_membership(conn, self._clip(self._t(end)).to_pydatetime(), "SPX")
+        cutoff = self._clip(self._t(end)).to_pydatetime()
+        if self._live or self._start == self._end:
+            rows = conn.execute(
+                "SELECT snapshot_at, ticker, source, asset_id, released_at "
+                "FROM index_membership "
+                "WHERE index_code = %s AND released_at <= %s "
+                "AND snapshot_at = ("
+                "  SELECT max(snapshot_at) FROM index_membership "
+                "  WHERE index_code = %s AND released_at <= %s"
+                ") ORDER BY released_at, snapshot_at",
+                ("SPX", cutoff, "SPX", cutoff),
+            ).fetchall()
+            m = pd.DataFrame(
+                rows, columns=["snapshot_at", "ticker", "source", "asset_id", "released_at"]
+            )
+            for c in ("snapshot_at", "released_at"):
+                m[c] = pd.to_datetime(m[c], utc=True)
+        else:
+            m = finputs.load_membership(conn, cutoff, "SPX")
         self._mem_rel = sorted(m["released_at"].unique())  # tz-aware Timestamps
         self._mem = m
         self._mem_cache: dict[int, set[int]] = {}
@@ -315,12 +334,32 @@ class InputBuilder:
             self._mem_cache[n] = finputs.members_at(self._mem, t.to_pydatetime())
         return self._mem_cache[n]
 
+    def _held_asset_ids(self, conn) -> set[int]:
+        try:
+            rows = conn.execute("SELECT asset_id FROM positions WHERE qty > 0").fetchall()
+            return {int(r[0]) for r in rows}
+        except Exception:  # noqa: BLE001
+            return set()
+
     def _load_fundamentals(self, conn, start: date, end: date) -> None:
         """Per equity asset one snapshot per filing release time (>= the last one before start)."""
         fc = self.cfg.features.fundamentals
+        cutoff_ts = self._clip(self._t(end))
+        cutoff = cutoff_ts.to_pydatetime()
         eq = self.assets.index[self.assets["asset_class"] == "equity"]
-        facts = finputs.load_fundamentals(conn, self._clip(self._t(end)).to_pydatetime(),
-                                          fund.tags_used(fc), list(eq))  # fmt: skip
+        since_dt: datetime | None = None
+        if self._live or self._start == self._end:
+            needed = self._members(cutoff_ts) | self._held_asset_ids(conn)
+            eq_list = [int(a) for a in eq if int(a) in needed] if needed else list(eq)
+            since_dt = cutoff - timedelta(days=5 * 366)
+        else:
+            eq_list = list(eq)
+        if not eq_list:
+            self._fund = {}
+            return
+        facts = finputs.load_fundamentals(
+            conn, cutoff, fund.tags_used(fc), eq_list, since=since_dt
+        )
         t_lo = self._t(start).value
         tl_by: dict[int, pd.DataFrame] = {}
         n = self.rc.inputs.fcf_quarters

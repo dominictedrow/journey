@@ -64,10 +64,15 @@ class Fitted:
         if was_cpu:
             self.model.to(dev)
         self.model.eval()
+        cast = (
+            (lambda: torch.autocast(dev.type, dtype=torch.bfloat16))
+            if dev.type == "cuda"
+            else contextlib.nullcontext
+        )
         try:
-            z = torch.as_tensor(self.scaler.transform(x))
-            z = z.pin_memory().to(dev, non_blocking=True) if dev.type == "cuda" else z.to(dev)
-            return self.model(z).float().cpu().numpy().astype(np.float64)
+            z = torch.as_tensor(self.scaler.transform(x)).to(dev)
+            with cast():
+                return self.model(z).float().cpu().numpy().astype(np.float64)
         finally:
             if was_cpu:
                 self.model.to("cpu")
@@ -104,7 +109,7 @@ def _maybe_compile(model: nn.Module, plan: DevicePlan,
     if not plan.compile:
         return model, False
     try:
-        cm = torch.compile(model)
+        cm = torch.compile(model, dynamic=True)
         with torch.autocast("cuda", dtype=torch.bfloat16):
             cm(probe).float().sum().backward()  # compile errors surface at the first call
         model.zero_grad(set_to_none=True)
@@ -174,6 +179,8 @@ def train_one(build: Builder, x: np.ndarray, y: np.ndarray, inner: Inner, ms: Mo
         model.load_state_dict({k: v.to(dev) for k, v in best_state.items()})
         del best_state
     del opt, xs, ys, vi, fwd
+    if compiled:
+        torch._dynamo.reset()
     fitted = Fitted(model, scaler, plan.device, history=hist, best_epoch=best_epoch,
                     compiled=compiled)  # fmt: skip
     if not binary:

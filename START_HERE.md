@@ -4,27 +4,39 @@
 
 ---
 
-## CURRENT CHECKPOINT: v37 / 2026-12-14 (Session 33 — **10 / 10 Live Trained Models on Paper**, Objective Shift to Model Quality & System Extension)
+## CURRENT CHECKPOINT: v38 / 2026-12-14 (Session 34, D-098 — Wave 5 Full-Stack Infrastructure, RAM/DB Loading & PyTorch Kernel Hardening)
 
 | | |
 |---|---|
-| **Phase** | **10 / 10 LIVE TRAINED MODELS MILESTONE (D-097):** Verified `market_transformer@3` with a 2025 pre-holdout fill-rate-matched comparison vs `q70` (`n = 280,904`: tied on equity at matched `63.39%` fill `-71.79` vs `-72.31 bps`, while cleanly hitting the `70%` target fill rate at `71.49%` eq / `74.30%` cr) and a live `pricing.py` + `limit_price_for_order` smoke check (`AAPL` & `BTC/USD`, buy & sell, 0 fallbacks, ~250ms/order). **Activated `market_transformer@3` off `stub_market_transformer@1` — all 10 / 10 model slots are now live with trained models (zero stubs remaining).** **New objective:** shift from unblocking stubs to **improving model quality even further and extending the system where appropriate**. |
-| **Last session** | S33 ([handoff](docs/handoffs/2026-12-14_s33_all_10_models_live.md)) |
-| **DB / Live** | Migrations through **018**. Scheduler running (`\quant_trader\scheduler`). **Active paper slots (10 / 10 trained, 0 stubs):** `svm_relevance@1`, `llm_news@2`, `delta_mlp@1`, `vote_mlp@4`, `vote_cnn1@6`, `vote_cnn2@7`, `vote_transformer@4`, `vote_polymarket@4`, `meta_learner@7`, **`market_transformer@3`**. |
-| **Git** | Branch `vibe/quant_trader` (`a05714c` + S33 docs update for `D-097` / 10-of-10 live milestone). |
+| **Phase** | **WAVE 5 HARDENING COMPLETE (D-098):** Completed a 3-agent code review + 3-worker parallel fix pass across collectors, scheduler, memory loading, and PyTorch kernels so the 10/10 live pipeline runs lean and unattended 24/7 on Windows. **Key wins:** (1) Fixed live stale-`vote_panel` scoring + ~35 GB daily memmap thrash via a single shared compact in-memory live `VotePanel` (`build_live_vote_panel_from_db`, ~160d from Postgres `features`), cutting live `slots.run_chain` from **190s → 58.2s** (`790/790` finite `meta_scores`); (2) Subprocess-isolated `rules_daily` (`run_rules_daily.py`) so the 24/7 scheduler never retains PyTorch/CUDA RAM; (3) Fixed `news`/`fed_rss` 100%-outage freshness gate, `collect_news` 18-min spike, `backup.py` restore retries/timeout, `sched.shutdown(wait=True)` + orphan sweep, `HttpClient` leaks, SQL `ts >= since` pushdown in `frame_asof`/`load_bars`, lean live `InputBuilder`/`hmm_refit`; (4) Enabled FlashAttention + RoPE cache in `DecoderTrunk`, multi-GPU `empty_cache()` + `default_staging_pool().clear()` in `llm/infer.py`, removed WDDM per-batch `pin_memory()`, and made training losses sync-free. |
+| **Last session** | S34 ([handoff](docs/handoffs/2026-12-14_s34_wave5_infra_memory_kernels.md)) |
+| **DB / Live** | Migrations through **018**. Scheduler restarted (`\quant_trader\scheduler`). **Active paper slots (10 / 10 trained, 0 stubs):** `svm_relevance@1`, `llm_news@2`, `delta_mlp@1`, `vote_mlp@4`, `vote_cnn1@6`, `vote_cnn2@7`, `vote_transformer@4`, `vote_polymarket@4`, `meta_learner@7`, `market_transformer@3`. |
+| **Git** | Wave 5 fixes + 55 new unit tests (`test_wave5_*.py`) + `D-098` / S34 docs committed on `vibe/quant_trader` (`ruff check .` clean, `83 passed` across Wave 5 + alerts + news collector suites); ready to push on Dom's OK. |
 
 ### Next exact task
-1. **Model quality upgrades & system extensions (new primary focus):** Prioritize the highest-leverage quality improvements across the live 10-model stack (e.g., `meta_learner` cross-sectional IC & 5-vote fusion, `market_transformer` Stage 2 once real paper fills + L2 accumulate, `vote_transformer` / `vote_cnn2` crypto edge, or new alpha/data extensions).
-2. **Verify full 10/10 live cycle:** Confirm tonight's `18:10 ET` `rules_daily` / `slots.run_chain` run and tomorrow's `09:45 ET` `exec_place` using `market_transformer@3` live limit pricing.
+1. **Push check (Dom):** Push Wave 5 hardening commit on `vibe/quant_trader` to `origin` on Dom's OK.
+2. **Model quality upgrades & system extensions (primary focus):** Now that all 10 models are live on fresh daily data and the background infrastructure is hardened, pick our first post-milestone quality upgrade or system extension.
 3. **Operational carry-overs:** Market-hours (`10:00–15:15 ET`) `$1` live smoke test (`QT_LIVE_SMOKE=1 python -m pytest tests/test_live_smoke.py -s`); confirm first `exec_preopen` with equity holdings (D-075).
 
 ### Open questions for Dom
+- [ ] Push Wave 5 hardening commit on `vibe/quant_trader` to `origin`?
 - [ ] Which model quality upgrade or system extension do we want to tackle first?
 - [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; crypto volume source
 
 ---
 
 ## Prior checkpoints
+
+## CHECKPOINT: v37 / 2026-12-14 (Session 33 — **10 / 10 Live Trained Models on Paper**, Objective Shift to Model Quality & System Extension)
+
+| | |
+|---|---|
+| **Phase** | **10 / 10 LIVE TRAINED MODELS MILESTONE (D-097):** Verified `market_transformer@3` with a 2025 pre-holdout fill-rate-matched comparison vs `q70` (`n = 280,904`: tied on equity at matched `63.39%` fill `-71.79` vs `-72.31 bps`, while cleanly hitting the `70%` target fill rate at `71.49%` eq / `74.30%` cr) and a live `pricing.py` + `limit_price_for_order` smoke check (`AAPL` & `BTC/USD`, buy & sell, 0 fallbacks, ~250ms/order). **Activated `market_transformer@3` off `stub_market_transformer@1` — all 10 / 10 model slots are now live with trained models (zero stubs remaining).** **New objective:** shift from unblocking stubs to **improving model quality even further and extending the system where appropriate**. |
+| **Last session** | S33 ([handoff](docs/handoffs/2026-12-14_s33_all_10_models_live.md)) |
+| **DB / Live** | Migrations through **018**. Scheduler running (`\quant_trader\scheduler`). **Active paper slots (10 / 10 trained, 0 stubs):** `svm_relevance@1`, `llm_news@2`, `delta_mlp@1`, `vote_mlp@4`, `vote_cnn1@6`, `vote_cnn2@7`, `vote_transformer@4`, `vote_polymarket@4`, `meta_learner@7`, **`market_transformer@3`**. |
+| **Git** | Committed (`e5d25ac`) and pushed to `origin/vibe/quant_trader`. |
+
+---
 
 ## CHECKPOINT: v36 / 2026-12-14 (Session 32, EXP-028 — `vote_cnn2@7` salvaged & activated, 9 / 10 live trained models, 5 / 5 positive-IC vote models)
 

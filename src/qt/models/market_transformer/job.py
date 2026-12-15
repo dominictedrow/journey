@@ -689,6 +689,13 @@ def save_artifacts(
 _ARTIFACT_CACHE: dict[Path, tuple[MarketTransformer, BarContextScaler, MarketTransformerCfg]] = {}
 
 
+def clear_artifact_cache() -> None:
+    """Release cached Market Transformer model artifacts from CPU memory."""
+    if _ARTIFACT_CACHE:
+        _ARTIFACT_CACHE.clear()
+        gc.collect()
+
+
 def _json_safe(obj: Any) -> Any:
     if isinstance(obj, float):
         return None if not np.isfinite(obj) else obj

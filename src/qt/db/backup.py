@@ -55,10 +55,22 @@ class BackupResult:
         return not self.mismatches
 
 
-def _compose(service: str, *cmd: str, stdin=None, stdout=None) -> subprocess.CompletedProcess:
+def _compose(
+    service: str, *cmd: str, stdin=None, stdout=None, timeout: int = 1800
+) -> subprocess.CompletedProcess:
     args = ["docker", "compose", "exec", "-T", service, *cmd]
+    kw: dict[str, object] = {}
+    if sys.platform == "win32":
+        kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     return subprocess.run(
-        args, cwd=REPO_ROOT, stdin=stdin, stdout=stdout, stderr=subprocess.PIPE, check=False
+        args,
+        cwd=REPO_ROOT,
+        stdin=stdin,
+        stdout=stdout,
+        stderr=subprocess.PIPE,
+        timeout=timeout,
+        check=False,
+        **kw,
     )
 
 
@@ -97,8 +109,8 @@ def dump(settings: Settings, src_db: str, dump_file: Path, snapshot: str | None 
 
 def restore(settings: Settings, dump_file: Path, dst_db: str) -> None:
     with (
-        dbconn.connect(settings, "primary", "postgres", autocommit=True) as p,
-        dbconn.connect(settings, "backup", "postgres", autocommit=True) as b,
+        _connect_retry(settings, "primary", "postgres", autocommit=True) as p,
+        _connect_retry(settings, "backup", "postgres", autocommit=True) as b,
     ):
         if _system_id(p) == _system_id(b):
             raise BackupError(
@@ -108,7 +120,7 @@ def restore(settings: Settings, dump_file: Path, dst_db: str) -> None:
         b.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(dst_db)))
         b.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(dst_db)))
 
-    with dbconn.connect(settings, "backup", dst_db, autocommit=True) as b:
+    with _connect_retry(settings, "backup", dst_db, autocommit=True) as b:
         b.execute("CREATE EXTENSION IF NOT EXISTS timescaledb")
         b.execute("SELECT timescaledb_pre_restore()")
 
@@ -126,7 +138,7 @@ def restore(settings: Settings, dump_file: Path, dst_db: str) -> None:
         )
     stderr = r.stderr.decode(errors="replace")
 
-    with dbconn.connect(settings, "backup", dst_db, autocommit=True) as b:
+    with _connect_retry(settings, "backup", dst_db, autocommit=True) as b:
         b.execute("SELECT timescaledb_post_restore()")
 
     if r.returncode != 0:
@@ -148,6 +160,7 @@ def _connect_retry(
     target: str = "primary",
     dbname: str | None = None,
     *,
+    autocommit: bool = False,
     retries: int = 3,
     backoff_s: float = 1.0,
     sleep: Callable[[float], None] = time.sleep,
@@ -156,6 +169,8 @@ def _connect_retry(
     attempt = 0
     while True:
         try:
+            if autocommit:
+                return dbconn.connect(settings, target, dbname, autocommit=True)
             return dbconn.connect(settings, target, dbname)
         except psycopg.OperationalError as exc:
             attempt += 1

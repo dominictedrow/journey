@@ -69,7 +69,7 @@ class FedRssCollector:
 
     def collect(self, ctx: RunCtx, *, since: datetime | None, until: datetime) -> CollectResult:
         cfg = ctx.settings.config.collect.fed
-        cursor = dict(ctx.cursor)
+        cursor = ctx.cursor  # mutate in-place so base.py persists feed_failures on exception
         backfill = not cursor.get("initialized", False)
         res = CollectResult(cursor=cursor)
         rows, done, failed = [], set(), {}
@@ -92,12 +92,12 @@ class FedRssCollector:
                 else:
                     rows.append(row)
 
-        if failed and len(failed) == len(cfg.feeds):
+        if cfg.feeds and len(failed) == len(cfg.feeds):
             log.warning(
                 "all_fed_feeds_failed",
                 extra={"count": len(failed), "feeds": sorted(failed)},
             )
-            return res
+            raise RuntimeError(f"all {len(failed)} fed feeds failed: {sorted(failed)}")
         res.add("raw_events", insert_rows(ctx.conn, "raw_events", EVENT_COLS, rows))
         cursor["initialized"] = True
         return res

@@ -93,8 +93,11 @@ class DigestExpert(nn.Module):
         checkpointing: bool | None = None,
     ) -> LanguageOutputs:
         text_emb = self.trunk.embed_tokens(text_ids)
+        # Right-padded text sequences: causal attention prevents real tokens from attending
+        # to trailing pad tokens, and LanguageHeads masks padded positions via text_mask.
+        # Passing valid_mask=None enables FlashAttention (is_causal=True) with zero CUDA sync.
         h = self.trunk.forward_embeds(
-            text_emb, valid_mask=text_mask, checkpointing=checkpointing
+            text_emb, valid_mask=None, checkpointing=checkpointing
         )
         return self.lang_heads(h, text_mask=text_mask)
 
@@ -158,7 +161,9 @@ class MoENewsLLM(nn.Module):
                 ids_0, text_mask=m_0, checkpointing=checkpointing
             )
 
-        route_cpu = route_ids.detach().to("cpu")
+        route_cpu = (
+            route_ids.detach() if route_ids.device.type == "cpu" else route_ids.detach().to("cpu")
+        )
         if bool((route_cpu == EXPERT_STOCK).all().item()):
             ids_0 = transfer_tensor(text_ids, self.stock_device, pool=self.staging_pool)
             m_0 = (
@@ -342,8 +347,11 @@ class NewsLLM(nn.Module):
     ) -> LanguageOutputs:
         """Language pass (doc 08 §6.2): numeric tokens are absent/masked so numbers cannot leak."""
         text_emb = self.trunk.embed_tokens(text_ids)
+        # Right-padded text sequences: causal attention prevents real tokens from attending
+        # to trailing pad tokens, and LanguageHeads masks padded positions via text_mask.
+        # Passing valid_mask=None enables FlashAttention (is_causal=True) with zero CUDA sync.
         h = self.trunk.forward_embeds(
-            text_emb, valid_mask=text_mask, checkpointing=checkpointing
+            text_emb, valid_mask=None, checkpointing=checkpointing
         )
         return self.lang_heads(h, text_mask=text_mask)
 

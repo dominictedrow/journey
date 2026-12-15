@@ -9,8 +9,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
-from collections.abc import Iterable
+import threading
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
 
@@ -59,6 +61,37 @@ class Tagger:
             if rx.search(text):
                 out.add(a.ticker)
         return sorted(out)
+
+
+_TAGGER_CACHE_LOCK = threading.Lock()
+_TAGGER_CACHE: dict[tuple[int, str, tuple[str, ...]], Tagger] = {}
+_TAGGER_CACHE_MAX = 4
+
+
+def _aliases_digest(aliases: Sequence[Alias]) -> str:
+    h = hashlib.sha256()
+    for a in aliases:
+        h.update(
+            f"{a.ticker}\x1f{a.alias}\x1f{int(a.case_sensitive)}\x1f{int(a.needs_cue)}"
+            f"\x1f{a.valid_from}\x1f{a.valid_to}\n".encode()
+        )
+    return h.hexdigest()
+
+
+def cached_tagger(aliases: Sequence[Alias], finance_cues: Iterable[str]) -> Tagger:
+    """Return a cached :class:`Tagger` keyed by alias content + cues (avoids regex recompile)."""
+    cues = tuple(finance_cues)
+    key = (len(aliases), _aliases_digest(aliases), cues)
+    with _TAGGER_CACHE_LOCK:
+        hit = _TAGGER_CACHE.get(key)
+        if hit is not None:
+            return hit
+    built = Tagger(aliases, cues)
+    with _TAGGER_CACHE_LOCK:
+        if len(_TAGGER_CACHE) >= _TAGGER_CACHE_MAX:
+            _TAGGER_CACHE.pop(next(iter(_TAGGER_CACHE)))
+        _TAGGER_CACHE[key] = built
+    return built
 
 
 def _overlap(a0: date | None, a1: date | None, b0: date | None, b1: date | None):

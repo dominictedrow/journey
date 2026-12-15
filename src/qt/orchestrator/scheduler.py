@@ -15,6 +15,7 @@ import argparse
 import logging
 import signal
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
@@ -151,14 +152,19 @@ def build_scheduler(
     )
     add(runner.check_freshness, IntervalTrigger(minutes=sc.freshness_check_min), "freshness",
         first=now + timedelta(minutes=sc.freshness_check_min))  # fmt: skip
+    daily_grace = max(7200, sc.replan_misfire_grace_s)
     add(runner.run_job, CronTrigger(hour=crypto.hour, minute=crypto.minute, timezone=UTC),
-        "crypto_daily", ["crypto_daily"])  # fmt: skip
-    add(runner.run_job, _cron_et(sc.congress_et), "congress_daily", ["congress_daily"])
-    add(runner.run_session_job, _cron_et(sc.earnings_et), "earnings_daily", ["earnings_daily"])
+        "crypto_daily", ["crypto_daily"], misfire_grace_time=daily_grace)  # fmt: skip
+    add(runner.run_job, _cron_et(sc.congress_et), "congress_daily", ["congress_daily"],
+        misfire_grace_time=daily_grace)  # fmt: skip
+    add(runner.run_session_job, _cron_et(sc.earnings_et), "earnings_daily", ["earnings_daily"],
+        misfire_grace_time=daily_grace)  # fmt: skip
     add(runner.run_job, _cron_et(sc.weekly.time_et, day_of_week=sc.weekly.day), "weekly",
         ["weekly"])  # fmt: skip
-    add(runner.backup, _cron_et(settings.config.backup.evening_time_et), "backup")
-    add(runner.daily_summary, _cron_et(sc.summary_et), "daily_summary")
+    add(runner.backup, _cron_et(settings.config.backup.evening_time_et), "backup",
+        misfire_grace_time=daily_grace)  # fmt: skip
+    add(runner.daily_summary, _cron_et(sc.summary_et), "daily_summary",
+        misfire_grace_time=daily_grace)  # fmt: skip
     add(
         plan_stock_daily,
         _cron_et(sc.replan_et),
@@ -168,8 +174,10 @@ def build_scheduler(
         misfire_grace_time=sc.replan_misfire_grace_s,
     )
     fb, hm = settings.config.features.build, settings.config.features.regime.hmm
-    add(runner.features_daily, _cron_et(fb.run_et), "features_daily")
-    add(runner.labels_daily, _cron_et(settings.config.labels.daily_et), "labels_daily")
+    add(runner.features_daily, _cron_et(fb.run_et), "features_daily",
+        misfire_grace_time=daily_grace)  # fmt: skip
+    add(runner.labels_daily, _cron_et(settings.config.labels.daily_et), "labels_daily",
+        misfire_grace_time=daily_grace)  # fmt: skip
     # first <weekday> of the month: APScheduler ANDs day and day_of_week
     add(runner.hmm_refit, _cron_et(hm.refit_et, day="1-7", day_of_week=hm.refit_weekday),
         "hmm_refit")  # fmt: skip
@@ -220,7 +228,12 @@ def build_scheduler(
                                 extra={"id": cmd.id, "issued_at": cmd.issued_at.isoformat()},
                             )
                             continue
-                        sched.shutdown(wait=False)
+                        # Spawn off-thread so wait=True doesn't deadlock joining our own worker.
+                        threading.Thread(
+                            target=sched.shutdown,
+                            kwargs={"wait": True},
+                            name="scheduler-stop",
+                        ).start()
                         return
         except Exception:
             log.debug("command_poll_failed", exc_info=True)
@@ -315,6 +328,21 @@ def _pooled_connect(
     return _acquire
 
 
+def sweep_orphaned_runs(connect: Callable[[], Any], *, min_age_min: int = 1) -> int:
+    """Mark leftover ``status='running'`` rows from a prior scheduler crash as failed."""
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE runs "
+            "SET status = 'failed', finished_at = now(), error = 'scheduler_restart_orphan' "
+            "WHERE status = 'running' AND started_at < now() - make_interval(mins => %s)",
+            (min_age_min,),
+        )
+        swept = int(cur.rowcount or 0)
+    if swept:
+        log.warning("orphaned_runs_swept", extra={"count": swept})
+    return swept
+
+
 def main(
     argv: list[str] | None = None,
     *,
@@ -338,6 +366,10 @@ def main(
         qtlog.setup(settings, connect=connect)
         if settings.profile != "paper":
             log.warning("scheduler_not_paper_profile", extra={"profile": settings.profile})
+        try:
+            sweep_orphaned_runs(connect)
+        except Exception:
+            log.debug("orphan_sweep_failed", exc_info=True)
         cal = TradingCalendar(settings.config.calendar)
         http = HttpClient(settings.config.collect.http)
         runner = JobRunner(settings, connect, http, cal)
@@ -345,7 +377,7 @@ def main(
 
         def stop(signum: int, _frame: Any) -> None:
             log.info("scheduler_stopping", extra={"signal": signum})
-            sched.shutdown(wait=False)
+            sched.shutdown(wait=True)
 
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGINT, stop)

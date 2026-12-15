@@ -135,7 +135,8 @@ def evaluate(
 ) -> float:
     was_training = model.training
     model.eval()
-    losses: list[float] = []
+    acc_dtype = torch.float32 if dev.type == "mps" else torch.float64
+    loss_acc = torch.zeros((), dtype=acc_dtype, device=dev)
     for _ in range(batches):
         x, y = loader.next_batch(micro_batch, dev)
         if use_bf16:
@@ -143,10 +144,10 @@ def evaluate(
                 loss = lm_loss(model.forward_lm(x), y)
         else:
             loss = lm_loss(model.forward_lm(x), y)
-        losses.append(float(loss.item()))
+        loss_acc += loss.detach().to(acc_dtype)
     if was_training:
         model.train()
-    return float(sum(losses) / max(1, len(losses)))
+    return float(loss_acc.item()) / max(1, batches)
 
 
 def pretrain_lm(
@@ -238,7 +239,8 @@ def pretrain_lm(
 
         t0 = time.perf_counter()
         opt.zero_grad(set_to_none=True)
-        accum_loss = 0.0
+        acc_dtype = torch.float32 if dev.type == "mps" else torch.float64
+        accum_loss = torch.zeros((), dtype=acc_dtype, device=dev)
         for _ in range(pre_cfg.grad_accum):
             x, y = train_loader.next_batch(pre_cfg.micro_batch, dev)
             if use_bf16:
@@ -247,11 +249,11 @@ def pretrain_lm(
             else:
                 loss = lm_loss(model.forward_lm(x), y) / pre_cfg.grad_accum
             loss.backward()
-            accum_loss += float(loss.item())
+            accum_loss += loss.detach().to(acc_dtype)
 
         torch.nn.utils.clip_grad_norm_(model.parameters(), pre_cfg.grad_clip)
         opt.step()
-        last_train = accum_loss
+        last_train = float(accum_loss.item())
         tokens_seen += tokens_per_step
         done_step = step + 1
         dt = time.perf_counter() - t0
@@ -339,16 +341,17 @@ def evaluate_finetune(
     """Compute per-head validation losses and classification accuracies on ``samples``."""
     was_training = model.training
     model.eval()
-    totals: dict[str, float] = {
-        "tickers_bce": 0.0,
-        "keywords_bce": 0.0,
-        "sentiment_ce": 0.0,
-        "event_ce": 0.0,
-        "delta_huber": 0.0,
-        "total_loss": 0.0,
+    acc_dtype = torch.float32 if dev.type == "mps" else torch.float64
+    totals: dict[str, Tensor] = {
+        "tickers_bce": torch.zeros((), dtype=acc_dtype, device=dev),
+        "keywords_bce": torch.zeros((), dtype=acc_dtype, device=dev),
+        "sentiment_ce": torch.zeros((), dtype=acc_dtype, device=dev),
+        "event_ce": torch.zeros((), dtype=acc_dtype, device=dev),
+        "delta_huber": torch.zeros((), dtype=acc_dtype, device=dev),
+        "total_loss": torch.zeros((), dtype=acc_dtype, device=dev),
     }
-    sent_correct = 0
-    ev_correct = 0
+    sent_correct = torch.zeros((), dtype=torch.int64, device=dev)
+    ev_correct = torch.zeros((), dtype=torch.int64, device=dev)
     n_items = 0
     n_batches = 0
 
@@ -382,25 +385,25 @@ def evaluate_finetune(
         )
         total = lang_weight * l_lang + delta_weight * l_delta
 
-        totals["tickers_bce"] += float(parts["tickers"].item())
-        totals["keywords_bce"] += float(parts["keywords"].item())
-        totals["sentiment_ce"] += float(parts["sentiment"].item())
-        totals["event_ce"] += float(parts["event"].item())
-        totals["delta_huber"] += float(l_delta.item())
-        totals["total_loss"] += float(total.item())
+        totals["tickers_bce"] += parts["tickers"].detach().to(acc_dtype)
+        totals["keywords_bce"] += parts["keywords"].detach().to(acc_dtype)
+        totals["sentiment_ce"] += parts["sentiment"].detach().to(acc_dtype)
+        totals["event_ce"] += parts["event"].detach().to(acc_dtype)
+        totals["delta_huber"] += l_delta.detach().to(acc_dtype)
+        totals["total_loss"] += total.detach().to(acc_dtype)
 
         s_pred = lang_out.sentiment.argmax(dim=-1)
-        sent_correct += int((s_pred == batch.lang_targets.sentiment).sum().item())
-        ev_correct += int((lang_out.event.argmax(dim=-1) == batch.lang_targets.event).sum().item())
+        sent_correct += (s_pred == batch.lang_targets.sentiment).sum()
+        ev_correct += (lang_out.event.argmax(dim=-1) == batch.lang_targets.event).sum()
         n_items += batch.text_ids.shape[0]
         n_batches += 1
 
     if was_training:
         model.train()
     denom = max(1, n_batches)
-    out = {k: v / denom for k, v in totals.items()}
-    out["sentiment_acc"] = sent_correct / max(1, n_items)
-    out["event_acc"] = ev_correct / max(1, n_items)
+    out = {k: float(v.item()) / denom for k, v in totals.items()}
+    out["sentiment_acc"] = int(sent_correct.item()) / max(1, n_items)
+    out["event_acc"] = int(ev_correct.item()) / max(1, n_items)
     return out
 
 
@@ -515,7 +518,8 @@ def finetune_llm(
         order = rng.permutation(len(train_samples)).tolist()
         opt.zero_grad(set_to_none=True)
         accum_count = 0
-        epoch_loss = 0.0
+        acc_dtype = torch.float32 if dev.type == "mps" else torch.float64
+        epoch_loss = torch.zeros((), dtype=acc_dtype, device=dev)
         n_micro = 0
         t_ep = time.perf_counter()
 
@@ -590,7 +594,7 @@ def finetune_llm(
                     fallback_to_hybrid = True
                     fallback_reason = f"projected_{proj_h:.1f}h_over_{max_finetune_hours:.1f}h"
 
-            epoch_loss += float(loss.item()) * ft_cfg.grad_accum
+            epoch_loss += loss.detach().to(acc_dtype) * ft_cfg.grad_accum
             n_micro += 1
             accum_count += 1
             is_end = start + ft_cfg.micro_batch >= len(order)
@@ -610,7 +614,7 @@ def finetune_llm(
                     elapsed = time.perf_counter() - t_ep
                     s_per_step = elapsed / max(1, ep_steps)
                     rem_h = s_per_step * max(0, total_opt_steps - global_step) / 3600.0
-                    avg_l = epoch_loss / max(1, n_micro)
+                    avg_l = float(epoch_loss.item()) / max(1, n_micro)
                     print(
                         f"ft ep={epoch + 1}/{ft_cfg.epochs} step={global_step}/{total_opt_steps} "
                         f"loss={avg_l:.4f} lr={lr:.2e} {s_per_step:.2f}s/step eta={rem_h:.2f}h",
@@ -630,7 +634,7 @@ def finetune_llm(
             use_bf16=use_bf16,
         )
         last_val_metrics = val_metrics
-        train_avg = epoch_loss / max(1, n_micro)
+        train_avg = float(epoch_loss.item()) / max(1, n_micro)
         ep_done = epoch + 1
         _append_history(
             history_path,
@@ -749,15 +753,16 @@ def evaluate_digest_expert(
     """Compute per-head validation losses and accuracies for a 1-pass ``DigestExpert``."""
     was_training = model.training
     model.eval()
-    totals: dict[str, float] = {
-        "tickers_bce": 0.0,
-        "keywords_bce": 0.0,
-        "sentiment_ce": 0.0,
-        "event_ce": 0.0,
-        "total_loss": 0.0,
+    acc_dtype = torch.float32 if dev.type == "mps" else torch.float64
+    totals: dict[str, Tensor] = {
+        "tickers_bce": torch.zeros((), dtype=acc_dtype, device=dev),
+        "keywords_bce": torch.zeros((), dtype=acc_dtype, device=dev),
+        "sentiment_ce": torch.zeros((), dtype=acc_dtype, device=dev),
+        "event_ce": torch.zeros((), dtype=acc_dtype, device=dev),
+        "total_loss": torch.zeros((), dtype=acc_dtype, device=dev),
     }
-    sent_correct = 0
-    ev_correct = 0
+    sent_correct = torch.zeros((), dtype=torch.int64, device=dev)
+    ev_correct = torch.zeros((), dtype=torch.int64, device=dev)
     n_items = 0
     n_batches = 0
 
@@ -772,25 +777,23 @@ def evaluate_digest_expert(
             lang_out = model.language_pass(batch.text_ids, text_mask=batch.text_mask)
         l_lang, parts = language_loss(lang_out, batch.lang_targets)
 
-        totals["tickers_bce"] += float(parts["tickers"].item())
-        totals["keywords_bce"] += float(parts["keywords"].item())
-        totals["sentiment_ce"] += float(parts["sentiment"].item())
-        totals["event_ce"] += float(parts["event"].item())
-        totals["total_loss"] += float(l_lang.item())
+        totals["tickers_bce"] += parts["tickers"].detach().to(acc_dtype)
+        totals["keywords_bce"] += parts["keywords"].detach().to(acc_dtype)
+        totals["sentiment_ce"] += parts["sentiment"].detach().to(acc_dtype)
+        totals["event_ce"] += parts["event"].detach().to(acc_dtype)
+        totals["total_loss"] += l_lang.detach().to(acc_dtype)
 
-        sent_correct += int(
-            (lang_out.sentiment.argmax(dim=-1) == batch.lang_targets.sentiment).sum().item()
-        )
-        ev_correct += int((lang_out.event.argmax(dim=-1) == batch.lang_targets.event).sum().item())
+        sent_correct += (lang_out.sentiment.argmax(dim=-1) == batch.lang_targets.sentiment).sum()
+        ev_correct += (lang_out.event.argmax(dim=-1) == batch.lang_targets.event).sum()
         n_items += batch.text_ids.shape[0]
         n_batches += 1
 
     if was_training:
         model.train()
     denom = max(1, n_batches)
-    out = {k: v / denom for k, v in totals.items()}
-    out["sentiment_acc"] = sent_correct / max(1, n_items)
-    out["event_acc"] = ev_correct / max(1, n_items)
+    out = {k: float(v.item()) / denom for k, v in totals.items()}
+    out["sentiment_acc"] = int(sent_correct.item()) / max(1, n_items)
+    out["event_acc"] = int(ev_correct.item()) / max(1, n_items)
     return out
 
 
@@ -896,7 +899,8 @@ def finetune_digest_expert(
         order = rng.permutation(len(train_samples)).tolist()
         opt.zero_grad(set_to_none=True)
         accum_count = 0
-        epoch_loss = 0.0
+        acc_dtype = torch.float32 if dev.type == "mps" else torch.float64
+        epoch_loss = torch.zeros((), dtype=acc_dtype, device=dev)
         n_micro = 0
         t_ep = time.perf_counter()
 
@@ -916,7 +920,7 @@ def finetune_digest_expert(
                 loss = l_lang / ga
             loss.backward()
 
-            epoch_loss += float(loss.item()) * ga
+            epoch_loss += loss.detach().to(acc_dtype) * ga
             n_micro += 1
             accum_count += 1
             is_end = start + mb >= len(order)
@@ -936,7 +940,7 @@ def finetune_digest_expert(
                     elapsed = time.perf_counter() - t_ep
                     s_per_step = elapsed / max(1, ep_steps)
                     rem_m = s_per_step * max(0, total_opt_steps - global_step) / 60.0
-                    avg_l = epoch_loss / max(1, n_micro)
+                    avg_l = float(epoch_loss.item()) / max(1, n_micro)
                     print(
                         f"moe[{expert_name}] ep={epoch + 1}/{ft_cfg.epochs} "
                         f"step={global_step}/{total_opt_steps} loss={avg_l:.4f} "
@@ -953,7 +957,7 @@ def finetune_digest_expert(
             use_bf16=use_bf16,
         )
         last_val_metrics = val_metrics
-        train_avg = epoch_loss / max(1, n_micro)
+        train_avg = float(epoch_loss.item()) / max(1, n_micro)
         ep_done = epoch + 1
         _append_history(
             history_path,

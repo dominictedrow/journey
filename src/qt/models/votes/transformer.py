@@ -346,7 +346,7 @@ class _EncoderBlock(nn.Module):
         self.resid_drop = nn.Dropout(dropout)
         self.ffn = _FFN(d, activation, dropout)
 
-    def attn_sublayer(self, x: Tensor, attn_mask: Tensor) -> Tensor:
+    def attn_sublayer(self, x: Tensor, attn_mask: Tensor | None) -> Tensor:
         b, s, d = x.shape
         q, k, v = (
             self.qkv(self.ln1(x))
@@ -368,7 +368,7 @@ class _EncoderBlock(nn.Module):
     def ffn_sublayer(self, x: Tensor) -> Tensor:
         return self.ffn(self.ln2(x))
 
-    def forward(self, x: Tensor, attn_mask: Tensor) -> Tensor:
+    def forward(self, x: Tensor, attn_mask: Tensor | None) -> Tensor:
         x = x + self.attn_sublayer(x, attn_mask)
         x = x + self.ffn_sublayer(x)
         return x
@@ -515,15 +515,16 @@ class VoteTransformer(nn.Module):
 
         seq = self.emb_drop(seq)
 
-        # Build (B, 1, 1, S) boolean attention mask: True = valid key, False = pad.
-        ones_cls = torch.ones((b, 1), dtype=torch.bool, device=device)
-        ones_num = torch.ones((b, num_tok.shape[1]), dtype=torch.bool, device=device)
-        ones_mkt = torch.ones((b, 1), dtype=torch.bool, device=device)
+        # Build (B, 1, 1, S) boolean attention mask only when word tokens exist;
+        # when l_max == 0 every token is valid so attn_mask=None enables FlashAttention.
         if l_max > 0:
+            ones_cls = torch.ones((b, 1), dtype=torch.bool, device=device)
+            ones_num = torch.ones((b, num_tok.shape[1]), dtype=torch.bool, device=device)
+            ones_mkt = torch.ones((b, 1), dtype=torch.bool, device=device)
             valid_keys = torch.cat([ones_cls, ones_num, word_mask.bool(), ones_mkt], dim=1)
+            attn_mask: Tensor | None = valid_keys.view(b, 1, 1, -1)
         else:
-            valid_keys = torch.cat([ones_cls, ones_num, ones_mkt], dim=1)
-        attn_mask = valid_keys.view(b, 1, 1, -1)
+            attn_mask = None
 
         if self.attn_res_gates is None:
             h = seq
@@ -690,6 +691,8 @@ def train_transformer_one(
         model.load_state_dict({k: v.to(dev) for k, v in best_state.items()})
         del best_state
     del opt, fwd
+    if compiled:
+        torch._dynamo.reset()
     fitted = FittedStreaming(
         model=model,
         scaler=scaler,
@@ -703,6 +706,8 @@ def train_transformer_one(
         fitted.temperature = fit_temperature(cal_logits, y_cls[inner.cal])
     if dev.type == "cuda":
         fitted.model.to("cpu")
+        if fitted.scaler is not None:
+            fitted.scaler.clear_device_cache()
         gc.collect()
         torch.cuda.empty_cache()
     return fitted

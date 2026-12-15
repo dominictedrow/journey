@@ -69,7 +69,10 @@ def known_collectors() -> list[str]:
     return [c.name for make in JOB_COLLECTORS.values() for c in make()]
 
 
-_EXEC_LOCK = threading.Lock()  # ponytail: in-process only; one scheduler service
+_EQUITY_EXEC_LOCK = threading.Lock()  # equity exec jobs share equity positions and stops
+_CRYPTO_EXEC_LOCK = threading.Lock()  # crypto exec jobs run independently of equity/rules_daily
+_BROKER_LOCK = threading.Lock()  # guards lazy broker construction / live-mode re-check
+_EXEC_LOCK = _EQUITY_EXEC_LOCK  # backwards-compatible alias
 
 
 @dataclass
@@ -219,13 +222,28 @@ class JobRunner:
         """Run one execution cycle job (``rules_daily`` or ``exec_*``) with the active broker."""
         if not self._is_enabled(job):
             return "skipped_maintenance"
+        if job == "rules_daily":
+            # Subprocess-isolated so PyTorch/CUDA/model weights are 100% reclaimed on exit,
+            # and without holding exec locks so exec_crypto / exec_fills are never starved.
+            args = ["--now", now.isoformat()] if now is not None else []
+            return self._run_build(args, "rules_daily", module="qt.orchestrator.run_rules_daily")
         from qt.execution import cycle
 
         if job == "exec_crypto":
             from qt.execution.crypto import exec_crypto as fn
+
+            lock = _CRYPTO_EXEC_LOCK
         else:
-            fn = cycle.run_rules_daily if job == "rules_daily" else getattr(cycle, job)
-        with _EXEC_LOCK:  # exec jobs share positions and stops: one at a time
+            fn = getattr(cycle, job)
+            lock = _EQUITY_EXEC_LOCK
+        with lock:  # domain-scoped: equity exec and crypto exec never starve each other
+            broker = self._ensure_broker()
+            status = fn(self.settings, self.connect, broker, now)
+        log.info("job_done", extra={"job": job, "status": status})
+        return status
+
+    def _ensure_broker(self) -> object:
+        with _BROKER_LOCK:
             if self._broker is None:
                 from qt.go_live.switch import make_broker
 
@@ -242,9 +260,7 @@ class JobRunner:
                             "refusing live mode: no active live_enabled confirmation in DB; "
                             "run `python -m qt.go_live.switch --enable`"
                         )
-            status = fn(self.settings, self.connect, self._broker, now)
-        log.info("job_done", extra={"job": job, "status": status})
-        return status
+            return self._broker
 
     def slippage_weekly(self, now: datetime | None = None) -> str:
         from qt.execution.report import slippage_weekly
