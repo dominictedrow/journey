@@ -167,16 +167,22 @@ def parse_price_history(
     Each tick carries ``released_at = ts`` (UTC). Ticks after ``until`` or outside ``[0, 1]``
     are dropped so no future or invalid observations ever enter the table.
     """
-    hist = payload.get("history")
+    hist = payload.get("data")
+    if not isinstance(hist, list):
+        hist = payload.get("history")
     if not isinstance(hist, list):
         return []
     out: list[tuple[str, datetime, float, float | None, datetime]] = []
     for pt in hist:
-        if not isinstance(pt, dict) or "t" not in pt or "p" not in pt:
+        if not isinstance(pt, dict):
+            continue
+        raw_t = pt.get("timestamp", pt.get("t"))
+        raw_p = pt.get("price", pt.get("p"))
+        if raw_t is None or raw_p is None:
             continue
         try:
-            ts = datetime.fromtimestamp(int(pt["t"]), tz=UTC)
-            prob = float(pt["p"])
+            ts = datetime.fromtimestamp(int(raw_t), tz=UTC)
+            prob = float(raw_p)
         except (TypeError, ValueError, OSError):
             continue
         if ts > until:
@@ -325,21 +331,28 @@ class PolymarketCollector:
                 tick_rows.clear()
             markets_in_batch = 0
 
+        use_v2_api = "/v2/" in str(cfg.clob_url)
         for m in markets_list:
             tok = m["yes_token_id"]
             is_closed = m["resolved_at"] is not None
             if is_closed and (tok in synced_tokens or tok in gone_tokens):
                 continue
             clob_attempted += 1
+            req_params = (
+                {
+                    "token_id": tok,
+                    "interval": "max",
+                    "bucket_seconds": int(cfg.fidelity_min) * 60,
+                }
+                if use_v2_api
+                else {
+                    "market": tok,
+                    "interval": "max",
+                    "fidelity": cfg.fidelity_min,
+                }
+            )
             try:
-                payload = ctx.http.get(
-                    cfg.clob_url,
-                    params={
-                        "market": tok,
-                        "interval": "max",
-                        "fidelity": cfg.fidelity_min,
-                    },
-                ).json()
+                payload = ctx.http.get(cfg.clob_url, params=req_params).json()
             except HttpError as exc:
                 if exc.status == 410 and is_closed:
                     clob_attempted -= 1  # expected retirement of closed market, not an outage
