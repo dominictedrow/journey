@@ -503,12 +503,12 @@ def test_polymarket_collector_batches_and_db_synced_closed(settings, db, monkeyp
             if req.url.params.get("closed") == "false":
                 return httpx.Response(200, json=open_markets)
             return httpx.Response(200, json=closed_markets)
-        tok = req.url.params["market"]
+        tok = req.url.params.get("token_id") or req.url.params["market"]
         clob_calls.append(tok)
         if tok == "tok_closed_empty" and not empty_tok_has_data:
-            return httpx.Response(200, json={"history": []})
+            return httpx.Response(200, json={"data": []})
         return httpx.Response(
-            200, json={"history": [{"t": int(_day(0).timestamp()), "p": 0.50}]}
+            200, json={"data": [{"timestamp": int(_day(0).timestamp()), "price": 0.50}]}
         )
 
     monkeypatch.setattr(mod, "FLUSH_MARKETS", 2)
@@ -555,6 +555,19 @@ def test_polymarket_collector_skips_410_gone_closed_markets(settings, db, caplog
     )
     open_markets = [
         {
+            "id": f"m_open_ok_{i}",
+            "question": f"Will the Fed cut rates in month {i}?",
+            "slug": f"fed-cut-ok-{i}",
+            "clobTokenIds": f'["tok_open_ok_{i}", "tok_no_ok_{i}"]',
+            "outcomes": '["Yes", "No"]',
+            "createdAt": "2025-01-01T00:00:00Z",
+            "endDate": "2025-09-18T18:00:00Z",
+            "closed": False,
+            "volumeNum": 110_000.0,
+        }
+        for i in range(8)
+    ] + [
+        {
             "id": "m_open_410",
             "question": "Will the Fed cut rates in August?",
             "slug": "fed-cut-aug",
@@ -600,13 +613,13 @@ def test_polymarket_collector_skips_410_gone_closed_markets(settings, db, caplog
             if req.url.params.get("closed") == "false":
                 return httpx.Response(200, json=open_markets)
             return httpx.Response(200, json=closed_markets)
-        tok = req.url.params["market"]
+        tok = req.url.params.get("token_id") or req.url.params["market"]
         clob_calls.append(tok)
         if tok in ("tok_closed_410", "tok_open_410"):
             return httpx.Response(410, text="Gone")
         if tok == "tok_closed_404":
             return httpx.Response(404, text="Not Found")
-        return httpx.Response(200, json={"history": []})
+        return httpx.Response(200, json={"data": []})
 
     http = HttpClient(
         s.config.collect.http, transport=httpx.MockTransport(handler), sleep=lambda _: None
@@ -622,7 +635,12 @@ def test_polymarket_collector_skips_410_gone_closed_markets(settings, db, caplog
         with caplog.at_level("WARNING", logger="qt.collect.polymarket"):
             out1 = run_collector(PolymarketCollector(), **kw)
         assert out1.status == "ok", out1.error
-        assert set(clob_calls) == {"tok_open_410", "tok_closed_410", "tok_closed_404"}
+        assert set(clob_calls) == {
+            *(f"tok_open_ok_{i}" for i in range(8)),
+            "tok_open_410",
+            "tok_closed_410",
+            "tok_closed_404",
+        }
         assert out1.result.cursor["gone_closed_count"] == 1
         # Closed 410 must NOT log a WARNING; open 410 and closed 404 DO warn.
         warned_tokens = [

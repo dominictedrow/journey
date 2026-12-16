@@ -452,7 +452,7 @@ calendars:
 # Polymarket prediction markets (Phase 9d, docs/components/09_vote_models.md §6, D-083/D-085).
 polymarket:
   gamma_url: https://gamma-api.polymarket.com/markets
-  clob_url: https://clob.polymarket.com/prices-history
+  clob_url: https://data-api.polymarket.com/v2/prices-history
   fidelity_min: 1440                    # daily probability ticks (minutes)
   page_limit: 100
   max_pages_open: 20                    # paginated by volumeNum desc (Gamma offset cap = 2000)
