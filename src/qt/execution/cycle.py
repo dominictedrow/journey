@@ -27,9 +27,15 @@ from qt.common.config import Settings
 from qt.common.runs import run_context
 from qt.execution import book as bk
 from qt.execution.broker import BrokerReject
-from qt.execution.pricing import Reject, marketable_limit, price_order, round_price
+from qt.execution.pricing import (
+    Reject,
+    anchor_ref_price,
+    marketable_limit,
+    price_order,
+    round_price,
+)
 from qt.execution.reconcile import norm, reconcile
-from qt.execution.stops import rearm_plan
+from qt.execution.stops import is_protected, rearm_plan
 from qt.go_live.state import is_halted
 from qt.models import slots
 from qt.rules import baseline
@@ -414,6 +420,12 @@ def apply_fills(conn, broker, cfg, session: date, run_id: str, marks: dict) -> i
                                     float(price))  # fmt: skip
                 qty[aid] = q
             elif f["side"] == "buy":
+                if old.tier == UNKNOWN and pid is not None:
+                    row = conn.execute(
+                        "SELECT tier FROM proposed_orders WHERE proposed_id = %s", (pid,)
+                    ).fetchone()
+                    if row and row[0]:
+                        old = replace(old, tier=row[0])
                 tot = qty[aid] + q
                 ep = (Decimal(str(old.entry_price)) * qty[aid] + price * q) / tot
                 pos[aid], qty[aid] = replace(old, qty=float(tot), entry_price=float(ep)), tot
@@ -490,11 +502,13 @@ def arm_stops(conn, broker, cfg, session: date, positions: dict[int, Position],
         return []
     now = now or datetime.now(UTC)
     held = set(positions)
-    held_syms = {norm(p.ticker) for p in positions.values()}
+    stop_held_syms = {
+        norm(p.ticker) for p in positions.values() if not is_protected(p, cfg.rules)
+    }
     cutoff = now - timedelta(minutes=ec.entry_max_open_min)
     stale = [str(o["id"]) for o in broker.open_orders()
              if o.get("side") == "buy" and _cid_kind(o.get("client_order_id")) not in (None, "stop")
-             and norm(str(o.get("symbol", ""))) in held_syms and o.get("submitted_at")
+             and norm(str(o.get("symbol", ""))) in stop_held_syms and o.get("submitted_at")
              and _ts(o["submitted_at"]) <= cutoff]  # fmt: skip
     if stale:
         log.warning("held_buy_timeout", extra={"ids": stale})
@@ -733,16 +747,24 @@ def exec_place(settings: Settings, connect, broker, now: datetime | None = None,
             mid_last = (bid + ask) / 2
             prior_close = Decimal(str(mk[0]))
             atr_dec = Decimal(str(mk[1]))
+            ref_price = anchor_ref_price(side, cls, prior_close, mid_last)
+            held_stop_add = (
+                side == "buy"
+                and aid in positions
+                and not is_protected(positions[aid], cfg.rules)
+            )
+            mt_target_q = ec.held_add_target_quantile if held_stop_add else None
 
             def _mt_limit(
                 _order=o,
                 _aid=aid,
                 _side=side,
-                _ref=prior_close,
+                _ref=ref_price,
                 _cls=cls,
                 _notional=notional,
                 _atr=atr_dec,
                 _q=q,
+                _tq=mt_target_q,
             ) -> Decimal | None:
                 from qt.models.market_transformer.job import limit_price_for_order
 
@@ -757,6 +779,7 @@ def exec_place(settings: Settings, connect, broker, now: datetime | None = None,
                     atr=float(_atr),
                     asset_class=_cls,
                     quote=_q,
+                    target_quantile=_tq,
                 )
                 return None if val is None else Decimal(str(val))
 

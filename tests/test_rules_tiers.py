@@ -84,17 +84,28 @@ def test_s_percentile_is_per_asset_class():
 
 
 def test_anchor_eligible_all_pass_and_each_criterion_fails():
+    a = CFG.eligibility.anchors
+    lo, hi = a.beta_range
     fail = {
-        "market_cap_usd": 199e9, "vol_252d": 0.26, "beta_252d": 0.59, "fcf_pos_quarters": 3,
-        "fcf_margin": 0.14, "net_debt_ebitda": 2.1, "quality_rank": 0.69,
-    }  # fmt: skip
+        "market_cap_usd": a.min_market_cap_usd - 1e9,
+        "vol_252d": a.max_vol_252d + 0.01,
+        "beta_252d": lo - 0.01,
+        "fcf_pos_quarters": a.fcf_positive_quarters - 1,
+        "fcf_margin": a.min_fcf_margin - 0.01,
+        "net_debt_ebitda": a.max_net_debt_ebitda + 0.1,
+        "quality_rank": a.min_quality_rank - 0.01,
+    }
     rows = {0: ANCHOR}
     for i, (k, v) in enumerate(fail.items(), start=1):
         rows[i] = {**ANCHOR, k: v}
-    rows[20] = {**ANCHOR, "beta_252d": 1.11}  # above the beta range
+    rows[20] = {**ANCHOR, "beta_252d": hi + 0.01}  # above the beta range
     rows[21] = {**ANCHOR, "vol_252d": np.nan}  # missing -> not qualifying
     rows[22] = {**ANCHOR, "asset_class": "etf"}  # equities only
-    rows[23] = {**ANCHOR, "beta_252d": 1.1, "market_cap_usd": 200e9}  # boundaries pass
+    rows[23] = {
+        **ANCHOR,
+        "beta_252d": hi,
+        "market_cap_usd": a.min_market_cap_usd,
+    }  # boundaries pass
     ok = anchor_eligible(frame(rows), CFG)
     assert ok[0] and ok[23]
     assert not ok.drop([0, 23]).any()
@@ -164,8 +175,13 @@ def tiers_of(cand: pd.DataFrame, anchors: tuple[int, ...] = (), **kw) -> dict:
 def test_leader_criteria_each():
     # id 10 is top 10% (s pct 1.0). Boundary values pass.
     assert tiers_of(universe({10: LEADER}))[10] == "leaders"
-    for bad in ({"c": 0.69}, {"momentum_rank": 0.59}, {"quality_rank": 0.49},
-                {"momentum_rank": np.nan}, {"quality_rank": np.nan}):  # fmt: skip
+    for bad in (
+        {"c": round(CFG.eligibility.leaders.min_c - 0.01, 4)},
+        {"momentum_rank": 0.59},
+        {"quality_rank": 0.49},
+        {"momentum_rank": np.nan},
+        {"quality_rank": np.nan},
+    ):
         t = tiers_of(universe({10: {**LEADER, **bad}}))
         assert t.get(10) != "leaders", bad
     # top 10% of 10 names is 1 name: id 9 (pct 0.9) is outside (strictly above 0.9 needed)
@@ -174,14 +190,15 @@ def test_leader_criteria_each():
 
 def test_standards_criteria():
     # top 25% of 10 -> pct > 0.75 -> ids 8, 9, 10 (0.8, 0.9, 1.0); id 7 (0.7) fails
-    assert tiers_of(universe({8: {"c": 0.62}}))[8] == "standards"
-    assert 8 not in tiers_of(universe({8: {"c": 0.61}}))
+    mc = CFG.eligibility.standards.min_c
+    assert tiers_of(universe({8: {"c": mc}}))[8] == "standards"
+    assert 8 not in tiers_of(universe({8: {"c": round(mc - 0.01, 4)}}))
     assert 7 not in tiers_of(universe({7: {"c": 0.9}}))
 
 
 def test_satellite_criteria():
-    # top 30% of 10 -> pct > 0.7 -> ids 8..10; c >= 0.60 (below standards 0.62), value_rank >= 0.8
-    sat = {"c": 0.60, "value_rank": 0.8}
+    # top 30% of 10 -> pct > 0.7 -> ids 8..10; c >= satellites.min_c (below standards), value >= 0.8
+    sat = {"c": CFG.eligibility.satellites.min_c, "value_rank": 0.8}
     assert tiers_of(universe({8: sat}))[8] == "satellites"
     assert 8 not in tiers_of(universe({8: {**sat, "value_rank": 0.79}}))
     assert 8 not in tiers_of(universe({8: {**sat, "value_rank": np.nan}}))
@@ -227,7 +244,7 @@ def _crypto(over: dict | None = None) -> pd.DataFrame:
 
 def test_crypto_risk_criteria():
     assert tiers_of(_crypto())[1] == "crypto_risk"
-    assert 1 not in tiers_of(_crypto({"c": 0.64}))
+    assert 1 not in tiers_of(_crypto({"c": round(CFG.eligibility.crypto_risk.min_c - 0.01, 4)}))
     assert 1 not in tiers_of(_crypto({"adv_usd": 49e6}))
     assert 1 not in tiers_of(_crypto({"history_days": 89.0}))
     assert 1 not in tiers_of(_crypto({"tradable": False}))
@@ -247,7 +264,8 @@ ASYM = {
 def test_asymmetric_all_conditions_and_each_failure():
     # reward 0.6*0.15 = 0.09, risk 0.2*0.10 = 0.02 -> 4.5 >= 3; sigma 0.6 vs median 0.3 -> 2x
     assert tiers_of(universe({10: ASYM}))[10] == "asymmetric"
-    fails = [{"c": 0.74}, {"p_up": 0.3}, {"sigma_63d": 0.59}, {"news_shock_pct": 0.94},
+    fails = [{"c": round(CFG.eligibility.asymmetric.min_c - 0.01, 4)}, {"p_up": 0.3},
+             {"sigma_63d": 0.59}, {"news_shock_pct": 0.94},
              {"catalyst_days_ago": 6.0}, {"catalyst_days_ago": np.nan}, {"p_down": np.nan},
              {"lower_barrier": 0.0}]  # fmt: skip
     for bad in fails:  # 0.3*0.15 / 0.02 = 2.25 < 3 for the p_up case

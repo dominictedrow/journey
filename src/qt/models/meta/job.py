@@ -34,6 +34,13 @@ from torch import nn
 from qt.common.config import MetaModelCfg, ModelSettings, Settings
 from qt.common.paths import REPO_ROOT
 from qt.models import registry
+from qt.models.meta.calibrate import (
+    DEFAULT_CALIBRATION_EPS,
+    DEFAULT_PLATT_L2,
+    CalibrationMethod,
+    MetaCalibrator,
+    compute_calibration_ece,
+)
 from qt.models.meta.data import (
     DIGEST_LOOKBACK_DAYS,
     N_ASSET_CLASSES,
@@ -142,8 +149,13 @@ class IsotonicCalibrator:
             eps=eps_f,
         )
 
-    def predict(self, scores: np.ndarray) -> np.ndarray:
+    def predict(
+        self,
+        scores: np.ndarray,
+        asset_class: np.ndarray | None = None,
+    ) -> np.ndarray:
         """Map raw scalar scores ``s`` monotonically to calibrated ``c in [eps, 1 - eps]``."""
+        _ = asset_class
         s = np.asarray(scores, dtype=np.float64)
         c = np.interp(s, self.x_thresholds, self.y_thresholds)
         c = np.clip(c, self.eps, 1.0 - self.eps)
@@ -453,7 +465,7 @@ def predict_ensemble_days(
 
 def predict_day_scores(
     seeds: Sequence[FittedMetaSeed],
-    calibrator: IsotonicCalibrator,
+    calibrator: MetaCalibrator | IsotonicCalibrator,
     sample: MetaDaySample,
 ) -> pd.DataFrame:
     """Score a single ``MetaDaySample`` and return ``DataFrame[s, c]`` indexed by ``asset_id``."""
@@ -473,7 +485,7 @@ def predict_day_scores(
             acc = s if acc is None else (acc + s)
     assert acc is not None
     raw_s = (acc[0, : len(sample.asset_ids)] / float(len(seeds))).cpu().numpy().astype(float)
-    cal_c = calibrator.predict(raw_s).astype(float)
+    cal_c = calibrator.predict(raw_s, asset_class=sample.asset_class).astype(float)
     df = pd.DataFrame(
         {"s": raw_s, "c": cal_c},
         index=pd.Index(sample.asset_ids, name="asset_id", dtype="int64"),
@@ -518,9 +530,24 @@ def _evaluate_oos_tokens(
         p = np.clip(c[nz], 1e-12, 1.0 - 1e-12)
         ll = float(-np.mean(y_up * np.log(p) + (1.0 - y_up) * np.log(1.0 - p)))
         brier = float(np.mean((p - y_up) ** 2))
+        ece = compute_calibration_ece(p, y[nz])
+        if len(y_up) >= 20:
+            s_nz = s[nz]
+            q10, q90 = float(np.quantile(s_nz, 0.1)), float(np.quantile(s_nz, 0.9))
+            lo_m = s_nz <= q10
+            hi_m = s_nz >= q90
+            decile_spread = (
+                float(np.mean(y_up[hi_m]) - np.mean(y_up[lo_m]))
+                if (np.any(lo_m) and np.any(hi_m))
+                else float("nan")
+            )
+        else:
+            decile_spread = float("nan")
     else:
         ll = float("nan")
         brier = float("nan")
+        ece = float("nan")
+        decile_spread = float("nan")
 
     return {
         "n_tokens": float(np.sum(fin)),
@@ -528,18 +555,21 @@ def _evaluate_oos_tokens(
         "spearman_ic": ic,
         "log_loss": ll,
         "brier": brier,
+        "ece": ece,
+        "decile_spread": decile_spread,
     }
 
 
-def _collect_labeled_tokens(
+def _collect_labeled_tokens_with_class(
     dataset: MetaDayDataset,
     day_indices: Sequence[int] | np.ndarray,
     day_scores: Sequence[np.ndarray],
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Flatten ``(scores, targets, labels)`` across valid labeled tokens of ``day_indices``."""
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Flatten ``(scores, targets, labels, asset_class)`` across valid labeled tokens."""
     s_parts: list[np.ndarray] = []
     t_parts: list[np.ndarray] = []
     y_parts: list[np.ndarray] = []
+    c_parts: list[np.ndarray] = []
     for day_i, sc in zip(day_indices, day_scores, strict=True):
         sample = dataset.samples[int(day_i)]
         m = sample.labeled_mask
@@ -548,13 +578,30 @@ def _collect_labeled_tokens(
         s_parts.append(np.asarray(sc, dtype=np.float64)[m])
         t_parts.append(sample.meta_target[m].astype(np.float64))
         y_parts.append(sample.label[m].astype(np.int64))
+        c_parts.append(sample.asset_class[m].astype(np.int64))
     if not s_parts:
         return (
             np.zeros(0, dtype=np.float64),
             np.zeros(0, dtype=np.float64),
             np.zeros(0, dtype=np.int64),
+            np.zeros(0, dtype=np.int64),
         )
-    return np.concatenate(s_parts), np.concatenate(t_parts), np.concatenate(y_parts)
+    return (
+        np.concatenate(s_parts),
+        np.concatenate(t_parts),
+        np.concatenate(y_parts),
+        np.concatenate(c_parts),
+    )
+
+
+def _collect_labeled_tokens(
+    dataset: MetaDayDataset,
+    day_indices: Sequence[int] | np.ndarray,
+    day_scores: Sequence[np.ndarray],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Flatten ``(scores, targets, labels)`` across valid labeled tokens of ``day_indices``."""
+    s, t, y, _ = _collect_labeled_tokens_with_class(dataset, day_indices, day_scores)
+    return s, t, y
 
 
 # ---------------------------------------------------------------- walk-forward fit
@@ -640,7 +687,11 @@ def fit_meta(
             dropout=float(ms.dropout),
         )
 
-    isotonic_eps = float(getattr(meta_cfg, "isotonic_eps", DEFAULT_ISOTONIC_EPS))
+    isotonic_eps = float(getattr(meta_cfg, "isotonic_eps", DEFAULT_CALIBRATION_EPS))
+    cal_method: CalibrationMethod = getattr(meta_cfg, "calibration_method", "isotonic")
+    cal_per_market = bool(getattr(meta_cfg, "calibration_per_market", False))
+    cal_platt_l2 = float(getattr(meta_cfg, "calibration_platt_l2", DEFAULT_PLATT_L2))
+    cal_final_source = str(getattr(meta_cfg, "calibration_final_source", "cal"))
     resolved_panel = resolve_panel_dir(settings, panel_dir)
     use_ckpt = ckpt_dir_override is not None or (gpus is not None and len(gpus) > 1) or fold_worker
     fold_queue: FoldWorkQueue | None = None
@@ -675,10 +726,12 @@ def fit_meta(
 
     def _run_meta_fold(
         fold: Any,
-    ) -> tuple[bool, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    ) -> tuple[bool, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        empty_f = np.zeros(0, dtype=np.float64)
+        empty_i = np.zeros(0, dtype=np.int64)
         if len(fold.train_idx) == 0:
             log.info("meta_skip_empty_train_fold", extra={"fold_id": fold.id})
-            return False, np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0, dtype=np.int64)
+            return False, empty_f, empty_f, empty_f, empty_i, empty_i
         try:
             inner = inner_split(
                 dataset.decision,
@@ -693,7 +746,7 @@ def fit_meta(
                 "meta_skip_short_fold",
                 extra={"fold_id": fold.id, "n_train": len(fold.train_idx), "reason": str(exc)},
             )
-            return False, np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0, dtype=np.int64)
+            return False, empty_f, empty_f, empty_f, empty_i, empty_i
         fold_seeds = [
             train_meta_seed(
                 _build_model,
@@ -710,19 +763,35 @@ def fit_meta(
         cal_day_scores = predict_ensemble_days(
             fold_seeds, dataset, inner.cal, micro_batch, plan=plan
         )
-        cal_s, _, cal_y = _collect_labeled_tokens(dataset, inner.cal, cal_day_scores)
-        calibrator = IsotonicCalibrator.fit(cal_s, cal_y, eps=isotonic_eps)
+        cal_s, _, cal_y, cal_cls = _collect_labeled_tokens_with_class(
+            dataset, inner.cal, cal_day_scores
+        )
+        calibrator = MetaCalibrator.fit(
+            cal_s,
+            cal_y,
+            asset_class=cal_cls,
+            method=cal_method,
+            per_market=cal_per_market,
+            eps=isotonic_eps,
+            platt_l2=cal_platt_l2,
+        )
 
         test_day_scores = predict_ensemble_days(
             fold_seeds, dataset, fold.test_idx, micro_batch, plan=plan
         )
-        test_s, test_t, test_y = _collect_labeled_tokens(dataset, fold.test_idx, test_day_scores)
-        test_c = calibrator.predict(test_s) if len(test_s) > 0 else np.zeros(0, dtype=np.float64)
+        test_s, test_t, test_y, test_cls = _collect_labeled_tokens_with_class(
+            dataset, fold.test_idx, test_day_scores
+        )
+        test_c = (
+            calibrator.predict(test_s, asset_class=test_cls)
+            if len(test_s) > 0
+            else np.zeros(0, dtype=np.float64)
+        )
         del fold_seeds
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
-        return True, test_s, test_c, test_t, test_y
+        return True, test_s, test_c, test_t, test_y, test_cls
 
     def _save_meta_fold_ckpt(
         fold_id: int,
@@ -730,11 +799,19 @@ def fit_meta(
         test_c: np.ndarray,
         test_t: np.ndarray,
         test_y: np.ndarray,
+        test_cls: np.ndarray,
     ) -> None:
         assert fold_queue is not None
         dst = fold_queue.done_path(fold_id)
         tmp = dst.with_name(dst.name + f".tmp{os.getpid()}.npz")
-        np.savez(tmp, test_s=test_s, test_c=test_c, test_t=test_t, test_y=test_y)
+        np.savez(
+            tmp,
+            test_s=test_s,
+            test_c=test_c,
+            test_t=test_t,
+            test_y=test_y,
+            test_cls=test_cls,
+        )
         tmp.replace(dst)
 
     if fold_worker:
@@ -743,9 +820,9 @@ def fit_meta(
         while (fid := fold_queue.claim_next()) is not None:
             fold = folds_by_id[fid]
             try:
-                ran, ts, tc, tt, ty = _run_meta_fold(fold)
+                ran, ts, tc, tt, ty, tcls = _run_meta_fold(fold)
                 if ran:
-                    _save_meta_fold_ckpt(fid, ts, tc, tt, ty)
+                    _save_meta_fold_ckpt(fid, ts, tc, tt, ty, tcls)
                     print(
                         f"meta_fold_done model={model_name} id={fid} "
                         f"n_tokens={len(ts)} pid={os.getpid()}",
@@ -804,6 +881,7 @@ def fit_meta(
     oos_c_parts: list[np.ndarray] = []
     oos_t_parts: list[np.ndarray] = []
     oos_y_parts: list[np.ndarray] = []
+    oos_cls_parts: list[np.ndarray] = []
     completed_folds = 0
 
     for fold in folds:
@@ -815,34 +893,56 @@ def fit_meta(
                 test_c = z["test_c"]
                 test_t = z["test_t"]
                 test_y = z["test_y"]
+                if "test_cls" in z:
+                    test_cls = z["test_cls"]
+                else:
+                    cls_parts = [
+                        dataset.samples[int(di)].asset_class[dataset.samples[int(di)].labeled_mask]
+                        for di in fold.test_idx
+                        if np.any(dataset.samples[int(di)].labeled_mask)
+                    ]
+                    test_cls = (
+                        np.concatenate(cls_parts).astype(np.int64)
+                        if cls_parts
+                        else np.zeros(0, dtype=np.int64)
+                    )
             completed_folds += 1
         else:
-            ran, test_s, test_c, test_t, test_y = _run_meta_fold(fold)
+            ran, test_s, test_c, test_t, test_y, test_cls = _run_meta_fold(fold)
             if not ran:
                 if fold_queue is not None:
                     fold_queue.mark_skipped(fold.id, "short_or_empty")
                 continue
             if fold_queue is not None:
-                _save_meta_fold_ckpt(fold.id, test_s, test_c, test_t, test_y)
+                _save_meta_fold_ckpt(fold.id, test_s, test_c, test_t, test_y, test_cls)
             completed_folds += 1
         if len(test_s) > 0:
             oos_s_parts.append(test_s)
             oos_c_parts.append(test_c)
             oos_t_parts.append(test_t)
             oos_y_parts.append(test_y)
+            oos_cls_parts.append(test_cls)
 
     if completed_folds == 0:
         raise RuntimeError("walk_forward produced 0 trainable folds for meta learner")
 
     if oos_s_parts:
+        oos_s_all = np.concatenate(oos_s_parts)
+        oos_c_all = np.concatenate(oos_c_parts)
+        oos_t_all = np.concatenate(oos_t_parts)
+        oos_y_all = np.concatenate(oos_y_parts)
+        oos_cls_all = np.concatenate(oos_cls_parts)
         metrics = _evaluate_oos_tokens(
-            np.concatenate(oos_s_parts),
-            np.concatenate(oos_c_parts),
-            np.concatenate(oos_t_parts),
-            np.concatenate(oos_y_parts),
+            oos_s_all,
+            oos_c_all,
+            oos_t_all,
+            oos_y_all,
             meta_cfg.huber_delta,
         )
     else:
+        oos_s_all = np.zeros(0, dtype=np.float64)
+        oos_y_all = np.zeros(0, dtype=np.int64)
+        oos_cls_all = np.zeros(0, dtype=np.int64)
         metrics = _evaluate_oos_tokens(
             np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0, dtype=np.int64), meta_cfg.huber_delta
         )
@@ -876,13 +976,32 @@ def fit_meta(
         )
         for k in range(int(ms.seeds))
     ]
-    final_cal_scores = predict_ensemble_days(
-        final_seeds, dataset, final_inner.cal, micro_batch, plan=plan
-    )
-    final_cal_s, _, final_cal_y = _collect_labeled_tokens(
-        dataset, final_inner.cal, final_cal_scores
-    )
-    final_calibrator = IsotonicCalibrator.fit(final_cal_s, final_cal_y, eps=isotonic_eps)
+    if cal_final_source == "oof" and int(np.sum(oos_y_all != 0)) >= 20:
+        final_calibrator = MetaCalibrator.fit(
+            oos_s_all,
+            oos_y_all,
+            asset_class=oos_cls_all,
+            method=cal_method,
+            per_market=cal_per_market,
+            eps=isotonic_eps,
+            platt_l2=cal_platt_l2,
+        )
+    else:
+        final_cal_scores = predict_ensemble_days(
+            final_seeds, dataset, final_inner.cal, micro_batch, plan=plan
+        )
+        final_cal_s, _, final_cal_y, final_cal_cls = _collect_labeled_tokens_with_class(
+            dataset, final_inner.cal, final_cal_scores
+        )
+        final_calibrator = MetaCalibrator.fit(
+            final_cal_s,
+            final_cal_y,
+            asset_class=final_cal_cls,
+            method=cal_method,
+            per_market=cal_per_market,
+            eps=isotonic_eps,
+            platt_l2=cal_platt_l2,
+        )
 
     conf = {
         "slot": META_SLOT,
@@ -940,6 +1059,7 @@ def fit_meta(
         "compact_asset_features": bool(use_compact_asset),
         "compact_include_xs": bool(use_compact_xs),
         "compact_include_adj_delta": bool(use_compact_adj_delta),
+        "calibrator": final_calibrator.describe(),
         "events": list(settings.config.models.llm.events),
     }
     _atomic_write_json(out_dir / "artifact_meta.json", artifact_meta)
@@ -960,8 +1080,8 @@ def fit_meta(
 # ---------------------------------------------------------------- artifact loading & live scoring
 def load_meta_artifacts(
     model_path: Path,
-) -> tuple[list[FittedMetaSeed], IsotonicCalibrator, dict[str, Any]]:
-    """Load saved MetaLearner seed weights, scalers, and isotonic calibrator onto CPU."""
+) -> tuple[list[FittedMetaSeed], MetaCalibrator, dict[str, Any]]:
+    """Load saved MetaLearner seed weights, scalers, and calibrator onto CPU."""
     meta = json.loads((model_path / "artifact_meta.json").read_text(encoding="utf-8"))
     meta.setdefault("compact_include_xs", False)
     meta.setdefault("compact_include_adj_delta", False)
@@ -989,7 +1109,7 @@ def load_meta_artifacts(
                 best_val_loss=float(m_info.get("best_val_loss", float("nan"))),
             )
         )
-    calibrator = IsotonicCalibrator.load(model_path / "isotonic.npz")
+    calibrator = MetaCalibrator.load(model_path / "isotonic.npz")
     return seeds, calibrator, meta
 
 

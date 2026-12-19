@@ -24,9 +24,11 @@ def universe(n_eq: int = 40, seed: int = 0) -> pd.DataFrame:
     """n_eq equities (s = id, c rising with s) + the Supports ETFs + crypto core."""
     rng = np.random.default_rng(seed)
     rows = {}
+    top_c = CFG.modes.opportunity.min_c
+    lo_c = max(0.0, top_c - 0.06)
     for i in range(1, n_eq + 1):
         rows[i] = dict(ticker=f"EQ{i}", asset_class="equity", sector=f"S{i % 6}", tradable=True,
-                       s=float(i), c=0.45 + 0.30 * i / n_eq, price=100.0, atr=2.0,
+                       s=float(i), c=lo_c + (top_c - lo_c) * i / n_eq, price=100.0, atr=2.0,
                        sigma_63d=0.2 + 0.1 * rng.random(), history_days=1000.0, adv_usd=5e8,
                        quality_rank=i / n_eq, low_vol_rank=0.5, value_rank=0.5,
                        momentum_rank=i / n_eq, earn_sessions_next=30.0)  # fmt: skip
@@ -198,7 +200,7 @@ def test_f4_nan_c_sort_key_is_order_independent():
 
 def test_f5_asym_buy_may_use_cash_down_to_opportunity_floor_only():
     cands = universe()
-    cands.loc[40, "c"] = 0.7  # only one c >= 0.75 name: Opportunity mode stays off
+    cands.loc[40, "c"] = round(CFG.modes.opportunity.min_c - 0.01, 4)  # Opportunity mode stays off
     cands.loc[41] = cands.loc[40]
     cands.loc[41, ["ticker", "s", "sigma_63d"]] = ["EQ41", 41.0, 0.9]
     for k, v in dict(p_up=0.6, upper_barrier=0.15, p_down=0.2, lower_barrier=0.10,

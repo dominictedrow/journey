@@ -236,7 +236,7 @@ market:
 # Regime models (section 6, D-033 Q5/Q6). Stored in `regime` (append-only, versioned) and as
 # market features. A change to any of these numbers ships as a new regime version.
 regime:
-  version: 1
+  version: 2                          # v2: diag cov + 10d log(rvol) (fixes v1 full-cov variance trap & 21d lag)
   quadrant:
     # Growth up = Sahm <= the mean of its last sahm_avg_months monthly values (this one included)
     # + sahm_flat_tol (flat counts as falling) AND real GDP QoQ annualized > the mean of its last
@@ -249,14 +249,15 @@ regime:
     z_window: 252                     # mean of z(VIX), z(BAA10Y), z(-(DGS10 - DGS3MO)), VIX/VIX3M > 1
   hmm:
     states: 3                         # sorted by mean SPY vol into calm < normal < stress (locked)
-    covariance: full
+    covariance: diag                  # diag avoids full-cov heteroscedastic outlier trap on stress state
     n_seeds: 20                       # restarts with seeds 0..n_seeds-1; best log-likelihood wins
     n_iter: 200
     tol: 1.0e-4
     min_covar: 1.0e-3
     min_weeks: 260                    # weekly samples needed before the first fit
     ret_window: 21                    # SPY 21-session log return
-    vol_window: 21                    # SPY 21-session realized vol, annualized
+    vol_window: 10                    # SPY 10-session realized vol, annualized (tracks regime exits cleanly)
+    log_vol: true                     # log(rvol) matches log-normal vol distribution across regimes
     credit_chg_window: 21             # BAA10Y 21-session change
     annualization: 252
     first_obs: "2007-01-01"           # weekly samples from here (^VIX3M starts 2006-07-17 on yfinance)

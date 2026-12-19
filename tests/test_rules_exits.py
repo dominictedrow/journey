@@ -37,11 +37,11 @@ def reason(p: Position, price: float, cfg) -> Reason | None:
 # ---- update_position -------------------------------------------------------------------------
 def test_update_peak_and_low_c_runs(cfg):
     p = pos("leaders", peak_price=110.0, low_c_runs=2)
-    # leaders signal_exit_c = 0.40: c 0.39 -> runs 3; peak stays 110 at price 105
-    p = update_position(p, 105.0, 0.39, cfg)
+    bar = cfg.exits["leaders"].signal_exit_c
+    p = update_position(p, 105.0, round(bar - 0.01, 4), cfg)
     assert (p.peak_price, p.low_c_runs) == (110.0, 3)
-    # c exactly 0.40 is not below -> reset; a higher close lifts the peak to 120
-    p = update_position(p, 120.0, 0.40, cfg)
+    # c exactly at signal_exit_c is not below -> reset; a higher close lifts the peak to 120
+    p = update_position(p, 120.0, bar, cfg)
     assert (p.peak_price, p.low_c_runs) == (120.0, 0)
 
 
@@ -129,9 +129,10 @@ def test_asymmetric_seven_day_limit(cfg):
 
 
 def test_asymmetric_exits_once_c_below_060(cfg):
-    p = update_position(pos("asymmetric"), 100.0, 0.59, cfg)  # signal_exit_c 0.60, runs 1
+    bar = cfg.exits["asymmetric"].signal_exit_c
+    p = update_position(pos("asymmetric"), 100.0, round(bar - 0.01, 4), cfg)  # runs 1
     assert p.low_c_runs == 1 and reason(p, 100.0, cfg) is Reason.EXIT_SIGNAL
-    p = update_position(pos("asymmetric"), 100.0, 0.60, cfg)  # not below
+    p = update_position(pos("asymmetric"), 100.0, bar, cfg)  # not below
     assert reason(p, 100.0, cfg) is None
 
 

@@ -61,6 +61,24 @@ def round_price(price: Decimal, role: str, asset_class: str,
     return ((price / step).to_integral_value(_ROUNDING[role]) * step).quantize(step)
 
 
+def anchor_ref_price(
+    side: str, asset_class: str, prior_close: Decimal, last: Decimal
+) -> Decimal:
+    """Anchor limit pricing to live ``last`` (mid) when ``prior_close`` is stale.
+
+    - Crypto trades 24/7, so yesterday's UTC close can be many hours old -> always use ``last``.
+    - Equities/ETFs: on a gap-up buy (``last > prior_close``), anchor to ``last`` so the buy
+      limit is never further below live mid than the predicted offset; on a gap-down buy keep
+      ``prior_close`` (preserving favorable dip fills). Symmetrically for sells, anchor to
+      ``min(prior_close, last)`` on gap-downs.
+    """
+    if asset_class == "crypto":
+        return last
+    if side == "buy":
+        return max(prior_close, last)
+    return min(prior_close, last)
+
+
 def entry_limit(side: str, prior_close: Decimal, atr: Decimal, k) -> Decimal:
     off = _d(k) * atr
     p = prior_close - off if side == "buy" else prior_close + off
@@ -125,8 +143,9 @@ def price_order(o: ProposedOrder, *, symbol: str, asset_class: str, prior_close:
             except Exception:
                 log.warning("limit_price_fn_failed", extra={"symbol": symbol}, exc_info=True)
                 override = None
+        ref = anchor_ref_price(o.side, asset_class, prior_close, last)
         raw = (override if override is not None
-               else entry_limit(o.side, prior_close, atr, cfg.entry_limit_atr))
+               else entry_limit(o.side, ref, atr, cfg.entry_limit_atr))
     limit = round_price(raw, f"{o.side}_limit", asset_class, price_increment)
     if limit <= 0 or abs(limit - last) / last > _d(cfg.max_limit_dev_from_last):
         return Reject(Reason.BLOCK_SANITY, f"limit {limit} too far from last {last}")

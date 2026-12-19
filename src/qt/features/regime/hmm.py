@@ -70,7 +70,7 @@ def week_end_sessions(sessions: np.ndarray) -> np.ndarray:
 
 def session_obs(m: MarketState, mcfg: MarketCfg, cfg: HmmCfg) -> pd.DataFrame:
     """The four inputs at every session from ``first_obs`` - a buffer to T, as known at T."""
-    key = ("hmm_session_obs",)
+    key = ("hmm_session_obs", cfg.vol_window, cfg.log_vol)
     if key in m._cache:
         return m._cache[key]
     w = max(cfg.ret_window, cfg.vol_window, cfg.credit_chg_window)
@@ -86,10 +86,13 @@ def session_obs(m: MarketState, mcfg: MarketCfg, cfg: HmmCfg) -> pd.DataFrame:
         vix3m = _sample(m.px(tk["vix3m"]), days)
         r = pd.Series(np.r_[np.nan, np.diff(lp)])
         rvol = r.rolling(cfg.vol_window, min_periods=cfg.vol_window).std(ddof=1).to_numpy()
+        ann_vol = rvol * math.sqrt(cfg.annualization)
+        if cfg.log_vol:
+            ann_vol = np.where(np.isfinite(ann_vol), np.log(np.maximum(ann_vol, 1e-6)), np.nan)
         out = pd.DataFrame(
             {
                 "spy_ret": lp - pd.Series(lp).shift(cfg.ret_window).to_numpy(),
-                "spy_rvol": rvol * math.sqrt(cfg.annualization),
+                "spy_rvol": ann_vol,
                 "baa_chg": baa - pd.Series(baa).shift(cfg.credit_chg_window).to_numpy(),
                 "vix_ratio": vix / vix3m,
             },
@@ -102,7 +105,7 @@ def session_obs(m: MarketState, mcfg: MarketCfg, cfg: HmmCfg) -> pd.DataFrame:
 
 def weekly_obs(m: MarketState, mcfg: MarketCfg, cfg: HmmCfg) -> pd.DataFrame:
     """One row per week whose last session's decision time (``sample_et``) is <= T."""
-    key = ("hmm_weekly_obs",)
+    key = ("hmm_weekly_obs", cfg.vol_window, cfg.log_vol)
     if key in m._cache:
         return m._cache[key]
     obs = session_obs(m, mcfg, cfg)
@@ -265,36 +268,57 @@ class HmmInputs:
     fits: list[HmmFit]  # any order
     mcfg: MarketCfg
     cfg: HmmCfg
+    fits_v1: list[HmmFit] = field(default_factory=list)
+    cfg_v1: HmmCfg | None = None
 
     def __post_init__(self) -> None:
         self.fits = sorted(self.fits, key=lambda f: f.available_ns)
         self._avail = np.array([f.available_ns for f in self.fits], dtype="int64")
+        self.fits_v1 = sorted(self.fits_v1, key=lambda f: f.available_ns)
+        self._avail_v1 = np.array([f.available_ns for f in self.fits_v1], dtype="int64")
 
     def fit_at(self, asof_ns: int) -> HmmFit | None:
         i = int(np.searchsorted(self._avail, asof_ns, side="right")) - 1
         return self.fits[i] if i >= 0 else None
 
+    def fit_v1_at(self, asof_ns: int) -> HmmFit | None:
+        i = int(np.searchsorted(self._avail_v1, asof_ns, side="right")) - 1
+        return self.fits_v1[i] if i >= 0 else None
 
-def probabilities(m: MarketState) -> np.ndarray:
-    """calm / normal / stress at T (NaN without a fit, or if the newest weekly row is partial)."""
-    key = ("hmm_probs",)
-    if key in m._cache:
-        return m._cache[key]
+
+def _probs_with(m: MarketState, fit: HmmFit | None, mcfg: MarketCfg, cfg: HmmCfg,
+                cache_key: tuple) -> np.ndarray:  # fmt: skip
+    if cache_key in m._cache:
+        return m._cache[cache_key]
     nan = np.full(3, np.nan)
-    h: HmmInputs | None = m.regime
-    f = h.fit_at(m.asof_ns) if h is not None else None
-    if f is None:
-        m._cache[key] = nan
+    if fit is None:
+        m._cache[cache_key] = nan
         return nan
-    x = weekly_obs(m, h.mcfg, h.cfg)
+    x = weekly_obs(m, mcfg, cfg)
     if x.empty or not np.isfinite(x.iloc[-1].to_numpy(dtype=float)).all():
-        m._cache[key] = nan
+        m._cache[cache_key] = nan
         return nan
     # Start the filter at the first complete row, so the result doesn't depend on how far back
     # first_obs reaches.
-    p = filtered(f, from_first_complete(x))[-1]
-    m._cache[key] = p
+    p = filtered(fit, from_first_complete(x))[-1]
+    m._cache[cache_key] = p
     return p
+
+
+def probabilities(m: MarketState) -> np.ndarray:
+    """calm / normal / stress at T (NaN without a fit, or if the newest weekly row is partial)."""
+    h: HmmInputs | None = m.regime
+    if h is None:
+        return np.full(3, np.nan)
+    return _probs_with(m, h.fit_at(m.asof_ns), h.mcfg, h.cfg, ("hmm_probs",))
+
+
+def probabilities_v1(m: MarketState) -> np.ndarray:
+    """Legacy v1 HMM probabilities kept registered while active models still pin hmm_p_* v1."""
+    h: HmmInputs | None = m.regime
+    if h is None or h.cfg_v1 is None:
+        return np.full(3, np.nan)
+    return _probs_with(m, h.fit_v1_at(m.asof_ns), h.mcfg, h.cfg_v1, ("hmm_probs_v1",))
 
 
 # ---------------------------------------------------------------- persistence

@@ -259,13 +259,18 @@ def _naive_weekly(t: pd.Timestamp) -> pd.DataFrame:
         if e < HCFG.first_obs or e > today or at18(e) > t:
             continue
         i = sess.index(e)
-        win = sess[i - 21 : i + 1]
-        spy = np.log(_naive_sampled(known_px["spy"], win))
-        b = _naive_sampled(baa, win)
+        win_ret = sess[i - HCFG.ret_window : i + 1]
+        win_vol = sess[i - HCFG.vol_window : i + 1]
+        win_baa = sess[i - HCFG.credit_chg_window : i + 1]
+        spy_ret = np.log(_naive_sampled(known_px["spy"], win_ret))
+        spy_vol = np.log(_naive_sampled(known_px["spy"], win_vol))
+        b = _naive_sampled(baa, win_baa)
         vix = _naive_sampled(known_px["vix"], [e])[0]
         v3 = _naive_sampled(known_px["vix3m"], [e])[0]
-        rows[e] = [spy[-1] - spy[0], np.std(np.diff(spy), ddof=1) * math.sqrt(252),
-                   b[-1] - b[0], vix / v3]  # fmt: skip
+        rv = np.std(np.diff(spy_vol), ddof=1) * math.sqrt(HCFG.annualization)
+        if HCFG.log_vol and math.isfinite(rv):
+            rv = math.log(max(rv, 1e-6))
+        rows[e] = [spy_ret[-1] - spy_ret[0], rv, b[-1] - b[0], vix / v3]
     return pd.DataFrame.from_dict(rows, orient="index", columns=list(hmm.OBS_COLS))
 
 
@@ -479,6 +484,7 @@ def test_regime_features_and_row(fits):
 
 
 def test_infl_mom_v2_bridges_one_missing_month():
+    market.register(MCFG)
     cpi = _cpi(True)
     gap = 47 - 13  # the month 12 before the newest (2020-11) never published
     df = _quad_macro(FLAT_UNRATE, RISING_GDP, cpi)
@@ -496,3 +502,41 @@ def test_infl_mom_v2_bridges_one_missing_month():
     assert v1.fn(full) == pytest.approx(v2.fn(full), rel=1e-12)
     two = df[~((df.series_id == "CPILFESL") & (df.period == date(2020, 12, 1)))]
     assert math.isnan(v2.fn(state(at18(date(2021, 12, 31)), macro=two, prices={})))
+
+
+def test_hmm_v2_config_diag_and_log_vol(fitted):
+    f, _ = fitted
+    assert RCFG.version == 2
+    assert RCFG.hmm.covariance == "diag"
+    assert RCFG.hmm.vol_window == 10
+    assert RCFG.hmm.log_vol is True
+    assert f.covars.shape == (3, 4, 4)
+    # diagonal covariance: all off-diagonal entries are zero
+    for j in range(3):
+        off = f.covars[j] - np.diag(np.diag(f.covars[j]))
+        np.testing.assert_allclose(off, 0.0, atol=1e-12)
+
+
+def test_hmm_log_vol_handles_zero_vol_and_nans():
+    # constant SPY price -> zero realized vol -> clipped to log(1e-6), never -inf
+    const_spy = PRICES[TK["spy"]].assign(value=100.0)
+    prices = {**PRICES, TK["spy"]: const_spy}
+    w = hmm.weekly_obs(state(at18(DAYS[400]), prices=prices), MCFG, HCFG)
+    assert np.isfinite(w["spy_rvol"].dropna()).all()
+    assert w["spy_rvol"].dropna().min() == pytest.approx(math.log(1e-6))
+
+
+def test_hmm_v2_recovers_from_shock_in_calm_market(fitted):
+    """After a stress shock, stabilizing returns + calm VIX/VIX3M exits stress within 2 weeks."""
+    f, x = fitted
+    # Build a synthetic tail: 4 weeks of stress, then 3 weeks of calm recovery
+    tail = x.iloc[-20:].copy()
+    stress_pt = f.means[2] * f.sd + f.mu
+    calm_pt = f.means[0] * f.sd + f.mu
+    for k in range(10, 14):
+        tail.iloc[k] = stress_pt
+    for k in range(14, 20):
+        tail.iloc[k] = calm_pt
+    p = hmm.filtered(f, tail)
+    assert p[13, 2] > 0.60  # enters stress during shock
+    assert p[16, 2] < 0.40  # exits stress cleanly within 3 calm weeks

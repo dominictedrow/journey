@@ -129,11 +129,12 @@ def test_opportunity_candidates_filters_and_order():
     c = opp_cands()
     c.loc[119, "c"] = 0.9  # higher c first
     assert opportunity_candidates(make_inp(cands=c), CFG) == (119, 118)
-    c.loc[118, "c"] = 0.74  # below min_c 0.75 -> dropped
+    c.loc[118, "c"] = round(CFG.modes.opportunity.min_c - 0.01, 4)  # below min_c -> dropped
     assert opportunity_candidates(make_inp(cands=c), CFG) == (119,)
     c.loc[119, "tradable"] = False  # untradable names are dropped before ranking
     # 19 tradable, s 0..18: cut = 0 + 0.9*18 = 16.2 -> only s=17 (id 117) and 18 (id 118) pass
-    # the s test; 118 fails c (0.74); 117 has c 0.5 -> nobody qualifies
+    # the s test; 118 fails c; 117 has c below min_c -> nobody qualifies
+    c.loc[117, "c"] = round(CFG.modes.opportunity.min_c - 0.05, 4)
     assert opportunity_candidates(make_inp(cands=c), CFG) == ()
 
 

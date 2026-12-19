@@ -18,8 +18,12 @@ log = logging.getLogger(__name__)
 _STOP_TYPES = {"stop", "stop_limit", "trailing_stop"}
 
 
-def _protected(pos: Position, cfg: RulesCfg) -> bool:
+def is_protected(pos: Position, cfg: RulesCfg) -> bool:
+    """True for tiers with no broker stop (e.g. ``anchors``, ``defensive``, ``crypto_core``)."""
     return pos.tier != "unknown" and cfg.exits.get(pos.tier) is None
+
+
+_protected = is_protected
 
 
 def stop_level(pos: Position, cfg: RulesCfg, unknown_stop_atr: float) -> float | None:

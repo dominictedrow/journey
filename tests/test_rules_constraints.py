@@ -260,9 +260,11 @@ def test_switching_repeats_while_hurdle_holds(cfg):
 
 # ---- hysteresis ------------------------------------------------------------------------------
 def test_hysteresis_needs_low_c_on_two_runs(cfg):
-    c = pd.Series({1: 0.49, 2: 0.49, 3: 0.55, 4: 0.50, 5: 0.40})
+    bar = cfg.constraints.hysteresis_exit_c
+    lo = round(bar - 0.01, 4)
+    c = pd.Series({1: lo, 2: lo, 3: round(bar + 0.05, 4), 4: bar, 5: round(bar - 0.10, 4)})
     runs = pd.Series({1: 2, 2: 1, 3: 5, 4: 9, 5: 1})
     keep = hysteresis_keep(c, runs, cfg)
-    # 1: c<0.50 on 2 runs -> out; 2: only 1 run -> kept; 3: c above -> kept;
-    # 4: c == 0.50 is not below -> kept; 5: one run only -> kept
+    # 1: c<bar on 2 runs -> out; 2: only 1 run -> kept; 3: c above -> kept;
+    # 4: c == bar is not below -> kept; 5: one run only -> kept
     assert keep.to_dict() == {1: False, 2: True, 3: True, 4: True, 5: True}

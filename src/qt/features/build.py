@@ -108,6 +108,7 @@ class BuildInputs:
     cpi: pd.DataFrame
     crypto: CryptoInputs
     fits: list[hmm.HmmFit] = field(default_factory=list)
+    fits_v1: list[hmm.HmmFit] = field(default_factory=list)
 
 
 def macro_series(cat: catalog_mod.Catalog, cfg: FeaturesCfg) -> list[str]:
@@ -906,6 +907,8 @@ def build(
             conn, settings, t_until.to_pydatetime(), cat, since=since, warm=breadth_warm
         )
         inp.fits = load_fits(conn, f.regime.version, t_until.to_pydatetime())
+        if f.regime.version > 1:
+            inp.fits_v1 = load_fits(conn, 1, t_until.to_pydatetime())
 
     # -- assets & pre-indexed market prices
     mem_idx = _MembershipIndex.from_frame(inp.membership)
@@ -966,7 +969,12 @@ def build(
     closes.clear()
     events = EventInputs(fomc=inp.fomc, cpi=inp.cpi, earnings=inp.earnings,
                          membership=inp.membership)  # fmt: skip
-    hin = hmm.HmmInputs(inp.fits, f.market, f.regime.hmm)
+    cfg_v1 = (
+        f.regime.hmm.model_copy(update={"covariance": "full", "vol_window": 21, "log_vol": False})
+        if f.regime.version > 1
+        else None
+    )
+    hin = hmm.HmmInputs(inp.fits, f.market, f.regime.hmm, fits_v1=inp.fits_v1, cfg_v1=cfg_v1)
     ms = inputs.MacroState(inp.macro)
     ns_groups = set(f.build.nonsession_market_groups)
     mk_session = cat.market

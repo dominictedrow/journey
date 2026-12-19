@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from qt.models.meta.calibrate import (
+    Isotonic1D,
+    MetaCalibrator,
+    Platt1D,
+    compute_calibration_ece,
+)
 from qt.models.meta.data import (
     ASSET_CLASS_TO_ID,
     N_ASSET_CLASSES,
@@ -32,17 +38,21 @@ __all__ = [
     "META_MODEL_NAME",
     "N_ASSET_CLASSES",
     "FittedMetaSeed",
+    "Isotonic1D",
     "IsotonicCalibrator",
+    "MetaCalibrator",
     "MetaDayDataset",
     "MetaDaySample",
     "MetaEncoderBlock",
     "MetaLearner",
     "MetaScaler",
     "OOFLeakError",
+    "Platt1D",
     "VoteRow",
     "build_day_sample",
     "build_meta_dataset",
     "collate_meta_days",
+    "compute_calibration_ece",
     "fit_meta",
     "load_meta_artifacts",
     "load_oof_votes",

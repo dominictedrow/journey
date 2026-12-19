@@ -34,6 +34,28 @@ def norm(sym: str) -> str:
     return sym.replace("/", "").upper()
 
 
+def _recent_order_tier(conn: psycopg.Connection, asset_id: int) -> str | None:
+    """If we submitted a non-dead buy order for asset_id in the last 24h, inherit its tier.
+
+    Prevents the Alpaca instant-fill race where /v2/positions already reflects a fill
+    before /v2/account/activities/FILL publishes it.
+    """
+    row = conn.execute(
+        """SELECT po.tier
+           FROM orders o
+           JOIN proposed_orders po ON po.proposed_id = o.proposed_id
+           WHERE o.asset_id = %s
+             AND o.side = 'buy'
+             AND po.tier IS NOT NULL
+             AND o.status NOT IN ('rejected', 'canceled', 'expired')
+             AND o.submitted_at >= now() - interval '24 hours'
+           ORDER BY o.submitted_at DESC, o.order_id DESC
+           LIMIT 1""",
+        (asset_id,),
+    ).fetchone()
+    return str(row[0]) if row and row[0] else None
+
+
 def reconcile(
     conn: psycopg.Connection,
     broker_positions: list[dict],
@@ -66,14 +88,22 @@ def reconcile(
         old = db_positions.get(aid)
         if old is None:
             px = float(bp["avg_entry_price"])
+            inferred_tier = _recent_order_tier(conn, aid)
+            tier = inferred_tier or "unknown"
             synced[aid] = Position(
-                asset_id=aid, ticker=ticker, asset_class=cls, tier="unknown", qty=float(q),
+                asset_id=aid, ticker=ticker, asset_class=cls, tier=tier, qty=float(q),
                 entry_date=session, entry_price=px, entry_atr=atr_now.get(aid, math.nan),
                 peak_price=px,
             )  # fmt: skip
             diff.added.append(aid)
-            alerts.alert("critical", "reconcile_unknown_position", f"Unknown position {ticker}",
-                         f"Alpaca holds {q} {ticker}; the DB had none")  # fmt: skip
+            if inferred_tier is not None:
+                log.info(
+                    "reconcile_inherited_tier",
+                    extra={"asset_id": aid, "ticker": ticker, "tier": inferred_tier, "qty": str(q)},
+                )
+            else:
+                alerts.alert("critical", "reconcile_unknown_position", f"Unknown position {ticker}",
+                             f"Alpaca holds {q} {ticker}; the DB had none")  # fmt: skip
         else:
             dq = Decimal(str(old.qty))
             if abs(dq - q) > Decimal(str(tol)):
