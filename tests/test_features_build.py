@@ -412,7 +412,7 @@ def test_ensure_fits_and_stability_alert(cfg_settings, tmp_path, monkeypatch):
             # rerun: nothing new; the stored files load back identically
             _, again = build.ensure_fits(c, s, inp, until)
             assert again == []
-            loaded = build.load_fits(c, 1, until)
+            loaded = build.load_fits(c, s.config.features.regime.version, until)
             assert [f.fit_date for f in loaded] == [f.fit_date for f in fits]
             np.testing.assert_array_equal(loaded[-1].means, fits[-1].means)
             p = build.stability_report(c, s, date(2023, 4, 3))

@@ -282,6 +282,10 @@ meta:
   compact_include_adj_delta: true  # EXP-026: append (adj_asset - raw_asset) delta_mlp news deltas
   drop_vote_slots: []          # EXP-028: all 5 vote slots positive IC (mlp, polymarket, transformer, cnn1, cnn2)
   isotonic_eps: 0.02           # Wave 4: smooth calibrated probs away from exact 0.0 / 1.0
+  calibration_method: platt    # platt (monotone L2 logistic) | isotonic
+  calibration_per_market: true # separate equity/ETF vs crypto calibrators
+  calibration_platt_l2: 0.01   # L2 penalty on standardized Platt slope
+  calibration_final_source: oof  # oof (all pre-holdout OOF folds) | cal (final_inner.cal only)
   screened_only_equities: true
   crypto_bypass_screen: true
   micro_batch: 16

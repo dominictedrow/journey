@@ -115,3 +115,30 @@ def test_unknown_symbol(db_conn, alerted):
     assert synced == {} and diff.unknown_symbols == ["ZZZZ"] and not diff.empty
     assert ("critical", "reconcile_unknown_symbol") in alerted
     assert _events(db_conn)[0][0]["diff"]["unknown_symbols"] == ["ZZZZ"]
+
+
+@pytest.mark.db
+def test_instant_fill_inherits_tier_without_unknown_alert(db_conn, alerted):
+    a = _asset(db_conn, "SHY")
+    db_conn.execute(
+        "INSERT INTO runs (run_id, stage, profile, config_hash, git_sha, status) "
+        "VALUES ('r-prop', 'rules_daily', 'paper', 'h', 'g', 'ok')"
+    )
+    pid = db_conn.execute(
+        "INSERT INTO proposed_orders (run_id, asset_id, side, target_w, delta_notional, tier, "
+        "reason_code) VALUES ('r-prop', %s, 'buy', 0.05, 500, 'supports', 'REBAL') "
+        "RETURNING proposed_id",
+        (a,),
+    ).fetchone()[0]
+    db_conn.execute(
+        "INSERT INTO orders (alpaca_id, proposed_id, asset_id, side, qty, submitted_at, status, "
+        "client_order_id, kind, order_type, tif, run_id) "
+        "VALUES ('00000000-0000-0000-0000-000000000001', %s, %s, 'buy', 6, now(), 'new', "
+        "'qt-1-entry-0', 'entry', 'limit', 'day', 'r-prop')",
+        (pid, a),
+    )
+    synced, qty, diff = _run(db_conn, [_bp("SHY", "6", "82.5")], {}, atr={a: 0.4})
+    assert synced[a].tier == "supports"
+    assert synced[a].qty == 6.0
+    assert diff.added == [a]
+    assert alerted == []

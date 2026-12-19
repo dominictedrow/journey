@@ -842,6 +842,7 @@ def limit_price_for_order(
     quote: Mapping[str, Any] | None = None,
     l2: Mapping[str, Any] | None = None,
     bars: pd.DataFrame | None = None,
+    target_quantile: float | None = None,
     root: Path | None = None,
 ) -> float | None:
     """Predict a limit price for one proposed order using the active Market Transformer.
@@ -930,12 +931,13 @@ def limit_price_for_order(
                 torch.as_tensor(c_z, dtype=torch.float32),
                 torch.tensor([side_int], dtype=torch.long),
             )
+        use_tq = mt_cfg.target_quantile if target_quantile is None else float(target_quantile)
         price = predict_limit_price(
             float(ref_price),
             side_int,
             pred_q[0],
             mt_cfg.quantiles,
-            mt_cfg.target_quantile,
+            use_tq,
             target_mode=str(getattr(mt_cfg, "target_mode", "favorable")),
         )
         return float(price) if np.isfinite(price) and price > 0.0 else None

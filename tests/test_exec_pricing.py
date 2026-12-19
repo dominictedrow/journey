@@ -7,6 +7,7 @@ from qt.execution.pricing import (
     URGENT,
     PricedOrder,
     Reject,
+    anchor_ref_price,
     entry_limit,
     marketable_limit,
     price_order,
@@ -105,3 +106,29 @@ def test_crypto():
             min_trade_increment=D("0.0001"))
     assert r.tif == "gtc" and r.limit_price == D("49750")
     assert r.qty == D("0.0201")
+
+
+def test_anchor_ref_price_and_gap_handling():
+    # Crypto always anchors to live last (24/7 market)
+    assert anchor_ref_price("buy", "crypto", D("50000"), D("51200")) == D("51200")
+    assert anchor_ref_price("buy", "crypto", D("50000"), D("48800")) == D("48800")
+    assert anchor_ref_price("sell", "crypto", D("50000"), D("48800")) == D("48800")
+    # Equity/ETF buy anchors up on gap-up, keeps prior_close on gap-down
+    assert anchor_ref_price("buy", "equity", D("100"), D("102")) == D("102")
+    assert anchor_ref_price("buy", "etf", D("100"), D("98")) == D("100")
+    # Equity/ETF sell anchors down on gap-down, keeps prior_close on gap-up
+    assert anchor_ref_price("sell", "equity", D("100"), D("98")) == D("98")
+    assert anchor_ref_price("sell", "etf", D("100"), D("102")) == D("100")
+
+    # Fallback entry_limit uses anchored ref_price while preserving prior_close as decision_price
+    gap_buy = run(po("buy"), prior_close=D("100"), atr=D("2"),
+                  bid=D("101.9"), ask=D("102.1"), last=D("102"))
+    assert isinstance(gap_buy, PricedOrder)
+    assert gap_buy.limit_price == D("101.50")  # 102 - 0.25*2
+    assert gap_buy.decision_price == D("100")
+
+    gap_sell = run(po("sell", tw=0.0), prior_close=D("100"), atr=D("2"),
+                   bid=D("97.9"), ask=D("98.1"), last=D("98"), held_qty=D("10"))
+    assert isinstance(gap_sell, PricedOrder)
+    assert gap_sell.limit_price == D("98.50")  # 98 + 0.25*2
+    assert gap_sell.decision_price == D("100")

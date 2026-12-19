@@ -4,28 +4,67 @@
 
 ---
 
-## CURRENT CHECKPOINT: v38 / 2026-12-14 (Session 34, D-098 — Wave 5 Full-Stack Infrastructure, RAM/DB Loading & PyTorch Kernel Hardening)
+## CURRENT CHECKPOINT: v40 / 2026-12-18 (Session 35 Complete, D-099 / EXP-029 — Fill-Rate Fixes + All 4 Cash/Equity Actions Shipped & `meta_learner@10` Activated)
+
+| | |
+|---|---|
+| **Phase** | **LIVE PAPER EXECUTION & PORTFOLIO DEPLOYMENT UPGRADE COMPLETE (D-099 / EXP-029):** Shipped the fill-rate fixes plus all 4 root-cause fixes behind the 70.8%-cash / zero-single-stock-equity week: (1) **Fill-rate fixes:** `anchor_ref_price()` anchors `market_transformer@3` and ATR fallback limits to live `mid_last` on crypto and overnight gap-up buys / gap-down sells; `arm_stops()` spares protected core tiers from `entry_max_open_min`, raised `entry_max_open_min: 15 → 60`, and added `held_add_target_quantile: 0.85` for stop-bearing held adds. (2) **Action 1 (Reconcile race):** `reconcile()` inherits `proposed_orders.tier` on instant-fill buys and `apply_fills()` upgrades `unknown` positions; repaired live `SHY` and `VTI` in Postgres from `unknown` → `supports`. (3) **Action 2 (`meta_learner@10`, EXP-029):** Replaced pooled step isotonic with per-market (`equity` vs `crypto`) monotone L2 `Platt1D` calibrated on all pre-holdout OOF folds (`spearman_ic +0.01019 → +0.01352` +33%, full-OOF ECE `0.00699` 7.2× lower); **activated `meta_learner@10`** and recalibrated `configs/rules.yaml` `min_c` / `signal_exit_c` / `hysteresis_exit_c` to honest probability scales (`leaders: 0.51`, `standards: 0.50`, `satellites: 0.495`, `crypto_risk: 0.465`). (4) **Action 3 (`anchors`):** Relaxed `eligibility.anchors` (`beta_range: [-0.5, 1.2]`, `mcap >= $75B`, `vol <= 0.35`, `fcf_margin >= 0.08`, `net_debt/EBITDA <= 2.5`, `quality >= 0.6`) — qualifying blue-chips jumped `0 / 503 → 14 / 503` (top-2: `CL`, `CTAS`). (5) **Action 4 (`hmm_p_stress` v2):** Switched to `covariance: diag`, `vol_window: 10`, `log_vol: true` (panic recall `46.7% → 93.3%`, calm FP `3.1% → 1.2%`), dual-registered v1+v2, wired `hmm_p_stress: 2` in `configs/rules.yaml`, refit 155 monthly v2 models (0 stability alerts), and backfilled `2020-01-01..2026-12-18` (Dec 18 `0.0480` vs v1 `0.9923`, cleanly exiting `risk_off → normal`). |
+| **Last session** | S35 ([handoff](docs/handoffs/2026-12-18_s35_fill_fixes_and_4_actions.md)) |
+| **DB / Live** | Migrations through **018**. Scheduler restarted (`\quant_trader\scheduler`). **Active paper slots (10 / 10 trained, 0 stubs):** `svm_relevance@1`, `llm_news@2`, `delta_mlp@1`, `vote_mlp@4`, `vote_cnn1@6`, `vote_cnn2@7`, `vote_transformer@4`, `vote_polymarket@4`, **`meta_learner@10`**, `market_transformer@3`. |
+| **Git** | Committed and pushed to `origin/vibe/quant_trader` (`ruff check .` clean, targeted execution/rules/regime/features/meta suites all green). |
+
+### Next exact task
+1. **Monitor Monday `2026-12-21` paper cycle:** Confirm `rules_daily` exits `risk_off → normal`, deploys `anchors` (`CL`/`CTAS`), `supports` (`SHY`/`VTI`/`DBC` without `unknown` churn), active equities (`leaders`/`standards`/`satellites`), and `crypto_risk`, and confirm higher fill rates under gap-anchored `market_transformer@3`.
+2. **Operational carry-overs:** Market-hours (`10:00–15:15 ET`) `$1` live smoke test (`QT_LIVE_SMOKE=1 python -m pytest tests/test_live_smoke.py -s`); confirm first `exec_preopen` with equity holdings (`D-075`).
+
+### Open questions for Dom
+- [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; crypto volume source
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v39 / 2026-12-18 (Session 35 — End-of-Week 10/10 Paper Review, Fill-Rate Fixes & 70%-Cash Action Plan)
+
+| | |
+|---|---|
+| **Phase** | **1-WEEK UNATTENDED 10/10 PAPER REVIEW & FILL-RATE FIXES:** Infrastructure ran 100% green (`26/26` collectors healthy after Polymarket v2 migration `c9bbd24`, `37.2 MB` scheduler RSS). Portfolio ended Friday at `$9,656.11` (`+0.31%` WoW, `70.8%` cash, zero single-stock equities). Implemented and verified both fill-rate fixes (`ruff` clean, `45 passed`): (1) `anchor_ref_price()` anchors `market_transformer@3` and ATR fallback limits to live `mid_last` on crypto and overnight gap-up buys / gap-down sells (preserving `decision_price = prior_close`); (2) `arm_stops()` no longer cancels buys on protected core tiers with no broker stop (`crypto_core`, `anchors`, `defensive`), raised `entry_max_open_min: 15 → 60`, and added `held_add_target_quantile: 0.85` for buys adding to stop-bearing held positions. Diagnosed the 4 exact causes of the 70.8% cash / zero single-stock equities (listed below). |
+| **Last session** | S35 (live paper review + fill-rate fixes + 70%-cash audit; uncommitted working tree) |
+| **DB / Live** | Migrations through **018**. Scheduler running (`\quant_trader\scheduler`, needs restart after committing fill-rate fixes). **Active paper slots (10 / 10 trained, 0 stubs):** `svm_relevance@1`, `llm_news@2`, `delta_mlp@1`, `vote_mlp@4`, `vote_cnn1@6`, `vote_cnn2@7`, `vote_transformer@4`, `vote_polymarket@4`, `meta_learner@7`, `market_transformer@3`. |
+| **Git** | Head at `c9bbd24` (`origin/vibe/quant_trader`). Uncommitted fill-rate fixes in `configs/execution.yaml`, `src/qt/common/config.py`, `src/qt/execution/{pricing,stops,cycle}.py`, `src/qt/models/market_transformer/job.py`, `tests/test_exec_{pricing,fill_fixes}.py` (`45 passed`, `ruff` clean). |
+
+### Next exact task
+1. **Commit, push & restart scheduler (on Dom's OK):** Commit & push the verified fill-rate fixes (and any fixes completed below) and restart `\quant_trader\scheduler`.
+2. **Action 1 — Fix instant-fill reconcile race (`tier = 'unknown'` bug, ~11.5% NAV + `SHY` stop-rebuy churn):**
+   - In `src/qt/execution/cycle.py` (`apply_fills`) and `reconcile.py`, when a fill arrives for an `unknown` position—or when `reconcile` sees a new broker position matching an open/recently-filled `qt-` order in `orders`—inherit `proposed_orders.tier` instead of leaving it `unknown`.
+   - Repair existing `SHY` and `VTI` rows in Postgres `positions` from `unknown` → `supports` and cancel their spurious unknown-position stops.
+3. **Action 2 — Fix `meta_learner` conviction calibration (`c` plateau at `0.4667` locking out `38.55%` NAV of active equities & `crypto_risk`):**
+   - `models/meta_learner/7/isotonic.npz` sits flat at `c = 0.4591–0.4667` across `s ∈ [-0.134, +2.391]` (only jumping above `0.50` at `s > 2.58`), so 0 of 731 equities ever cleared `min_c` (`0.60 / 0.62 / 0.70`).
+   - Replace/upgrade pooled 3-class isotonic step calibration with separate equity vs. crypto calibrators (or Platt/logistic calibration on directional `P(y == +1 | y != 0)` / cross-sectional percentile-aware calibration) so top equity deciles cleanly separate above tier `min_c` thresholds.
+4. **Action 3 — Relax `anchors` eligibility filter (currently passes `0 / 503` S&P 500 stocks, locking out `11.3%` NAV):**
+   - On `2026-12-18`, `mcap >= $200B` (`53`) ∩ `vol_252d <= 0.25` (`8`) ∩ `beta in [0.6, 1.1]` (`2`) ∩ `fcf_pos_quarters >= 4` → **`0`** stocks.
+   - Tune `eligibility.anchors` in `configs/rules.yaml` (e.g., `max_vol_252d: 0.30` and/or `min_market_cap_usd: 100e9`) and verify ~10–25 mega-cap quality names qualify.
+5. **Action 4 — Inspect & recalibrate `hmm_p_stress` (stuck at `0.980–0.9995` since Dec 1, keeping `mode = risk_off`):**
+   - `stress_score` is calm (`0.15–0.82`), `vix_z252 = -0.32`, `vix_vix3m = 0.86`, yet `hmm_p_stress ≈ 0.99` (likely driven by `spy_tlt_corr63_tsz252 = -2.76` and `ratio_hyg_ief_63d_tsz252 = -2.34`), pinning `risk_off_calm_days = 0`, halving active equities, and zeroing `crypto_risk`. Inspect the 3-state HMM emissions/refit and verify whether state labeling or feature inputs are misfiring.
+6. **Operational carry-overs:** Market-hours (`10:00–15:15 ET`) `$1` live smoke test (`QT_LIVE_SMOKE=1 python -m pytest tests/test_live_smoke.py -s`); confirm first `exec_preopen` with equity holdings (D-075).
+
+### Open questions for Dom
+- [ ] Commit + push the fill-rate fixes and restart `\quant_trader\scheduler` now, or batch with Actions 1–4?
+- [ ] Preferred order for Actions 1–4 (recommended: Action 1 + Action 3 first as quick wins, then Action 2 `meta_learner` calibration and Action 4 HMM audit)?
+- [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; crypto volume source
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v38 / 2026-12-14 (Session 34, D-098 — Wave 5 Full-Stack Infrastructure, RAM/DB Loading & PyTorch Kernel Hardening)
 
 | | |
 |---|---|
 | **Phase** | **WAVE 5 HARDENING COMPLETE (D-098):** Completed a 3-agent code review + 3-worker parallel fix pass across collectors, scheduler, memory loading, and PyTorch kernels so the 10/10 live pipeline runs lean and unattended 24/7 on Windows. **Key wins:** (1) Fixed live stale-`vote_panel` scoring + ~35 GB daily memmap thrash via a single shared compact in-memory live `VotePanel` (`build_live_vote_panel_from_db`, ~160d from Postgres `features`), cutting live `slots.run_chain` from **190s → 58.2s** (`790/790` finite `meta_scores`); (2) Subprocess-isolated `rules_daily` (`run_rules_daily.py`) so the 24/7 scheduler never retains PyTorch/CUDA RAM; (3) Fixed `news`/`fed_rss` 100%-outage freshness gate, `collect_news` 18-min spike, `backup.py` restore retries/timeout, `sched.shutdown(wait=True)` + orphan sweep, `HttpClient` leaks, SQL `ts >= since` pushdown in `frame_asof`/`load_bars`, lean live `InputBuilder`/`hmm_refit`; (4) Enabled FlashAttention + RoPE cache in `DecoderTrunk`, multi-GPU `empty_cache()` + `default_staging_pool().clear()` in `llm/infer.py`, removed WDDM per-batch `pin_memory()`, and made training losses sync-free. |
 | **Last session** | S34 ([handoff](docs/handoffs/2026-12-14_s34_wave5_infra_memory_kernels.md)) |
 | **DB / Live** | Migrations through **018**. Scheduler restarted (`\quant_trader\scheduler`). **Active paper slots (10 / 10 trained, 0 stubs):** `svm_relevance@1`, `llm_news@2`, `delta_mlp@1`, `vote_mlp@4`, `vote_cnn1@6`, `vote_cnn2@7`, `vote_transformer@4`, `vote_polymarket@4`, `meta_learner@7`, `market_transformer@3`. |
-| **Git** | Wave 5 fixes + 55 new unit tests (`test_wave5_*.py`) + `D-098` / S34 docs committed on `vibe/quant_trader` (`ruff check .` clean, `83 passed` across Wave 5 + alerts + news collector suites); ready to push on Dom's OK. |
-
-### Next exact task
-1. **Push check (Dom):** Push Wave 5 hardening commit on `vibe/quant_trader` to `origin` on Dom's OK.
-2. **Model quality upgrades & system extensions (primary focus):** Now that all 10 models are live on fresh daily data and the background infrastructure is hardened, pick our first post-milestone quality upgrade or system extension.
-3. **Operational carry-overs:** Market-hours (`10:00–15:15 ET`) `$1` live smoke test (`QT_LIVE_SMOKE=1 python -m pytest tests/test_live_smoke.py -s`); confirm first `exec_preopen` with equity holdings (D-075).
-
-### Open questions for Dom
-- [ ] Push Wave 5 hardening commit on `vibe/quant_trader` to `origin`?
-- [ ] Which model quality upgrade or system extension do we want to tackle first?
-- [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; crypto volume source
-
----
-
-## Prior checkpoints
+| **Git** | Committed (`c83494c`) and pushed to `origin/vibe/quant_trader` (followed by Polymarket v2 migration `c9bbd24`). |
 
 ## CHECKPOINT: v37 / 2026-12-14 (Session 33 — **10 / 10 Live Trained Models on Paper**, Objective Shift to Model Quality & System Extension)
 

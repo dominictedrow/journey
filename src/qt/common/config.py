@@ -873,6 +873,7 @@ class HmmCfg(_Strict):
     vol_window: int = Field(ge=2)
     credit_chg_window: int = Field(ge=1)
     annualization: int = Field(ge=1)
+    log_vol: bool = False
     first_obs: date
     sample_et: str
     refit_weekday: int = Field(ge=0, le=6)
@@ -1401,6 +1402,7 @@ class ExecutionCfg(_Strict):
     schedule_et: ExecScheduleCfg
     crypto_watchdog_min: PositiveInt
     entry_max_open_min: PositiveInt
+    held_add_target_quantile: float = Field(default=0.85, gt=0, lt=1)
     preopen_vix: PreopenVixCfg
     entry_limit_atr: PositiveFloat
     marketable_pct: PositiveFloat
@@ -1740,6 +1742,10 @@ class MetaModelCfg(_Strict):
     compact_include_adj_delta: bool = False
     drop_vote_slots: list[str] = Field(default_factory=list)
     isotonic_eps: float = Field(default=0.02, ge=0.0, lt=0.5)
+    calibration_method: Literal["platt", "isotonic"] = "isotonic"
+    calibration_per_market: bool = False
+    calibration_platt_l2: float = Field(default=0.01, ge=0.0)
+    calibration_final_source: Literal["oof", "cal"] = "cal"
     screened_only_equities: bool = True
     crypto_bypass_screen: bool = True
     micro_batch: int = Field(ge=1)

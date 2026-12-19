@@ -13,7 +13,7 @@ modes:
   opportunity:
     cash_floor: 0.10                     # the extra 5% goes only to the qualifying candidates
     min_candidates: 2
-    min_c: 0.75
+    min_c: 0.515
     s_top_fraction: 0.10
     max_stress_score: 1.0                # stress score < 1
     max_hmm_stress: 0.30                 # HMM P(stress) < 0.3
@@ -48,20 +48,20 @@ crypto_core_weights: {BTC/USD: 0.102, ETH/USD: 0.051, SOL/USD: 0.0255}
 eligibility:
   min_history_days: {equity: 252, crypto: 90}   # new entries only (§6.1, Q10)
   anchors:
-    min_market_cap_usd: 200.0e9
-    max_vol_252d: 0.25
-    beta_range: [0.6, 1.1]
+    min_market_cap_usd: 75.0e9
+    max_vol_252d: 0.35
+    beta_range: [-0.5, 1.2]
     fcf_positive_quarters: 4
-    min_fcf_margin: 0.15
-    max_net_debt_ebitda: 2.0
-    min_quality_rank: 0.7
+    min_fcf_margin: 0.08
+    max_net_debt_ebitda: 2.5
+    min_quality_rank: 0.6
     replace_after_fail_weeks: 2
-  leaders:    {min_c: 0.70, s_top_fraction: 0.10, min_momentum_rank: 0.6, min_quality_rank: 0.5}
-  standards:  {min_c: 0.62, s_top_fraction: 0.25}
-  satellites: {min_c: 0.60, s_top_fraction: 0.30, min_value_rank: 0.8}
-  crypto_risk: {min_c: 0.65, min_adv_30d_usd: 50.0e6}
+  leaders:    {min_c: 0.51, s_top_fraction: 0.10, min_momentum_rank: 0.6, min_quality_rank: 0.5}
+  standards:  {min_c: 0.50, s_top_fraction: 0.25}
+  satellites: {min_c: 0.495, s_top_fraction: 0.30, min_value_rank: 0.8}
+  crypto_risk: {min_c: 0.465, min_adv_30d_usd: 50.0e6}
   asymmetric:
-    min_c: 0.75
+    min_c: 0.515
     s_top_fraction: 0.02
     min_reward_risk: 3.0
     min_move_vs_median: 2.0
@@ -101,18 +101,18 @@ constraints:
   earnings_blackout_sessions: 3          # no new Standards/Satellites this close to earnings
   min_trade: 0.0025
   switching_hurdle: 0.08
-  hysteresis_exit_c: 0.50
+  hysteresis_exit_c: 0.47
   hysteresis_exit_runs: 2
 
 exits:                                   # per tier; null = rule not used
-  leaders:     {trail_from_peak_pct: 0.25, signal_exit_c: 0.40, signal_exit_runs: 5}
+  leaders:     {trail_from_peak_pct: 0.25, signal_exit_c: 0.44, signal_exit_runs: 5}
   standards:   {stop_atr: 2.5, trail_atr: 2.5, trail_after_gain_atr: 1.0, time_limit_sessions: 63,
-                min_hold_sessions: 10, signal_exit_c: 0.50, signal_exit_runs: 2}
+                min_hold_sessions: 10, signal_exit_c: 0.47, signal_exit_runs: 2}
   satellites:  {stop_atr: 2.0, partial_at_atr: 3.0, partial_fraction: 0.5, trail_atr: 1.5,
-                time_limit_sessions: 21, signal_exit_c: 0.50, signal_exit_runs: 2}
+                time_limit_sessions: 21, signal_exit_c: 0.47, signal_exit_runs: 2}
   asymmetric:  {stop_atr: 2.0, partial_at_atr: 3.0, partial_fraction: 0.5, trail_atr: 1.5,
-                time_limit_days: 7, signal_exit_c: 0.60, signal_exit_runs: 1}
-  crypto_risk: {stop_atr: 3.0, time_limit_days: 14, signal_exit_c: 0.50, signal_exit_runs: 2}
+                time_limit_days: 7, signal_exit_c: 0.48, signal_exit_runs: 1}
+  crypto_risk: {stop_atr: 3.0, time_limit_days: 14, signal_exit_c: 0.435, signal_exit_runs: 2}
 
 bands:
   core_rel: 0.20                         # core trades when weight leaves target +- max(20% of target,
@@ -145,7 +145,7 @@ baseline:
   min_train_rows: 50                     # per fold and asset class; fewer -> no c (row stays NaN)
 
 inputs:                                  # InputBuilder (src/qt/rules/inputs.py), §3
-  feature_versions: {comp_value: 4}      # every other feature name reads default_version
+  feature_versions: {comp_value: 4, hmm_p_stress: 2}      # every other feature name reads default_version
   default_version: 1
   adv_window_days: {equity: 20, etf: 20, crypto: 30}   # adv_usd = mean(close x volume)
   returns_rows: 63                       # rows of daily returns handed to the engine (>= 63)
