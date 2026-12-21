@@ -1,0 +1,150 @@
+
+== EURUSD: 2004-01-01 00:00:00+00:00 -> 2025-09-30 23:59:00+00:00 (8,126,270 1m bars, 1,628,699 5m rows), holdout sealed from 2025-10-01
+  rev01            events= 71,550 labelled= 71,509 gross=+0.033 net=-0.150 t= +8.95  [built 13.7s]
+  rev01_lb10       events= 45,178 labelled= 45,116 gross=+0.065 net=-0.198 t= +7.40  [built 13.1s]
+  rev01_lb40       events= 97,626 labelled= 97,590 gross=+0.018 net=-0.118 t=+13.45  [built 9.5s]
+  rev01_z1.5       events=169,974 labelled=169,894 gross=+0.024 net=-0.155 t= +8.11  [built 7.5s]
+  rev01_z2.5       events= 23,116 labelled= 23,097 gross=+0.022 net=-0.166 t= +6.20  [built 6.1s]
+  rev01_15m        events= 32,808 labelled= 32,789 gross=+0.014 net=-0.107 t=+12.67  [built 3.5s]
+  rev01_vwap       events= 65,296 labelled= 65,256 gross=+0.028 net=-0.159 t= +8.24  [built 6.6s]
+  jt01             events=106,781 labelled=102,537 gross=-0.039 net=-0.581 t= -5.12  [built 68.9s]
+  jt01_zone0.15    events= 80,505 labelled= 77,843 gross=-0.041 net=-0.548 t= -3.43  [built 53.2s]
+  jt01_zone0.35    events=130,627 labelled=124,949 gross=-0.041 net=-0.604 t= -6.42  [built 70.4s]
+  jt01_swing2      events=111,579 labelled=108,667 gross=-0.036 net=-0.516 t= -5.49  [built 69.6s]
+  jt01_swing4      events=102,198 labelled= 97,264 gross=-0.044 net=-0.624 t= -4.80  [built 68.6s]
+  jt02             events=    603 labelled=    603 gross=-0.034 net=-0.136 t= -0.41  [built 13.8s]
+  jt02_pivot2      events=    446 labelled=    446 gross=-0.002 net=-0.109 t= +0.03  [built 13.9s]
+  jt02_pivot4      events=    653 labelled=    652 gross=+0.006 net=-0.098 t= +0.21  [built 14.0s]
+  jt03             events= 13,438 labelled= 13,420 gross=+0.036 net=-0.353 t= -0.17  [built 58.5s]
+  jt03_clean1      events= 19,055 labelled= 19,032 gross=+0.018 net=-0.344 t= -0.90  [built 52.6s]
+  jt03_clean3      events=  8,469 labelled=  8,455 gross=+0.035 net=-0.382 t= -0.27  [built 52.2s]
+  trend02          events=252,654 labelled=252,619 gross=-0.000 net=-0.016 t=-19.98  [built 13.8s]
+  trend02_15m      events=536,164 labelled=536,071 gross=-0.000 net=-0.064 t= -0.24  [built 18.9s]
+  trend02_60m      events=536,068 labelled=535,986 gross=-0.001 net=-0.032 t= -0.92  [built 18.9s]
+  trend02_4h       events=535,690 labelled=535,608 gross=+0.000 net=-0.016 t= -0.00  [built 18.8s]
+  tsm01_L1         events=    259 labelled=    146 gross=+0.026 net=+0.024 t= +0.91  [built 6.5s]
+  tsm01_L3         events=    259 labelled=    146 gross=+0.052 net=+0.050 t= +1.86  [built 6.4s]
+  tsm01_L12        events=    250 labelled=    140 gross=-0.024 net=-0.026 t= -0.83  [built 6.3s]
+  random_s7        events=  6,637 labelled=  6,576 gross=+0.005 net=-0.053 t= +1.62  [built 11.5s]
+  random_s11       events=  6,830 labelled=  6,777 gross=-0.003 net=-0.062 t= -0.89  [built 11.5s]
+  fold 0 train<2007-01-01: ['trend02', 'rev01_15m', 'jt01_zone0.35', 'rev01_lb10', 'jt03_clean1', 'rev01_z2.5', 'random_s7', 'trend02_15m', 'random_s11']
+  fold 1 train<2008-01-01: ['trend02', 'jt01_zone0.35', 'rev01_15m', 'rev01_z2.5', 'rev01_lb10', 'jt03_clean1', 'jt02', 'random_s11', 'trend02_15m', 'random_s7', 'jt02_pivot4']
+  fold 2 train<2009-01-01: ['trend02', 'jt01_zone0.35', 'rev01_15m', 'jt03_clean1', 'rev01_z2.5', 'rev01_lb10', 'trend02_15m', 'jt02', 'random_s11', 'random_s7', 'jt02_pivot4', 'jt02_pivot2']
+  fold 3 train<2010-01-01: ['trend02', 'jt01_zone0.35', 'rev01_15m', 'jt03_clean1', 'trend02_15m', 'rev01_lb10', 'rev01_z2.5', 'jt02', 'jt02_pivot2', 'random_s11', 'random_s7', 'jt02_pivot4']
+  fold 4 train<2011-01-01: ['trend02', 'jt01_zone0.35', 'rev01_15m', 'jt03_clean3', 'trend02_15m', 'jt02_pivot2', 'jt02', 'rev01_lb10', 'random_s11', 'jt02_pivot4', 'rev01_z2.5', 'random_s7']
+  fold 5 train<2012-01-01: ['trend02', 'jt01_zone0.35', 'rev01_15m', 'rev01_lb10', 'trend02_15m', 'jt03_clean1', 'jt02_pivot2', 'rev01_z2.5', 'random_s11', 'random_s7', 'jt02_pivot4', 'jt02']
+  fold 6 train<2013-01-01: ['trend02', 'rev01_15m', 'jt01_zone0.35', 'rev01_vwap', 'rev01_lb10', 'jt03_clean1', 'trend02_15m', 'jt02_pivot2', 'random_s11', 'random_s7', 'jt02', 'jt02_pivot4']
+  fold 7 train<2014-01-01: ['trend02', 'rev01_15m', 'jt01_zone0.35', 'rev01_vwap', 'rev01_lb10', 'jt03_clean3', 'random_s7', 'trend02_15m', 'jt02', 'jt02_pivot2', 'jt02_pivot4', 'random_s11']
+  fold 8 train<2015-01-01: ['trend02', 'rev01_lb40', 'jt01_zone0.35', 'rev01_lb10', 'rev01_z2.5', 'jt03_clean1', 'random_s7', 'jt02', 'trend02_15m', 'jt02_pivot4', 'jt02_pivot2', 'random_s11']
+  fold 9 train<2016-01-01: ['trend02', 'rev01_lb40', 'jt01_zone0.35', 'rev01_lb10', 'rev01_z2.5', 'jt03_clean1', 'random_s7', 'jt02_pivot4', 'trend02_15m', 'jt02', 'jt02_pivot2', 'random_s11']
+  fold 10 train<2017-01-01: ['trend02', 'rev01_lb40', 'jt01_zone0.35', 'rev01_lb10', 'rev01_z2.5', 'jt03_clean1', 'random_s7', 'jt02_pivot4', 'trend02_15m', 'jt02', 'jt02_pivot2', 'random_s11']
+  fold 11 train<2018-01-01: ['trend02', 'rev01_lb40', 'jt01_zone0.35', 'rev01_lb10', 'rev01_z2.5', 'random_s7', 'jt02_pivot4', 'jt03_clean1', 'trend02_15m', 'jt02_pivot2', 'jt02', 'random_s11']
+  fold 12 train<2019-01-01: ['trend02', 'rev01_lb40', 'jt01_zone0.35', 'rev01_lb10', 'rev01_z2.5', 'random_s7', 'tsm01_L3', 'jt02_pivot4', 'jt03_clean1', 'trend02_15m', 'tsm01_L1', 'jt02']
+  fold 13 train<2020-01-01: ['trend02', 'rev01_lb40', 'rev01_lb10', 'jt01_zone0.35', 'rev01_z2.5', 'random_s7', 'jt03_clean1', 'tsm01_L3', 'tsm01_L12', 'jt02_pivot4', 'jt02', 'trend02_15m']
+  fold 14 train<2021-01-01: ['trend02', 'rev01_lb40', 'rev01_lb10', 'jt01_zone0.35', 'rev01_z2.5', 'random_s7', 'tsm01_L3', 'tsm01_L12', 'jt03_clean1', 'jt02_pivot4', 'tsm01_L1', 'jt02_pivot2']
+  fold 15 train<2022-01-01: ['trend02', 'rev01_lb40', 'rev01_lb10', 'jt01_zone0.35', 'rev01_z2.5', 'random_s7', 'tsm01_L3', 'jt03_clean3', 'tsm01_L12', 'jt02_pivot4', 'jt02', 'tsm01_L1']
+  fold 16 train<2023-01-01: ['trend02', 'rev01_lb40', 'rev01_lb10', 'jt01_zone0.35', 'rev01_z2.5', 'random_s7', 'tsm01_L3', 'jt02_pivot4', 'jt03_clean1', 'tsm01_L1', 'tsm01_L12', 'jt02']
+  fold 17 train<2024-01-01: ['trend02', 'rev01_lb40', 'rev01_lb10', 'jt01_zone0.35', 'rev01_z2.5', 'random_s7', 'tsm01_L3', 'jt02_pivot4', 'jt03_clean1', 'tsm01_L12', 'tsm01_L1', 'random_s11']
+  fold 18 train<2025-01-01: ['trend02', 'rev01_lb40', 'rev01_lb10', 'jt01_zone0.35', 'rev01_z2.5', 'random_s7', 'tsm01_L3', 'tsm01_L12', 'tsm01_L1', 'random_s11', 'jt03_clean1', 'jt02']
+                  mode  events       n  days          t mean_gross_r mean_net_r folds_kept
+rev01            rev01   71550   71509  5653   8.952969     0.033426  -0.149649          0
+rev01_lb10       rev01   45178   45116  5653   7.398774     0.064765  -0.198336         19
+rev01_lb40       rev01   97626   97590  5654  13.447867     0.018388  -0.118328         11
+rev01_z1.5       rev01  169974  169894  5655    8.11423     0.023508  -0.155253          0
+rev01_z2.5       rev01   23116   23097  5531   6.204447      0.02164  -0.165691         17
+rev01_15m        rev01   32808   32789  5579  12.665229     0.013605  -0.106746          8
+rev01_vwap       rev01   65296   65256  5652   8.241652     0.028267   -0.15931          2
+jt01              jt01  106781  102537  5382  -5.117926    -0.039417  -0.581485          0
+jt01_zone0.15     jt01   80505   77843  5305  -3.429019    -0.040705  -0.547811          0
+jt01_zone0.35     jt01  130627  124949  5439  -6.422178    -0.040847  -0.604016         19
+jt01_swing2       jt01  111579  108667  5404  -5.494043    -0.036043  -0.516267          0
+jt01_swing4       jt01  102198   97264  5358  -4.798906    -0.044276  -0.624358          0
+jt02              jt02     603     603   548  -0.411626    -0.034061  -0.135885         16
+jt02_pivot2       jt02     446     446   414   0.026675    -0.002059  -0.109279         11
+jt02_pivot4       jt02     653     652   602   0.205306     0.006232  -0.097517         17
+jt03              jt03   13438   13420  4680  -0.169593     0.035764  -0.353461          0
+jt03_clean1       jt03   19055   19032  5022  -0.898788     0.018055  -0.344244         16
+jt03_clean3       jt03    8469    8455  4054  -0.268493     0.035407  -0.381862          3
+trend02        trend02  252654  252619  5373 -19.977702    -0.000391  -0.016103         19
+trend02_15m    trend02  536164  536071  5669  -0.241409    -0.000184  -0.063943         14
+trend02_60m    trend02  536068  535986  5668  -0.915173    -0.000533  -0.032398          0
+trend02_4h     trend02  535690  535608  5664  -0.002429     0.000015  -0.015921          0
+tsm01_L1         tsm01     259     146   146   0.912002     0.025612   0.023926          6
+tsm01_L3         tsm01     259     146   146   1.856332     0.051671   0.049984          7
+tsm01_L12        tsm01     250     140   140  -0.828742     -0.02449  -0.026198          6
+random_s7       random    6637    6576  3935   1.621263     0.005142  -0.053436         19
+random_s11      random    6830    6777  3958  -0.894328    -0.002675  -0.061907         14
+
+== USA500IDXUSD: 2012-01-16 00:00:00+00:00 -> 2025-09-30 23:59:00+00:00 (3,771,266 1m bars, 792,512 5m rows), holdout sealed from 2025-10-01
+  rev01            events= 26,850 labelled= 25,562 gross=+0.004 net=-0.311 t= +5.99  [built 5.3s]
+  rev01_lb10       events= 15,993 labelled= 13,778 gross=+0.016 net=-0.378 t= +1.84  [built 5.0s]
+  rev01_lb40       events= 36,612 labelled= 36,148 gross=-0.015 net=-0.258 t=+11.78  [built 5.4s]
+  rev01_z1.5       events= 66,886 labelled= 63,863 gross=-0.002 net=-0.303 t= +3.64  [built 5.9s]
+  rev01_z2.5       events=  8,052 labelled=  7,628 gross=-0.010 net=-0.348 t= +5.31  [built 4.9s]
+  rev01_15m        events= 12,000 labelled= 11,894 gross=-0.024 net=-0.238 t=+10.20  [built 2.9s]
+  rev01_vwap       events= 24,139 labelled= 22,938 gross=+0.010 net=-0.308 t= +6.23  [built 5.1s]
+  jt01             events= 36,796 labelled= 24,911 gross=-0.004 net=-0.439 t= -3.68  [built 21.9s]
+  jt01_zone0.15    events= 27,838 labelled= 19,636 gross=+0.018 net=-0.410 t= -1.16  [built 22.3s]
+  jt01_zone0.35    events= 44,845 labelled= 29,574 gross=+0.003 net=-0.436 t= -4.30  [built 22.9s]
+  jt01_swing2      events= 39,157 labelled= 28,076 gross=+0.014 net=-0.421 t= -2.59  [built 22.9s]
+  jt01_swing4      events= 34,974 labelled= 22,783 gross=+0.008 net=-0.428 t= -2.67  [built 22.6s]
+  jt02             events=    202 labelled=    202 gross=-0.109 net=-0.323 t= -1.79  [built 5.4s]
+  jt02_pivot2      events=    163 labelled=    162 gross=-0.036 net=-0.278 t= -0.64  [built 5.4s]
+  jt02_pivot4      events=    216 labelled=    216 gross=-0.022 net=-0.212 t= -0.33  [built 5.3s]
+  jt03             events=  7,694 labelled=  4,638 gross=+0.068 net=-0.435 t= +0.70  [built 17.6s]
+  jt03_clean1      events= 10,702 labelled=  7,132 gross=+0.074 net=-0.406 t= +0.17  [built 17.9s]
+  jt03_clean3      events=  4,957 labelled=  2,639 gross=+0.068 net=-0.453 t= +0.46  [built 17.7s]
+  imom01           events=  3,249 labelled=  3,249 gross=+0.007 net=-0.155 t= +0.53  [built 2.9s]
+  imom01_lag5      events=  3,217 labelled=  3,216 gross=+0.013 net=-0.144 t= +1.07  [built 2.9s]
+  imom01_onfh      events=  2,425 labelled=  2,425 gross=-0.001 net=-0.165 t= -0.08  [built 2.1s]
+  trend02          events=130,273 labelled=127,811 gross=+0.000 net=-0.034 t=-12.51  [built 6.7s]
+  trend02_15m      events=264,216 labelled=259,477 gross=+0.001 net=-0.131 t= +0.54  [built 9.3s]
+  trend02_60m      events=264,120 labelled=259,455 gross=+0.001 net=-0.065 t= +0.93  [built 9.3s]
+  trend02_4h       events=263,742 labelled=259,108 gross=+0.001 net=-0.032 t= +1.56  [built 9.3s]
+  tsm01_L1         events=    162 labelled=     56 gross=-0.030 net=-0.032 t= -0.71  [built 3.1s]
+  tsm01_L3         events=    162 labelled=     56 gross=+0.005 net=+0.003 t= +0.12  [built 3.0s]
+  tsm01_L12        events=    153 labelled=     55 gross=+0.086 net=+0.084 t= +1.92  [built 3.0s]
+  random_s7        events=  3,373 labelled=  3,180 gross=-0.005 net=-0.124 t= +0.29  [built 5.7s]
+  random_s11       events=  3,498 labelled=  3,306 gross=+0.007 net=-0.113 t= -0.05  [built 5.8s]
+  fold 0 train<2015-01-01: ['rev01_lb40', 'trend02', 'rev01_vwap', 'random_s11', 'rev01_z2.5', 'jt01', 'imom01_onfh', 'jt03_clean3', 'trend02_15m', 'random_s7', 'rev01_lb10']
+  fold 1 train<2016-01-01: ['rev01_lb40', 'trend02', 'rev01_vwap', 'rev01_z2.5', 'jt01_zone0.35', 'random_s11', 'random_s7', 'jt03_clean3', 'imom01_lag5', 'rev01_lb10', 'trend02_15m']
+  fold 2 train<2017-01-01: ['rev01_lb40', 'trend02', 'rev01_vwap', 'rev01_z2.5', 'jt01_zone0.35', 'imom01_lag5', 'random_s11', 'rev01_lb10', 'jt03_clean1', 'trend02_15m', 'random_s7']
+  fold 3 train<2018-01-01: ['rev01_lb40', 'trend02', 'rev01_vwap', 'rev01_z2.5', 'jt01_zone0.35', 'rev01_lb10', 'imom01_onfh', 'trend02_15m', 'random_s11', 'jt03', 'random_s7']
+  fold 4 train<2019-01-01: ['rev01_lb40', 'trend02', 'rev01_vwap', 'rev01_z2.5', 'jt01_zone0.35', 'rev01_lb10', 'jt02', 'jt02_pivot4', 'imom01_onfh', 'jt02_pivot2', 'trend02_15m', 'random_s11']
+  fold 5 train<2020-01-01: ['rev01_lb40', 'trend02', 'rev01_vwap', 'jt01_zone0.35', 'rev01_z2.5', 'rev01_lb10', 'jt02', 'jt02_pivot4', 'imom01_lag5', 'jt03_clean1', 'random_s11', 'trend02_15m']
+  fold 6 train<2021-01-01: ['rev01_lb40', 'trend02', 'rev01_vwap', 'jt01_zone0.35', 'rev01_z2.5', 'rev01_lb10', 'imom01_lag5', 'jt02', 'jt02_pivot4', 'jt03_clean1', 'jt02_pivot2', 'random_s11']
+  fold 7 train<2022-01-01: ['trend02', 'rev01_lb40', 'rev01_vwap', 'jt01_zone0.35', 'rev01_z2.5', 'rev01_lb10', 'imom01_lag5', 'jt02', 'jt02_pivot4', 'jt03', 'trend02_15m', 'random_s11']
+  fold 8 train<2023-01-01: ['trend02', 'rev01_lb40', 'rev01_vwap', 'jt01_zone0.35', 'rev01_z2.5', 'rev01_lb10', 'jt02', 'imom01_lag5', 'jt02_pivot4', 'jt03', 'trend02_15m', 'random_s7']
+  fold 9 train<2024-01-01: ['trend02', 'rev01_lb40', 'rev01_vwap', 'jt01_zone0.35', 'rev01_z2.5', 'jt02', 'rev01_lb10', 'imom01_lag5', 'trend02_15m', 'jt02_pivot4', 'jt03', 'random_s7']
+  fold 10 train<2025-01-01: ['trend02', 'rev01_lb40', 'rev01_vwap', 'rev01_z2.5', 'jt01_zone0.35', 'rev01_lb10', 'jt02', 'imom01_lag5', 'jt02_pivot4', 'jt03_clean3', 'trend02_15m', 'random_s7']
+                  mode  events       n  days          t mean_gross_r mean_net_r folds_kept
+rev01            rev01   26850   25562  3451   5.994729     0.003967   -0.31094          0
+rev01_lb10       rev01   15993   13778  3364   1.837862     0.016444  -0.378126         11
+rev01_lb40       rev01   36612   36148  3456   11.77519    -0.014802   -0.25804         11
+rev01_z1.5       rev01   66886   63863  3493   3.637872    -0.002446  -0.303277          0
+rev01_z2.5       rev01    8052    7628  2923   5.307633     -0.01017   -0.34759         11
+rev01_15m        rev01   12000   11894  3141  10.198475    -0.024015  -0.238471          0
+rev01_vwap       rev01   24139   22938  3337    6.23156     0.009519  -0.308093         11
+jt01              jt01   36796   24911  3000  -3.679932    -0.003501  -0.439084          1
+jt01_zone0.15     jt01   27838   19636  2901  -1.156063     0.017991  -0.409692          0
+jt01_zone0.35     jt01   44845   29574  3048   -4.30091     0.002746  -0.436211         10
+jt01_swing2       jt01   39157   28076  3018  -2.591638     0.013946  -0.420737          0
+jt01_swing4       jt01   34974   22783  2971  -2.674186     0.007857   -0.42802          0
+jt02              jt02     202     202   190   -1.79264    -0.109223  -0.323437          7
+jt02_pivot2       jt02     163     162   153  -0.636167    -0.036496  -0.278131          2
+jt02_pivot4       jt02     216     216   205  -0.327116    -0.022382  -0.211754          7
+jt03              jt03    7694    4638  2377   0.698959     0.067756  -0.435203          4
+jt03_clean1       jt03   10702    7132  2837   0.169014     0.073953  -0.405966          3
+jt03_clean3       jt03    4957    2639  1702   0.462537     0.068354  -0.453182          3
+imom01          imom01    3249    3249  3249   0.533134     0.006683  -0.154646          0
+imom01_lag5     imom01    3217    3216  3216   1.066172     0.012687  -0.143661          8
+imom01_onfh     imom01    2425    2425  2425  -0.081418    -0.001195  -0.165063          3
+trend02        trend02  130273  127811  3151 -12.513972     0.000251  -0.034355         11
+trend02_15m    trend02  264216  259477  3540   0.538688     0.000743  -0.131292         10
+trend02_60m    trend02  264120  259455  3538   0.934889     0.000804   -0.06526          0
+trend02_4h     trend02  263742  259108  3527   1.560006     0.000562   -0.03244          0
+tsm01_L1         tsm01     162      56    56  -0.708422    -0.029737  -0.032118          0
+tsm01_L3         tsm01     162      56    56   0.117597     0.004963   0.002582          0
+tsm01_L12        tsm01     153      55    55   1.918263     0.085836   0.083542          0
+random_s7       random    3373    3180  2064    0.28587    -0.005449  -0.124117          7
+random_s11      random    3498    3306  2105  -0.051478     0.006623  -0.113419          8

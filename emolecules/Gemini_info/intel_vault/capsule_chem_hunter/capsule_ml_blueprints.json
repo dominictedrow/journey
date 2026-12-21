@@ -1,0 +1,180 @@
+{
+  "metadata": {
+    "agent": "capsule_chem_hunter",
+    "wave": 2,
+    "target": "eMolecules / Synple Chem Automated Capsule Synthesis & Synple-eXplore",
+    "created_date": "2026-12-19",
+    "anti_redundancy_note": "Excludes basic 2D/3D virtual screening (BioSolveIT, Deep MedChem, Alipheron, Fujitsu), generic retrosynthesis (Chemical.AI, PostEra Manifold), and generic BB-compatibility SMARTS filtering already deployed in Synple-eXplore (Kill Criteria K2 & K3). Focuses strictly on untouched Pure-ML white space grounded in 1-12+ hr capsule fluidics, inline SPE physics, and closed-loop QC telemetry."
+  },
+  "pure_ml_blueprints": [
+    {
+      "blueprint_id": "CAP-ML-01",
+      "name": "Joint Substrate-Cartridge SPE Elution & Fixed-Solvent Survival Predictor (CapSurv-GNN)",
+      "problem_statement": "Synple-eXplore filters chemical reactivity, but ~15% of automated capsule runs still fail due to fixed-solvent precipitation/frit clogging (toluene, THF, CH2Cl2/HFIP, THF/EtOH/H2O) and inline SPE polarity/retention failures (SCX/SCX-2/Si-CO3 trapping desired products or letting weakly basic products wash into waste).",
+      "why_standard_models_fail": "USPTO-trained retrosynthesis/yield models only see 2D covalent bond changes and have zero representation of cartridge sorbent chemistry (SCX vs. Si-CO3), fixed-solvent solubility limits, or pKa-driven catch-and-release vs. pass-through inversion.",
+      "mathematical_formulation": {
+        "inputs": {
+          "reactants_and_product_graphs": "G_r1, G_r2, G_p (2D molecular graphs with RDKit atom/bond features + Gasteiger/Crippen descriptors + predicted micro-pKa_acid, pKa_base)",
+          "cartridge_context_vector": "c_sku = [solvent_embedding (Abraham/Hansen parameters), T_rxn, SPE_phase_one_hot (SCX_catch, SCX_pass, SiCO3_pass, Silica), resin_capacity_mmol, scavenger_type]"
+        },
+        "architecture": "Shared Directed Message Passing Neural Network (D-MPNN / Chemprop v2) encoder f_theta(G) coupled with a FiLM (Feature-wise Linear Modulation) conditioning layer driven by c_sku, feeding three physically factorized prediction heads.",
+        "factorized_survival_probability": "P(Success | r1, r2, p, c_sku) = P_sol(r1, r2, p | solvent, T) * P_rxn(r1, r2 -> p | cat, T) * P_SPE(p | SPE_phase, pKa, logP)",
+        "loss_function": "L = lambda_1 * L_sol(MSE on logS_organic) + lambda_2 * L_pKa(Huber on pKa_a, pKa_b) + lambda_3 * L_SPE(BCE on retention/elution class) + lambda_4 * L_rxn(BCE/Focal on capsule yield > 30% & LC/MS purity > 85%)",
+        "transfer_learning_strategy": "Stage 1: Pre-train physics heads on public organic-solvent solubility (SolProp/BigSolDB 2.0) and pKa (IUPAC/OPERA/DataWarrior) datasets. Stage 2: Jointly fine-tune the factorized survival head on ORD/HTE/ELN reaction data + eMolecules internal Zurich Synple LC/MS + NMR QC (400 MHz NMR [SECONDARY/UNVERIFIED]) logs."
+      },
+      "public_datasets": [
+        {
+          "name": "SolProp (Vermeire, Chung & Green, JACS 2022)",
+          "doi_or_url": "https://doi.org/10.1021/jacs.2c01768 | Zenodo: https://doi.org/10.5281/zenodo.5947385",
+          "role": "Organic-solvent solubility pre-training across toluene, THF, DCM, EtOH, MeOH, H2O at variable temperatures."
+        },
+        {
+          "name": "BigSolDB 2.0 (Krasnov et al., Scientific Data 2025)",
+          "doi_or_url": "https://doi.org/10.1038/s41597-025-05559-8 | Zenodo: https://doi.org/10.5281/zenodo.15042672",
+          "role": "Large-scale multi-solvent organic solubility dataset for fixed-solvent precipitation risk."
+        },
+        {
+          "name": "AqSolDB (Sorkun et al., Scientific Data 2019)",
+          "doi_or_url": "https://doi.org/10.1038/s41597-019-0151-1",
+          "role": "Aqueous solubility anchor for THF/EtOH/H2O Suzuki (C001) mixtures."
+        },
+        {
+          "name": "OPERA / IUPAC / DataWarrior pKa & ChEMBL",
+          "doi_or_url": "https://github.com/KMansouri/OPERA | https://www.ebi.ac.uk/chembl/",
+          "role": "Micro-pKa_acid and pKa_base pre-training to drive SCX/Si-CO3 protonation/deprotonation physics."
+        },
+        {
+          "name": "Open Reaction Database (ORD, Kearnes et al., JACS 2021) + Perera Suzuki HTE (Science 2018)",
+          "doi_or_url": "https://doi.org/10.1021/jacs.1c09820 | https://doi.org/10.1126/science.aap9112",
+          "role": "Reaction outcome & catalyst/heterocycle poisoning pre-training for C001, A011, R001."
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "1x Consumer GPU (NVIDIA RTX 3060/4070, 12-16 GB VRAM), 32 GB RAM, 8-core CPU",
+        "stack": "Python 3.11, PyTorch 2.x, Chemprop v2 / PyTorch Geometric, RDKit, LightGBM (tabular baseline)",
+        "training_time_hours": "1.5 - 3.5 hours total (Stage 1 physics pre-training ~1.5h; Stage 2 multi-task fine-tuning ~0.5-1h)",
+        "inference_throughput": ">2,000 reactant-pair/cartridge evaluations per second on single GPU (enables real-time gating inside Synple-eXplore quotes & BioSolveIT/BIOPTIC/HITS.ai API calls)"
+      },
+      "rdkit_experimenter_test_spec": {
+        "objective": "Quantify baseline prevalence of SPE pass-through traps, weak-base breakthrough, hydrophobic over-retention, zwitterions, and toluene/THF insolubility across a 10,000-50,000 sample of eMolecules-like building blocks (or free eMolecules version.smi.gz) paired with core Synple Reaction SMARTS.",
+        "required_metrics": [
+          "Fraction of enumerated A011/F001 products triggering COL-01 (SCX pass-through trap) and COL-02 (Si-CO3 acidic trap)",
+          "Fraction of enumerated R001/H001 products triggering COL-03 (weak-base breakthrough) and COL-04 (hydrophobic/polybasic over-retention)",
+          "Fraction of enumerated C001/H001 pairs triggering COL-06 (DPP-Pd poisoning) and COL-07 (Cu sequestration / steric ketone)",
+          "Cross-validation ROC-AUC of a fast LightGBM/Morgan+RDKit+pKa-proxy classifier predicting synthetic collision & SolProp/BigSolDB insolubility flags"
+        ]
+      }
+    },
+    {
+      "blueprint_id": "CAP-ML-02",
+      "name": "Closed-Loop Conformal Yield/Purity Calibrator & Failure-Mode Disambiguator (Synple-Conformal-QC)",
+      "problem_statement": "eMolecules already runs dual analytical QC (UPLC/HPLC-LC/MS + NMR; 400 MHz NMR [SECONDARY/UNVERIFIED]) across Newark, Zoetermeer, and Zurich, yet Synple-eXplore only quotes a flat '>85% success rate'. Clients burning 4 weeks and cartridge costs on high-risk virtual hits need calibrated per-compound risk intervals and automated root-cause routing (Synple cartridge vs. pre-freebasing vs. Tier-3 CRO).",
+      "why_standard_models_fail": "Point-estimate neural yield regressors are notoriously overconfident out-of-distribution on novel medicinal-chemistry scaffolds (Saebi et al., Chem. Sci. 2023) and cannot separate a chemical-reaction failure from a downstream SPE purification failure.",
+      "mathematical_formulation": {
+        "inputs": "Concatenated CapSurv-GNN embeddings h(r1, r2, p, c_sku) + RDKit 2D/3D steric descriptors (Buried Volume proxy / steric hindrance index around reaction center, TPSA, MolLogP, Fsp3, salt-form flag).",
+        "model_family": "Gradient-Boosted Decision Trees (CatBoost / LightGBM) + Evidential / Quantile MLP ensemble for dual outputs: (1) continuous predicted isolated yield y_hat in [0, 100] and (2) 5-class failure-mode probability vector q_hat over {Pass, Solubility_Frit_Clog, Reaction_Kinetics_Sterics, Catalyst_Poisoning, SPE_Elution_Trap}.",
+        "conformal_calibration": "Split Conformalized Quantile Regression (CQR) + Mondrian Conformal Classification stratified by Cartridge SKU (A011, R001, C001, M001, F001, H001-H011, P001-P025): given calibration non-conformity scores s_i = max(q_lo(x_i) - y_i, y_i - q_hi(x_i)), compute SKU-specific quantile Q_{1-alpha}^{(sku)} so P(y_new in [q_lo - Q, q_hi + Q] | sku) >= 1 - alpha (e.g., 90% coverage guarantee).",
+        "decision_routing_policy": "Route to Synple 2/Unity if lower conformal bound y_lo >= 25% AND P(SPE_Trap) < 0.15; route to automated salt-freebase/protecting-group pre-step (B001/B011) if P(SPE_Trap) >= 0.15; route to Tier-3/4 CRO if y_lo < 25% & epistemic width (y_hi - y_lo) > 40%."
+      },
+      "public_datasets": [
+        {
+          "name": "AstraZeneca Real-World ELN Reaction Yield Dataset (Saebi et al., Chem. Sci. 2023)",
+          "doi_or_url": "https://doi.org/10.1039/d2sc06041h",
+          "role": "Benchmarking conformal coverage and out-of-distribution calibration on real medicinal-chemistry negative/low-yield data."
+        },
+        {
+          "name": "Perera et al. Suzuki-Miyaura HTE Dataset (Science 2018)",
+          "doi_or_url": "https://doi.org/10.1126/science.aap9112",
+          "role": "SKU-stratified CQR validation for C001 cross-coupling yield intervals."
+        },
+        {
+          "name": "ORD Amide Coupling & Reductive Amination Subsets (Kearnes et al., JACS 2021)",
+          "doi_or_url": "https://doi.org/10.1021/jacs.1c09820",
+          "role": "Multi-class reaction outcome calibration for A011 and R001."
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "CPU-only (8+ cores, 16-32 GB RAM) or optional single consumer GPU",
+        "stack": "Python 3.11, LightGBM / CatBoost, MAPIE (conformal prediction library), RDKit, scikit-learn",
+        "training_time_hours": "< 0.5 hours (tabular + pre-computed embeddings)",
+        "inference_throughput": ">10,000 compounds/second on CPU"
+      },
+      "rdkit_experimenter_test_spec": {
+        "objective": "Demonstrate Mondrian Conformalized Quantile Regression (CQR) coverage & width reduction on a public reaction-yield dataset (e.g., Perera Suzuki HTE or synthetic capsule-failure simulation) showing how SKU-stratified conformal bounds prevent overconfident failure routing.",
+        "required_metrics": [
+          "Empirical marginal and per-reaction-class coverage at alpha=0.10 (target >= 90%)",
+          "Simulated reduction in wasted Synple cartridge runs when gating on lower conformal bound y_lo vs. uncalibrated point prediction"
+        ]
+      }
+    },
+    {
+      "blueprint_id": "CAP-ML-03",
+      "name": "Active-Learning Capsule Route & Cartridge-Sequence Optimizer (CapsuleRetro-AL)",
+      "problem_statement": "When a target molecule triggers a predicted capsule failure (e.g., COL-01 basic amine trapping on F001/A011 SCX, or COL-06 heterocycle poisoning on C001), existing tools merely reject the building block. A Pure-ML active-learning planner can rescue the synthesis by (a) selecting an orthogonal protecting-group cartridge sequence (e.g., B001 Boc-protect -> F001/A011 -> B011 Boc-deprotect) and (b) prioritizing informative wet-lab runs on Synple Unity to shrink model uncertainty on underrepresented failure boundaries.",
+      "why_standard_models_fail": "Standard retrosynthesis planners optimize minimum step count on unrestricted patent templates rather than maximizing end-to-end capsule survival probability P_route = prod_t P(Success_t | sku_t) subject to Tier 1/2 BB stock and fixed cartridge SKUs.",
+      "mathematical_formulation": {
+        "route_scoring_objective": "V(route) = sum_{t=1}^{T} [ log P_CapSurv(step_t | sku_t) - beta * Cost(BB_t, sku_t) - gamma * LeadTime_Tier(BB_t) ], penalized by conformal uncertainty width U(step_t).",
+        "search_algorithm": "AND-OR Tree Search (Retro* style) constrained strictly to the 105 Synple-eXplore reaction templates + protecting-group cartridge transitions (B001/B011/B021/B031/B032), with CapSurv-GNN providing exact edge log-probabilities.",
+        "active_learning_acquisition": "BatchBALD / Expected Information Gain over the 5-class failure-mode posterior on Synple Unity parallel runs (24-hour library batches), prioritizing BB pairs near the decision boundary where conformal width U(x) is maximal and Tier-1 BB cost is minimal."
+      },
+      "public_datasets": [
+        {
+          "name": "eMolecules Free Monthly Building Block Dump (version.smi.gz)",
+          "doi_or_url": "https://downloads.emolecules.com/free/",
+          "role": "Real commercial building-block inventory pool for constrained Synple-cartridge route search."
+        },
+        {
+          "name": "USPTO-50k / ORD Protecting-Group & Multi-Step Templates",
+          "doi_or_url": "https://doi.org/10.1021/jacs.1c09820",
+          "role": "Template extraction and negative-example augmentation for Boc/Cbz/Silyl/Nosyl orthogonality."
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "1x Consumer GPU (12-16 GB VRAM), 32 GB RAM",
+        "stack": "Python 3.11, PyTorch, RDKit (rdChemReactions), NetworkX / Retro* search engine",
+        "training_time_hours": "2 - 4 hours for value-function MLP + policy prior over 105 cartridge templates",
+        "inference_throughput": "0.1 - 0.5 seconds per target molecule for 1-to-3 step capsule route search"
+      },
+      "rdkit_experimenter_test_spec": {
+        "objective": "Run an RDKit rescue-simulation on building-block pairs that fail 1-step A011 or F001 due to COL-01 (spectator basic amine trapped on SCX), demonstrating that a 2-to-3 step Boc-protect (B001) -> Couple/Fluorinate -> Boc-deprotect (B011) capsule sequence eliminates the SCX trap.",
+        "required_metrics": [
+          "Percentage of COL-01 failing pairs rescued by automated B001 -> A011/F001 -> B011 routing",
+          "Net shift in predicted composite route survival probability vs. naive 1-step execution"
+        ]
+      }
+    }
+  ],
+  "rdkit_experimenter_handoff_smarts": {
+    "core_reaction_smarts": {
+      "SYNPLE-A011_amide": "[C:1](=[O:2])[OH].[N;H2,H1;!$(NC=O);!$(NS=O):3]>>[C:1](=[O:2])[N:3]",
+      "SYNPLE-R001_reductive_amination": "[#6:1][C:2](=[O])[#6,#1:3].[N;H2,H1;!$(NC=O);!$(NS=O):4]>>[#6:1][C:2]([#6,#1:3])[N:4]",
+      "SYNPLE-C001_suzuki": "[c:1][Br,I,Cl].[c:2][B]([O])[O]>>[c:1]-[c:2]",
+      "SYNPLE-M001_mitsunobu": "[C;X4;H2,H1:1][OH].[$([OX2H][c]),$([NX3H][C,S]=O):2]>>[C:1]-[*:2]",
+      "SYNPLE-F001_deoxyfluorination": "[C;X4;H2,H1;!$(C=O):1][OH]>>[C:1][F]",
+      "SYNPLE-H001_snap_morpholine": "[#6:1][CH1](=O)>>[#6:1]C1CNCCO1"
+    },
+    "collision_filter_smarts": {
+      "COL-01_scx_passthrough_trap_basic_amine": "[NX3;H2,H1,H0;!$(NC=O);!$(NS=O);!$(N[a]);!$(N=*)]",
+      "COL-01b_scx_passthrough_trap_4aminopyridine": "[nX2]1ccc([NX3])cc1",
+      "COL-02_sico3_acidic_trap_cooh": "[CX3](=O)[OX2H1]",
+      "COL-02b_sico3_acidic_trap_phenol": "[OX2H][c]",
+      "COL-02c_sico3_acidic_trap_sulfonamide": "[SX4](=O)(=O)[NX3H]",
+      "COL-03_scx_weak_base_ewg_aniline": "[NX3H2]c1cc([$([N+](=O)[O-]),$(C#N),$(C(F)(F)F)])ccc1",
+      "COL-04_polybasic_guanidine": "[NX3][CX3](=[NX2])[NX3]",
+      "COL-06_dpp_pd_poison_2aminopyridine": "[nX2]1c([NX3H2])cccc1",
+      "COL-06b_dpp_pd_poison_thiol": "[SX2H]",
+      "COL-06c_dpp_pd_poison_azole": "[nX2]1[c,n][c,n][nH][c,n]1",
+      "COL-06d_protodeboronation_2pyridyl_boronic": "[nX2]1c([B]([O])[O])cccc1",
+      "COL-07_snap_cu_chelator_2pyridyl_aldehyde": "[nX2]1c([CH1]=O)cccc1",
+      "COL-07b_snap_hindered_ketone": "[#6][CX3](=O)[#6]",
+      "COL-08_r001_benzaldehyde_scavenger_collision_primary_amine": "[NX3H2;!$(NC=O);!$(NS=O);!$(N[a])]",
+      "COL-09_tertiary_alcohol_elimination": "[C;X4;H0]([#6])([#6])([#6])[OH]",
+      "COL-10_acid_labile_silyl_ether": "[OX2][Si]([C])([C])[C]",
+      "COL-10b_base_labile_fmoc": "O=C(OCC1c2ccccc2-c2ccccc21)N"
+    },
+    "physicochemical_thresholds": {
+      "COL-04_scx_hydrophobic_over_retention": {"MolLogP_gt": 4.5, "NumAromaticRings_gte": 3},
+      "COL-09_fixed_solvent_insolubility_toluene_thf": {"TPSA_gt": 110.0, "NumHDonors_gte": 3}
+    }
+  }
+}

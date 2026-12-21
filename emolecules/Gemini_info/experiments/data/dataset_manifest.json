@@ -1,0 +1,44 @@
+{
+  "timestamp_utc": "2026-12-19T06:56:46Z",
+  "emolecules_free": {
+    "source": "eMolecules Free Public Dump",
+    "base_url": "https://downloads.emolecules.com/free/",
+    "available_snapshots_count": 3,
+    "latest_snapshot": "2026-12-01",
+    "download_url": "https://downloads.emolecules.com/free/2026-12-01/version.smi.gz",
+    "content_length_bytes": 367357393,
+    "last_modified": "Tue, 01 Dec 2026 23:53:36 GMT",
+    "sampled_records": 15000,
+    "elapsed_sec": 0.3,
+    "status": "ok"
+  },
+  "chembl_target_series": {
+    "source": "ChEMBL REST API (ebi.ac.uk/chembl/api/data/activity.json)",
+    "total_unique_ligands": 1987,
+    "per_target_counts": {
+      "EGFR": 204,
+      "CDK2": 245,
+      "DRD2": 252,
+      "JAK2": 259,
+      "BACE1": 252,
+      "PARP1": 263,
+      "ESR1": 226,
+      "MAPK14": 286
+    },
+    "elapsed_sec": 142.63,
+    "status": "ok"
+  },
+  "chembl_approved_drugs": {
+    "source": "https://www.ebi.ac.uk/chembl/api/data/molecule.json?max_phase=4&molecule_type=Small%20molecule&limit=100&only=molecule_chembl_id,pref_name,molecule_structures,molecule_properties,first_approval",
+    "count": 262,
+    "elapsed_sec": 176.89,
+    "status": "ok"
+  },
+  "perera_suzuki_hte": {
+    "source": "rxn_yields_suzuki_xlsx",
+    "url": "https://raw.githubusercontent.com/rxn4chemistry/rxn_yields/master/data/Suzuki-Miyaura/aap9112_Data_File_S1.xlsx",
+    "bytes": 628918,
+    "local_path": "C:\\Users\\blazi\\AI_projects\\emolecules\\experiments\\data\\perera_suzuki_hte.xlsx",
+    "status": "ok"
+  }
+}

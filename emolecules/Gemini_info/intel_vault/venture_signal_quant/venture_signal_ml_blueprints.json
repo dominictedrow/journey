@@ -1,0 +1,175 @@
+{
+  "agent": "@venture_signal_quant",
+  "wave": 2,
+  "domain": "Venture Signal, Patent Synthesizability Auditing & Privacy-Preserving Chemical Demand Forecasting",
+  "privacy_architecture_summary": {
+    "tier_a_public_plus_catalog": "Zero client query or PO data. Uses public SureChEMBL 2.0 / ChEMBL / ClinicalTrials.gov + eMolecules own catalog (ePlus BB tiers, pricing, Synple-eXplore reaction rules & cartridges). Safe for external BD/VC/Avista deployment.",
+    "tier_b_dp_aggregate_telemetry": "Strict tenant-level l_inf clipping (C=1 vote per synthon cluster per week), k-anonymity gate (k_min >= 5 distinct legal entities), and Binary-Tree Continual Observation Gaussian Mechanism achieving (epsilon <= 2.0, delta = 1e-6) tenant-level DP over a 52-week horizon. Raw client SMILES never leave isolated tenant vaults."
+  },
+  "blueprints": [
+    {
+      "id": "VQ-BP-01",
+      "name": "SynthAudit-CP: Generative-AI Wet-Lab Realism & Synthesis-Hallucination Scorer",
+      "paradigm": "Pure-ML (D-MPNN + Cheminformatics Supply Grounding + Split Conformalized Quantile Regression + Gated Attention MIL)",
+      "target_stakeholders": [
+        "Dr. Niko Gubernator (CEO) — AI-biotech partnership & strategic diligence",
+        "Avista Healthcare Partners — PE/VC technical due diligence on AI drug startups",
+        "eMolecules Global Accounts & Synple Chem BD — targeting high-WLRI startups for Synple Unity / ePlus conversion"
+      ],
+      "privacy_tier": "Tier A (100% Public Patents + eMolecules Catalog Physics; Zero Client IP Exposure)",
+      "white_space_vs_incumbents": "PatSnap/CAS index patent structures and PostEra plans synthesis for 1 user-supplied lead; nobody audits entire AI-biotech patent portfolios via conformalized eMolecules BB reachability + Synple cartridge tractability to quantify wet-lab realism vs. in-silico vaporware.",
+      "exact_math_formulation": {
+        "bb_reachability_score": "R_BB(m) = (1 / |F(m)|) * sum_{j=1}^{|F(m)|} exp(-gamma * (tau(f_j) - 1)) * I[max_{b in B_eMol} Tanimoto_ECFP4(f_j, b) >= 0.85]",
+        "conformal_quantile_interval": "E_i = max(q_hat_{alpha/2}(m_i) - y_i, y_i - q_hat_{1-alpha/2}(m_i)); C_alpha(m) = [q_hat_{alpha/2}(m) - Q_{1-alpha}(E), q_hat_{1-alpha/2}(m) + Q_{1-alpha}(E)] guaranteeing P(Y in C_alpha(m)) >= 1 - alpha",
+        "gated_attention_mil": "a_i = softmax_i(w^T (tanh(V h_i) odot sigma(U h_i))); H_P = sum_{i=1}^N a_i h_i",
+        "vaporware_divergence": "Delta_A^vapor = W_1(P_prophetic(A), P_exemplified(A)) (Wasserstein-1 distance between claimed/prophetic and wet-lab-exemplified synthesizability distributions)"
+      },
+      "model_architecture": {
+        "molecular_encoder": "4-layer Directed Message Passing Neural Network (D-MPNN, hidden_dim=256) over RDKit molecular graphs",
+        "physical_feature_vector": "32-dim deterministic vector: R_BB(m), Synple cartridge SMARTS flags (SYNPLE-A011/R001/M001/C001/F001/H001-H011/P001-P025), SAscore, RAscore proxy, QED, Fsp3, chiral/spiro/bridgehead counts, PAINS/Brenk alerts",
+        "heads": [
+          "Binary synthesis-hallucination / wet-lab failure classifier (BCE loss)",
+          "Quantile regressor (alpha/2=0.05, 1-alpha/2=0.95 pinball loss) for route step-count & estimated BB fulfillment cost, calibrated via Split-CQR",
+          "Gated Attention MIL aggregator producing patent/assignee-level WLRI and Vaporware Divergence"
+        ]
+      },
+      "public_datasets": [
+        {
+          "name": "SureChEMBL 2.0 Bulk Parquet",
+          "url": "https://ftp.ebi.ac.uk/pub/databases/chembl/SureChEMBL/bulk_data/",
+          "files": ["compounds.parquet", "patents.parquet", "patent_compound_map.parquet"]
+        },
+        {
+          "name": "eMolecules Free Monthly Structural Catalog",
+          "url": "https://downloads.emolecules.com/free/",
+          "files": ["version.smi.gz"]
+        },
+        {
+          "name": "ChEMBL 34/35 (Wet-Lab Positive Bioactivity & Clinical Drug Controls)",
+          "url": "https://ftp.ebi.ac.uk/pub/databases/chembl/ChEMBLdb/latest/"
+        },
+        {
+          "name": "Gao & Coley (2020) Generative Synthesizability Benchmark / AiZynthFinder",
+          "url": "https://doi.org/10.1021/acs.jcim.0c00174"
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "Single workstation: 1x consumer GPU (RTX 3080/4090, 12-24GB VRAM) or 8-16 core CPU + 32GB RAM",
+        "software_stack": ["Python 3.10+", "RDKit", "PyTorch", "PyTorch Geometric / Chemprop", "LightGBM", "scikit-learn", "Apache Arrow / DuckDB (Parquet querying)"],
+        "training_scale": "100k-250k patent/ChEMBL/generative molecules + 250k eMolecules BB index (FPsim2 / FAISS binary index)",
+        "wall_clock_time": "25-45 minutes on 1x RTX 4090 (or ~15 minutes for LightGBM + ECFP4/BRICS fast baseline on CPU)"
+      },
+      "evaluation_metrics_and_kill_criteria": {
+        "metrics": ["AUROC (wet-lab vs. hallucinated/prophetic)", "Empirical CQR coverage at alpha=0.10", "CQR interval sharpness", "Spearman rank correlation between WLRI and clinical IND progression"],
+        "kill_criteria": "Reject if empirical CQR coverage falls outside [0.87, 0.93] or if AUROC < 0.78 on out-of-time (2024-2025) held-out patents."
+      },
+      "three_min_demo_concept": {
+        "title": "Live AI-Biotech Patent X-Ray: Wet-Lab Realist vs. In-Silico Vaporware",
+        "walkthrough": "Input any two public WO/US patent numbers (e.g., an AI-native biotech vs. a Big Pharma lead series). In <10 seconds, render a side-by-side 2D scatter of exemplified vs. prophetic compounds (X: eMolecules Tier 1-2 BB Reachability R_BB, Y: Conformal Synthesis Risk), highlight Synple-cartridge-ready leads in green, and print the assignee's WLRI and Vaporware Divergence score."
+      },
+      "rdkit_experimenter_handoff": "Execute Experiment VQ-1 in picks_and_shovels_alpha_engine.md Section 6."
+    },
+    {
+      "id": "VQ-BP-02",
+      "name": "SynthonPulse-TGN: Privacy-Preserving Temporal Graph & Multivariate Hawkes Chemical-Demand Engine",
+      "paradigm": "Pure-ML (Continual-Observation DP Aggregation + Continuous-Time Temporal Graph Network + Multivariate Transformer Hawkes Process)",
+      "target_stakeholders": [
+        "Dr. Lester Marrison (SVP of Operations) — Newark DE & Zoetermeer NL inventory pre-positioning and Tier 1-2 vendor capacity planning",
+        "Gorden Cheng (VP of IT & Security) — auditable mathematical IP-isolation guarantee",
+        "Synple Chem AG (Zurich) — forecasting next-generation reagent cartridge demand"
+      ],
+      "privacy_tier": "Tier B (Public Tier A Patent/Clinical Shocks + Tenant-Clipped, k>=5 Anonymous, (epsilon<=2.0, delta=1e-6) Binary-Tree DP Aggregate Synthon Ticks)",
+      "white_space_vs_incumbents": "Evaluate and PitchBook forecast lagging therapeutic-area dollars; nobody fuses public patent bursts with DP-protected aggregate synthon velocity in a continuous-time dynamic graph to forecast physical building-block demand spikes 30-90 days ahead.",
+      "exact_math_formulation": {
+        "dp_binary_tree_mechanism": "S_tilde_c(t) = sum_{j in Path(t)} (S_{c,j}^node + N(0, sigma^2)), sigma = (Delta_2 * sqrt(2 * ln(1.25/delta) * ceil(log2(T)))) / epsilon; emitted iff N_{c,t} + eta_gate >= k_min (k_min=5)",
+        "tgn_memory_update": "msg_i(t) = MLP(m_i(t^-) || m_j(t^-) || Phi(t - t_i^-) || e_ij(t)); m_i(t) = GRU(m_i(t^-), mean(msg_i(t)))",
+        "coupled_thp_intensity": "lambda_c(t | H_t) = beta_c * log(1 + exp((alpha_c * (t - t_j)/t_j + w_c^T h(t_j) + u_c^T z_c^TGN(t_j) + b_c) / beta_c))",
+        "log_likelihood_objective": "L_THP = sum_{j=1}^M log lambda_{c_j}(t_j | H_{t_j}) - integral_{t_1}^{t_M} sum_{c=1}^K lambda_c(tau | H_tau) d_tau"
+      },
+      "model_architecture": {
+        "heterogeneous_graph": "4 node types (Synthon Cluster K<=5000, Bemis-Murcko Scaffold, Target/CPC Class, Public Assignee) with continuous-time directed interaction edges",
+        "tgn_module": "2-layer Temporal Graph Attention + GRU node memory (dim=128) capturing cross-synthon spillover",
+        "thp_module": "3-layer causal Transformer Encoder (4 heads, dim=128) with trigonometric continuous-time encoding feeding Softplus multivariate intensity heads",
+        "downstream_integration": "Exports 30/60/90-day expected demand Lambda_hat_c and upper conformal bound directly into @supply_chain_quant's stockout & 96-well plate protection engine"
+      },
+      "public_datasets": [
+        {
+          "name": "SureChEMBL 2.0 Timestamped Patents & Compounds (2018-2025)",
+          "url": "https://ftp.ebi.ac.uk/pub/databases/chembl/SureChEMBL/bulk_data/"
+        },
+        {
+          "name": "ClinicalTrials.gov REST API v2 (Phase I/II Small-Molecule Trial Start Dates)",
+          "url": "https://clinicaltrials.gov/api/v2/studies"
+        },
+        {
+          "name": "ChEMBL Document & Target Publication Timestamps",
+          "url": "https://ftp.ebi.ac.uk/pub/databases/chembl/ChEMBLdb/latest/"
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "Single workstation: 1x RTX 3080/4090 (12-24GB VRAM) + 32GB RAM",
+        "software_stack": ["Python 3.10+", "PyTorch", "PyTorch Geometric (TGNMemory)", "RDKit (BRICS/Murcko)", "DuckDB", "NumPy/SciPy"],
+        "training_scale": "Top K=1,000 BRICS synthon clusters, ~200k-500k timestamped patent/clinical events (2018-2025)",
+        "wall_clock_time": "20-40 minutes on 1x GPU (5-10 minutes for THP-lite / Multivariate Hawkes backtest on CPU)"
+      },
+      "evaluation_metrics_and_kill_criteria": {
+        "metrics": ["Recall@50 and NDCG@50 for 90-day >=2x synthon demand bursts", "Point-process held-out NLL", "DP Privacy-Utility Retention Ratio (Recall@50 at epsilon=2.0 / Recall@50 at epsilon=inf)"],
+        "kill_criteria": "Reject if Hawkes/TGN fails to beat Poisson EWMA / ARIMA by >=15% on Recall@50, OR if epsilon=2.0 DP noise degrades Recall@50 by >20%."
+      },
+      "three_min_demo_concept": {
+        "title": "Newark & Zoetermeer Chemical Weather Radar (With Live Privacy Slider)",
+        "walkthrough": "Interactive timeline (2022-2025) showing real public patent bursts propagating across a synthon graph into predicted 90-day BB spikes (e.g., fluorinated heteroarenes, CRBN linkers). Toggle an interactive epsilon-privacy slider (epsilon = inf -> 2.0 -> 1.0) to prove visually to Gorden Cheng and Lester Marrison that Newark/Zoetermeer pre-positioning alerts stay intact while individual tenant signals are mathematically obscured."
+      },
+      "rdkit_experimenter_handoff": "Execute Experiment VQ-2 in picks_and_shovels_alpha_engine.md Section 6."
+    },
+    {
+      "id": "VQ-BP-03",
+      "name": "BioVenture-Survival: Patent-to-Clinic & AI-Startup Alpha Competing-Risks Ranker",
+      "paradigm": "Pure-ML (Gradient-Boosted Accelerated Failure Time / DeepHit Competing-Risks Survival Model over Tier-A Chemistry & Hawkes Features)",
+      "target_stakeholders": [
+        "Dr. Niko Gubernator (CEO) — prioritizing AI-platform integrations and strategic alliances",
+        "Avista Healthcare Partners — quantitative deal-sourcing & co-investment screening"
+      ],
+      "privacy_tier": "Tier A (100% Public Patents, ClinicalTrials.gov, ChEMBL, SEC/VC filings + eMolecules Catalog Physics)",
+      "white_space_vs_incumbents": "PitchBook and Evaluate ignore molecular synthesizability and scaffold momentum; BioVenture-Survival quantifies time-to-IND and wet-lab conversion probability directly from patented chemical matter.",
+      "exact_math_formulation": {
+        "aft_survival_model": "log(T_A) = f_GBDT(x_A) + sigma * epsilon_noise, with right-censored likelihood L = prod_{i in uncensored} f(t_i | x_i) * prod_{j in censored} S(t_j | x_j)",
+        "competing_risks_cif": "F_r(t | x_A) = P(T_A <= t, event = r | x_A), for r in {Phase_I_IND, Phase_II_Transition, Pharma_Licensing_Deal}",
+        "concordance_index": "C-index = P(eta_hat_i > eta_hat_j | T_i < T_j, delta_i = 1)"
+      },
+      "model_architecture": {
+        "feature_fusion": "Tabular fusion of SynthAudit-CP outputs (WLRI_A, Delta_A^vapor, median conformal synthesis cost, Synple coverage), Tier-A SynthonPulse-TGN scaffold momentum, patent family breadth, and ChEMBL target druggability",
+        "estimator": "XGBoost-AFT (survival:aft) and PyTorch DeepHit competing-risks MLP with isotonic/Brier calibration"
+      },
+      "public_datasets": [
+        {
+          "name": "SureChEMBL 2.0 Assignee-Level Patent Portfolios",
+          "url": "https://ftp.ebi.ac.uk/pub/databases/chembl/SureChEMBL/bulk_data/"
+        },
+        {
+          "name": "ClinicalTrials.gov API v2 (Sponsor-to-Trial IND & Phase Transitions)",
+          "url": "https://clinicaltrials.gov/api/v2/studies"
+        },
+        {
+          "name": "Jayatunga et al. (2024) AI-Native Clinical Pipeline Benchmark",
+          "url": "https://doi.org/10.1016/j.drudis.2024.104009"
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "Standard CPU laptop/workstation (4-8 cores, 16GB RAM)",
+        "software_stack": ["Python 3.10+", "XGBoost (survival:aft)", "lifelines / scikit-survival", "SHAP"],
+        "training_scale": "500-2,000 biotech/pharma patent assignees linked to ClinicalTrials.gov sponsors (2015-2025)",
+        "wall_clock_time": "<2 minutes on CPU"
+      },
+      "evaluation_metrics_and_kill_criteria": {
+        "metrics": ["Time-dependent Concordance Index (C-index)", "Integrated Brier Score (IBS)", "Top-decile Lift on 24-month IND / Phase I transition vs. funding-only PitchBook baseline"],
+        "kill_criteria": "Reject if chemistry+WLRI features fail to improve out-of-time C-index by >= +0.05 over a non-chemical metadata-only (patent-count + funding) baseline."
+      },
+      "three_min_demo_concept": {
+        "title": "AI-Biotech 'Picks-and-Shovels' Partner Leaderboard",
+        "walkthrough": "Rank 50 public/stealth AI drug discovery startups by predicted 12-24 month wet-lab IND conversion probability, with SHAP waterfall explanations showing exactly which chemical traits (e.g., high Tier-1 BB reachability, low PAINS, high Synple-cartridge compatibility) drive eMolecules commercial conversion value."
+      },
+      "rdkit_experimenter_handoff": "Optional Wave 3 extension if Experiment VQ-1 assignee cohort linkage to ClinicalTrials.gov completes within time budget."
+    }
+  ]
+}

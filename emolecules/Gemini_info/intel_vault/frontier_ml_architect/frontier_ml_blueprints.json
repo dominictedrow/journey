@@ -1,0 +1,354 @@
+{
+  "metadata": {
+    "agent": "frontier_ml_architect",
+    "cycle": 2,
+    "target": "eMolecules, Inc. (San Diego HQ, Frontier Newark DE, Specs Zoetermeer NL, Synple Chem Zurich CH)",
+    "created_date": "2026-12-19",
+    "anti_redundancy_guarantee": "ZERO overlap with Cycle 1 Top 10 (CapSurv-GNN, Synple-Conformal-QC, CapsuleRetro-AL, PlateShield-CP, PhantomHazard-CP, ChemChaff-DP, RetroReach-GNN, CatGuard-GNN, SynthonPulse-TGN, SynthAudit-CP). Strictly obeys Kill Criteria K1-K7: zero LLM wrappers, zero PDF-OCR, zero generic docking/VS, zero static compliance rules."
+  },
+  "frontier_ml_blueprints": [
+    {
+      "blueprint_id": "FRN-ML-01",
+      "frontier": "Frontier A — Compound Management & DMSO/Acoustic Storage Physics",
+      "name": "CryoMeniscus-SurvGNN",
+      "target_assets": [
+        "Specs Compound Handling (Zoetermeer, NL)",
+        "Frontier Scientific (Newark, DE)",
+        "Echo Acoustic Liquid Handlers & Automated -20C/RT/N2 Tube Stores"
+      ],
+      "problem_statement": "Millions of pharma client tubes stored in 10 mM DMSO absorb atmospheric water across freeze-thaw and uncapping cycles, triggering silent micro-precipitation, hydrolytic degradation, and Echo acoustic meniscus/droplet-ejection failures before assay plating.",
+      "why_incumbents_lack_it": "Echo acoustic hydration sensors (Ellson et al., 2005) only measure bulk water % reactively at dispense time after precipitation/hydrolysis has already occurred; LIMS platforms (Titian Mosaic, legacy Frontier/Specs LIMS) use static freeze-thaw count cutoffs blind to molecular solubility and hydrolysis physics.",
+      "mathematical_formulation": {
+        "inputs": {
+          "molecular_graph": "G = (V, E) with RDKit atom/bond features, Crippen LogP, TPSA, RotB, Fsp3, and hydrolytic-liability SMARTS counts u_labile",
+          "tube_telemetry": "x_tube(t) = [conc_mM, T_store, RH_pct, N_freeze_thaw(t), t_uncapped, tube_geometry, w_echo(t)]"
+        },
+        "architecture": "D-MPNN graph encoder f_theta(G) fused with x_tube(t) via FiLM conditioning, feeding (1) a Physics-Informed Ternary DMSO/H2O Cosolvent Solubility Head and (2) a DeepHit Discrete-Time Competing-Risks Survival Head.",
+        "physics_prior": "Delta_precip(G, w) = log10(C_stock) - [(1 - w)*S_DMSO(G) + w*S_H2O(G) + phi_psi(G, w)], with phi_psi(G, 0) = 0",
+        "competing_risks": [
+          "k=1: DMSO-Water Precipitation",
+          "k=2: Hydrolytic/Oxidative Degradation",
+          "k=3: Echo Acoustic Meniscus/Dispense Failure"
+        ],
+        "loss_function": "L = L_NLL_CompetingRisks(right-censored) + alpha_1 * L_rank_CIF + alpha_2 * MSE(S_DMSO) + alpha_3 * MSE(S_H2O)"
+      },
+      "public_datasets": [
+        {
+          "name": "BigSolDB 2.0 (Krasnov et al., Scientific Data 2025)",
+          "doi_or_url": "https://doi.org/10.1038/s41597-025-05559-8 | Zenodo: https://doi.org/10.5281/zenodo.15094979",
+          "role": "Organic/DMSO multi-solvent solubility pre-training across temperatures."
+        },
+        {
+          "name": "AqSolDB (Sorkun et al., Scientific Data 2019)",
+          "doi_or_url": "https://doi.org/10.1038/s41597-019-0151-1",
+          "role": "Aqueous solubility boundary (w -> 1) anchoring."
+        },
+        {
+          "name": "SolProp (Vermeire, Chung & Green, JACS 2022)",
+          "doi_or_url": "https://doi.org/10.1021/jacs.2c01768 | Zenodo: https://doi.org/10.5281/zenodo.5947385",
+          "role": "Solvation free energy and organic solubility transfer learning."
+        },
+        {
+          "name": "Popa-Burke & Russell (J. Biomol. Screen. 2014) + Ellson et al. (Comb. Chem. HTS 2005) + Quintero et al. (J. Lab. Autom. 2013)",
+          "doi_or_url": "https://doi.org/10.1177/1087057114541146 | https://doi.org/10.2174/1386207054867382 | https://doi.org/10.1177/2211068213486787",
+          "role": "Empirical parameterization for DMSO hydration kinetics, precipitation thresholds, and Echo acoustic QC failure regimes."
+        },
+        {
+          "name": "eMolecules Free Monthly Dump (version.smi.gz)",
+          "doi_or_url": "https://downloads.emolecules.com/free/",
+          "role": "Realistic screening library chemical space for cohort stress-testing."
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "1x Consumer GPU (RTX 3060/4070, 12-16 GB VRAM), 32 GB RAM, 8-core CPU",
+        "stack": "Python 3.11, PyTorch 2.x, Chemprop v2 / PyG, RDKit, pycox / scikit-survival, LightGBM",
+        "training_time_hours": "2.0 - 3.0 hours",
+        "inference_throughput": ">5,000 stored tubes/second"
+      },
+      "rdkit_experimenter_test_spec": {
+        "objective": "Train a dual-solubility surrogate on real BigSolDB 2.0 (DMSO) + AqSolDB data, compute cosolvent precipitation margins + hydrolytic SMARTS flags on 5k-10k eMolecules compounds, and evaluate a SIMULATED right-censored freeze-thaw competing-risks survival cohort against a static N_ft>=10 LIMS cutoff.",
+        "required_metrics": [
+          "RMSE / R^2 on held-out BigSolDB 2.0 DMSO and AqSolDB aqueous solubility",
+          "Cause-specific Concordance Index (C-index) and integrated Brier score on SIMULATED competing-risks cohort",
+          "Percentage reduction in silent plate-well precipitation/meniscus failures at fixed tube-retirement budget vs. static freeze-thaw rule"
+        ]
+      },
+      "live_demo_3min": {
+        "target_audience": "Dr. Lester Marrison (SVP Ops/AI)",
+        "concept": "Interactive 384-Well Plate Pre-Flight Heatmap for Specs Zoetermeer / Frontier Newark cherry-pick orders: adjusting DMSO Water % and Freeze-Thaw Cycle sliders dynamically highlights precipitation, hydrolysis, and Echo acoustic risk wells with one-click 'Pull Fresh Dry-Powder Backup' actions."
+      }
+    },
+    {
+      "blueprint_id": "FRN-ML-02",
+      "frontier": "Frontier B — Raw Analytical QC Spectral ML (LC/MS + 1H-NMR + ELSD/CAD)",
+      "name": "SpecMatch-XFormer",
+      "target_assets": [
+        "Newark DE Analytical QC Lab",
+        "Zoetermeer NL Analytical QC Lab",
+        "Zurich CH Synple Post-Synthesis QC Pipeline"
+      ],
+      "problem_statement": "Automated LC-MS mass-window checks miss regioisomer/stereoisomer mismatches (identical exact mass), salt-form/counterion stoichiometry mismatches (ruining 10 mM DMSO concentration), and UV-silent co-eluting impurities visible only in ELSD/CAD or 1H-NMR.",
+      "why_incumbents_lack_it": "Waters MassLynx/UNIFI, MestReNova, and ACD/Spectrus rely on deterministic mass tolerances and rule-based multiplet heuristics, while startup AI QC tools use LLM/PDF-OCR wrappers over finished CoAs rather than cross-modal deep learning on raw mzML/JCAMP-DX signals.",
+      "mathematical_formulation": {
+        "inputs": {
+          "ms_ms_peaks": "Set of (m/z_i, intensity_i) pairs from raw mzML",
+          "nmr_1h_signal": "Chemical-shift peak/multiplet tokens (delta_j, integral_j, J_j) or 4096-bin 1H-NMR trace from JCAMP-DX",
+          "lc_uv_elsd": "Retention time RT, UV-254 area fraction, and ELSD/CAD-to-UV response ratio",
+          "expected_and_decoy_graphs": "Expected graph G_exp + RDKit-generated hard failure decoys D(G_exp) = {regioisomers, unreacted BBs, Boc-intermediates, TFA/HCl salt adducts}"
+        },
+        "architecture": "Three raw-signal encoders (Continuous-Sinusoidal m/z Peak Transformer E_MS, 1D-ResNet/Transformer E_NMR, LC/ELSD MLP E_LC) fused via Cross-Attention against a D-MPNN graph encoder E_mol(G), feeding an InfoNCE decoy-contrastive head and an Evidential Dirichlet mismatch classifier.",
+        "loss_function": "L = L_InfoNCE(z_spec, E_mol(G_exp), D(G_exp)) + lambda_ev * L_EvidentialDirichlet(alpha, y_qc_class) + lambda_kl * KL(Dir(alpha_tilde) || Dir(1))"
+      },
+      "public_datasets": [
+        {
+          "name": "Multimodal Spectroscopic Dataset (Alberts et al., NeurIPS 2024)",
+          "doi_or_url": "https://doi.org/10.5281/zenodo.14770232 | https://arxiv.org/abs/2407.17492 | https://github.com/rxn4chemistry/multimodal-spectroscopic-dataset",
+          "role": "790k organic molecules with paired 1H-NMR, 13C-NMR, HSQC, IR, and MS/MS spectra."
+        },
+        {
+          "name": "MassSpecGym (Bushuiev et al., NeurIPS 2024)",
+          "doi_or_url": "https://doi.org/10.48550/arXiv.2410.23326 | https://huggingface.co/datasets/roman-bushuiev/MassSpecGym",
+          "role": "Standardized MS/MS retrieval/matching benchmark from GNPS, MoNA, and MassBank with strict scaffold/MCES splits."
+        },
+        {
+          "name": "NMRShiftDB2 & GNPS",
+          "doi_or_url": "https://nmrshiftdb.nmr.uni-koeln.de/ | https://gnps.ucsd.edu/",
+          "role": "Open experimental 1H-NMR shifts and experimental LC-MS/MS reference spectra."
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "1x Consumer GPU (RTX 4070/4090, 12-24 GB VRAM), 32 GB RAM",
+        "stack": "Python 3.11, PyTorch 2.x, HuggingFace Datasets, RDKit, pymzml / jcamp",
+        "training_time_hours": "3.5 - 5.0 hours on 50k-100k stratified multimodal subset",
+        "inference_throughput": ">100 raw QC samples/second (<10 ms/sample)"
+      },
+      "rdkit_experimenter_test_spec": {
+        "objective": "Evaluate cross-modal spectral-graph decoy discrimination on a 5k-10k subset of MassSpecGym (or Multimodal Spectroscopic Dataset), generating same-formula regioisomer decoys and synthetic 15% co-eluting impurity mixtures.",
+        "required_metrics": [
+          "ROC-AUC & Top-1 accuracy distinguishing true structure from same-formula regioisomer decoys vs. naive [M+H]+ mass-window baseline (which scores 0.50 random)",
+          "F1 score detecting 15% co-eluting spectral impurities",
+          "Fraction of human analytical-chemist manual reviews eliminated at >=99% recall of QC failures via Evidential uncertainty gating"
+        ]
+      },
+      "live_demo_3min": {
+        "target_audience": "Dr. Lester Marrison (SVP Ops/AI)",
+        "concept": "Live Raw QC Trace Inspector: drop an mzML + JCAMP-DX pair where naive [M+H]+ flashes GREEN (PASS), while SpecMatch-XFormer flashes RED ('89% Wrong Regioisomer') and highlights the exact 3 MS/MS fragment peaks and 2 aromatic 1H-NMR shifts causing the mismatch."
+      }
+    },
+    {
+      "blueprint_id": "FRN-ML-03",
+      "frontier": "Frontier C — PROTAC / Molecular Glue & bRo5 Capsule Synthesis",
+      "name": "ChameleonPROTAC-EGNN",
+      "target_assets": [
+        "Synple PROTAC Cartridges SYNPLE-P001 through P005 (CRBN-PEG1..5)",
+        "Synple PROTAC Cartridges SYNPLE-P021 through P025 (VHL-PEG)"
+      ],
+      "problem_statement": "PROTACs synthesized via Synple P001-P025 live in the MW 700-1200 Da bRo5 regime where 2D Ro5 models fail completely to predict conformational chameleonicity (folded vs. extended 3D-PSA/IMHB), passive membrane permeability, and irreversible SPE cartridge sticking/aggregation.",
+      "why_incumbents_lack_it": "Schrodinger/OpenEye rely on slow explicit-solvent MD or ternary-complex docking (hours/molecule), while Synple currently sells P001-P025 as blind trial-and-error linker kits with no permeability or SPE-sticking pre-screening.",
+      "mathematical_formulation": {
+        "inputs": {
+          "conformer_ensemble": "M=16 ETKDGv3 + MMFF94s 3D conformers {C_1..C_M} for each warhead + P001-P025 adduct",
+          "conformer_physics_features": "g_m = [3D-PSA(C_m), R_g(C_m), IMHB_count(C_m), SASA_polar(C_m), theta_exit(C_m), E_MMFF(C_m)]"
+        },
+        "architecture": "4-layer E(3)-Equivariant Graph Neural Network (EGNN) over each 3D conformer aggregated via Boltzmann-Weighted Set Attention (alpha_m = softmax(q^T k_m / sqrt(d) - beta * E_rel_m)) feeding multi-task heads for chameleonic Delta-3D-PSA, log P_app (PAMPA/Caco-2), and SPE-sticking/aggregation risk.",
+        "loss_function": "L = Huber(logP_app) + lambda_1 * MSE(Delta_3D_PSA) + lambda_2 * BCE(SPE_sticking_or_aggregation)"
+      },
+      "public_datasets": [
+        {
+          "name": "PROTAC-DB 3.0 (Ge et al., Nucleic Acids Research 2025)",
+          "doi_or_url": "https://doi.org/10.1093/nar/gkae768",
+          "role": ">6,000 PROTACs with warhead/linker/E3 decomposition and extended PAMPA/Caco-2 permeability & PK parameters."
+        },
+        {
+          "name": "PROTAC-Pedia (Weizmann Institute)",
+          "doi_or_url": "https://protacpedia.weizmann.ac.il/",
+          "role": "Community-curated PROTAC physicochemical and degradation records."
+        },
+        {
+          "name": "CycPeptMPDB (Li et al., JCIM 2023)",
+          "doi_or_url": "https://doi.org/10.1021/acs.jcim.2c01573",
+          "role": "7,334 bRo5 cyclic peptide PAMPA/Caco-2 permeability entries for cross-bRo5 chameleonicity pre-training."
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "1x Consumer GPU (RTX 3060/4070, 12-16 GB VRAM), 32 GB RAM, 8-core CPU",
+        "stack": "Python 3.11, PyTorch 2.x, egnn-pytorch / PyG, RDKit (ETKDGv3 + MMFF94s + rdFreeSASA), LightGBM",
+        "training_time_hours": "2.5 - 3.5 hours (1h CPU conformer generation + 2h GPU EGNN training)",
+        "inference_throughput": "~1.5 seconds to score & rank all 10 P001-P025 cartridges per warhead"
+      },
+      "rdkit_experimenter_test_spec": {
+        "objective": "Quantify predictive lift of 3D conformer chameleonicity descriptors (Delta-3D-PSA, IMHB count, R_g range) over 2D Ro5 descriptors on PROTAC-DB 3.0 / bRo5 permeability data, and enumerate SYNPLE-P001..P025 products across 200 warheads to map SPE-sticking vs. permeability trade-offs.",
+        "required_metrics": [
+          "Cross-validated ROC-AUC / R^2 lift of 3D chameleonic ensemble features vs. 2D Ro5 baseline (MW, TPSA, LogP) on bRo5 PAMPA permeability",
+          "Distribution of Delta-3D-PSA and predicted SPE-sticking flags across P001-P005 (CRBN) vs. P021-P025 (VHL) PEG lengths"
+        ]
+      },
+      "live_demo_3min": {
+        "target_audience": "Dr. Lester Marrison & Dr. Niko Gubernator",
+        "concept": "PROTAC Cartridge Selector: paste a warhead SMILES, enumerate all 10 SYNPLE-P001..P025 products in 2 seconds, inspect folded vs. extended 3D conformers side-by-side, and view a Pareto plot of Chameleonic Permeability vs. SPE Recovery Risk with top-3 cartridge buy buttons."
+      }
+    },
+    {
+      "blueprint_id": "FRN-ML-04",
+      "frontier": "Frontier D — DEL-to-Off-DNA Resynthesis Triage & Warhead/Covalent BB ML",
+      "name": "DEL2Synth-GNN",
+      "target_assets": [
+        "eMolecules Tier 1/2 Building Block Catalog (5M+ BBs)",
+        "DEL Building Block Supply & Synple Automated Resynthesis Kits"
+      ],
+      "problem_statement": "50-70% of DNA-Encoded Library (DEL) screening hits fail off-DNA resynthesis due to DNA-attachment-point scaffold collapse or on-DNA truncation artifacts, while chemists waste weeks manually sourcing commercial off-DNA building blocks and covalent warheads.",
+      "why_incumbents_lack_it": "DEL ML models (e.g., KinDEL ICML 2025) focus on denoising sequencing counts to predict on-DNA affinity rather than modeling the counterfactual on-DNA -> off-DNA attachment-point cliff or snapping DEL synthons directly onto eMolecules Tier 1/2 BBs + Synple cartridges.",
+      "mathematical_formulation": {
+        "inputs": {
+          "paired_graphs": "(G_on with DNA-linker stub + binary attachment-point mask m_att, G_off^(c) with off-DNA cap c in {-CONHMe, -COOH, -H, -NHAc})",
+          "del_telemetry": "On-DNA sequencing enrichment z-score, synthon-family cluster support, cycle-count"
+        },
+        "architecture": "Siamese D-MPNN with Attachment-Point Cross-Attention pooling within 3 hops of m_att computing Delta_h_att = Pool_att(f_theta(G_off)) - Pool_att(f_theta(G_on)), feeding (1) Off-DNA Confirmation Focal-BCE Head, (2) 2-Cycle Truncation Artifact Head, and (3) FAISS Synthon-to-eMolecules Tier 1/2 BB + Covalent Warhead Reactivity Projector.",
+        "loss_function": "L = L_FocalBCE(off_dna_confirm) + lambda_1 * L_BCE(truncation_artifact) + lambda_2 * L_Triplet(synthon_bb_alignment)"
+      },
+      "public_datasets": [
+        {
+          "name": "KinDEL (insitro, ICML 2025, PMLR 267:8002-8021)",
+          "doi_or_url": "https://doi.org/10.48550/arXiv.2410.08938 | https://github.com/insitro/kindel | s3://kin-del-2024/data",
+          "role": "~81M DEL compounds against MAPK14 & DDR1 with paired on-DNA enrichment and off-DNA biophysical validation measurements."
+        },
+        {
+          "name": "CovalentInDB 2.0 (Du et al., Nucleic Acids Research 2024)",
+          "doi_or_url": "https://doi.org/10.1093/nar/gkad948",
+          "role": "Covalent warhead classes and intrinsic reactivity calibration."
+        },
+        {
+          "name": "eMolecules Free Monthly Dump (version.smi.gz)",
+          "doi_or_url": "https://downloads.emolecules.com/free/",
+          "role": "Target Tier 1/2 building-block catalog for FAISS off-DNA synthon snapping."
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "1x Consumer GPU (RTX 3060/4070, 12-16 GB VRAM), 32 GB RAM",
+        "stack": "Python 3.11, PyTorch 2.x, RDKit, FAISS, LightGBM",
+        "training_time_hours": "1.5 - 2.5 hours (FAISS index over 500k-1M BBs builds in <5 min on CPU)",
+        "inference_throughput": ">1,000 DEL hits triaged & mapped to eMolecules BBs per second"
+      },
+      "rdkit_experimenter_test_spec": {
+        "objective": "Use KinDEL on-DNA + off-DNA validation data to test attachment-point truncation delta features predicting off-DNA confirmation vs. enrichment-only baseline, and build a FAISS synthon-to-eMolecules BB + Synple cartridge matcher.",
+        "required_metrics": [
+          "ROC-AUC & Precision@20 predicting off-DNA biophysical confirmation vs. on-DNA enrichment-only baseline",
+          "Percentage of KinDEL hits automatically mapped to in-stock eMolecules version.smi.gz BBs + Synple A011/R001/C001 cartridges",
+          "Covalent warhead reactivity tier breakdown across matched BBs"
+        ]
+      },
+      "live_demo_3min": {
+        "target_audience": "Dr. Niko Gubernator & Dr. Lester Marrison",
+        "concept": "DEL-to-Cart Triage Console: upload 100 enriched KinDEL MAPK14 hits -> instant Green/Red/Amber triage separating true off-DNA hits from attachment-point traps -> one-click eMolecules Tier 1/2 Off-DNA Resynthesis Cart."
+      }
+    },
+    {
+      "blueprint_id": "FRN-ML-05",
+      "frontier": "Frontier E — 60-Trillion Space Active Compression & FTO-Aware Synthon Exploration",
+      "name": "FTO-SynFlowNet",
+      "target_assets": [
+        "Synple-eXplore (>60T make-on-demand chemical space, 330k BBs, 18 reaction classes / 105 workflows)"
+      ],
+      "problem_statement": "Virtual screening partners (BioSolveIT, OpenEye ROCS X, Alipheron, Deep MedChem, Fujitsu) retrieve Synple-eXplore hits purely by similarity/docking, causing 60-80% of hits to collide with existing competitor patents in SureChEMBL/WIPO.",
+      "why_incumbents_lack_it": "Existing GFlowNets (SynFlowNet arXiv:2405.01155; RxnFlow ICLR 2025 arXiv:2410.04542) optimize docking/QED only, while CADD partners treat IP/FTO as a slow post-hoc filter rather than a reward signal directly shaping synthon-hypergraph exploration.",
+      "mathematical_formulation": {
+        "mdp_action_space": "1-to-3 step forward-synthesis trajectories strictly over eMolecules Tier 1/2 BBs (dynamically subsampled |B_sub|=2,048 per step) and the 18 Synple-eXplore reaction classes.",
+        "composite_reward": "R(x) = [R_MPO_ADMET(x)]^{beta_1} * [R_FTO(x)]^{beta_2} * [R_novelty(x)]^{beta_3}",
+        "fto_patent_distance_reward": "R_FTO(x) = sigmoid(kappa * (d_Tanimoto_min(x, P_SureChEMBL) - tau_FTO)), computed in <1 ms via FAISS-Binary LSH index over SureChEMBL ECFP4 + Murcko scaffolds",
+        "loss_function": "Trajectory Balance Loss: L_TB(tau) = (log(Z_theta * prod P_F(s_{t+1}|s_t) / (R(x) * prod P_B(s_t|s_{t+1}))))^2",
+        "space_compression": "Hierarchical Beta-Bernoulli Thompson Sampling over synthon clusters to compress 60T space into a 10,000-compound patent-clean, high-diversity physical library blueprint."
+      },
+      "public_datasets": [
+        {
+          "name": "SureChEMBL Bulk Patent Compound Dumps (EMBL-EBI)",
+          "doi_or_url": "https://ftp.ebi.ac.uk/pub/databases/chembl/SureChEMBL/data/compound/",
+          "role": "Global patent chemical space (USPTO, EPO, WIPO, JPO) for real-time FTO Tanimoto/Murcko distance indexing."
+        },
+        {
+          "name": "eMolecules Free Monthly Dump (version.smi.gz)",
+          "doi_or_url": "https://downloads.emolecules.com/free/",
+          "role": "Commercial Tier 1/2 synthon action pool."
+        },
+        {
+          "name": "Therapeutics Data Commons (TDC) ADMET + RxnFlow/SynFlowNet Codebases",
+          "doi_or_url": "https://tdcommons.ai/ | https://arxiv.org/abs/2410.04542 | https://arxiv.org/abs/2405.01155",
+          "role": "Fast ADMET reward surrogates and subsampled GFlowNet synthesis trajectory architecture."
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "1x Consumer GPU (RTX 4070/4090, 12-24 GB VRAM), 32 GB RAM",
+        "stack": "Python 3.11, PyTorch 2.x, RDKit, FAISS-Binary, torchgfn",
+        "training_time_hours": "4.0 - 5.0 hours (50k trajectory updates against 1M-compound SureChEMBL FAISS-Binary index)",
+        "inference_throughput": "10,000 FTO-clean, guaranteed-synthesizable candidates generated in <2 minutes"
+      },
+      "rdkit_experimenter_test_spec": {
+        "objective": "Index 100k-250k SureChEMBL patented compounds in FAISS-Binary/RDKit and run a Thompson-Sampling / GFlowNet-lite synthon explorer over 10k eMolecules BBs + 4 Synple reactions comparing MPO-only vs. Joint MPO+FTO reward.",
+        "required_metrics": [
+          "Percentage of top-500 generated compounds that are FTO-clean (max Tanimoto to SureChEMBL < 0.65) for MPO-only vs. MPO+FTO",
+          "Internal Murcko scaffold diversity and mean QED/MPO score retention",
+          "Throughput (candidates evaluated/sec against SureChEMBL LSH index on single PC)"
+        ]
+      },
+      "live_demo_3min": {
+        "target_audience": "Dr. Niko Gubernator (CEO)",
+        "concept": "Live 2D UMAP Patent-Landscape Radar displaying SureChEMBL patent 'red zones' around a reference drug: toggling FTO-SynFlowNet ON visibly steers synthon trajectories around patent clusters, emitting 50 novel, patent-free, 1-step Synple-synthesizable analogs in real time."
+      }
+    },
+    {
+      "blueprint_id": "FRN-ML-06",
+      "frontier": "Frontier F — Tier 4/5 Custom-Synthesis Quote Latency, Bid-Win & Capacity Routing ML",
+      "name": "QuotePulse-CQR",
+      "target_assets": [
+        "eMolecules Tier 4 (12-week) & Tier 5 (custom-quote) Global CRO Network",
+        "Zurich Synple Unity Internal Automated Synthesis Capacity",
+        "search.emolecules.com & cXML PunchOut Instant Quoting"
+      ],
+      "problem_statement": "Tier 4/5 custom-synthesis RFQs suffer 3-7 day manual CRO quoting delays that kill conversion, uncalibrated pricing that erodes margin on complex chiral targets, and no quantitative make-vs-buy policy deciding when internal Zurich Synple Unity beats external Eastern European/Asian CROs.",
+      "why_incumbents_lack_it": "CoPriNet (Digital Discovery 2023) predicts static catalog prices as uncalibrated point estimates with zero right-censored CRO latency survival, zero conformal price bounds, and zero Synple-vs-CRO make-vs-buy routing; ERP systems (NetSuite) have zero molecular-graph awareness.",
+      "mathematical_formulation": {
+        "inputs": {
+          "molecular_complexity": "D-MPNN embedding + [SA_Score, BertzCT, N_chiral, N_spiro_bridge, Tier1_2_BB_depth, Synple_Cartridge_Feasible]",
+          "rfq_vendor_context": "[log(mass_mg), purity_spec, CRO_region, CRO_queue_load, historical_win_rate]"
+        },
+        "architecture": "Shared Graph-Tabular backbone feeding (1) Split Conformalized Quantile Regression (CQR) Price Head [p_10, p_50, p_90], (2) Right-Censored Log-Normal AFT / Cox-PH Survival Head for T_quote and T_deliv, and (3) Expected-Utility Make-vs-Buy Router.",
+        "routing_policy": "v* = argmax_{v in {Synple_Zurich} U V_CRO} [ P_win(p_hat_v, E[T_quote,v]) * (Margin_v - lambda_SLA * P(T_deliv,v > T_SLA)) ]",
+        "conformal_guarantee": "P(p_true in [p_10^CQR, p_90^CQR]) >= 1 - alpha (e.g., 80% or 90% finite-sample coverage)"
+      },
+      "public_datasets": [
+        {
+          "name": "CoPriNet 100k Public Compound-Price Benchmark (Sanchez-Garcia et al., Digital Discovery 2023)",
+          "doi_or_url": "https://doi.org/10.1039/D2DD00071G | https://github.com/oxpig/CoPriNet",
+          "role": "100,000 commercial compounds with real prices for grounding molecular price-complexity CQR."
+        },
+        {
+          "name": "Open Reaction Database (ORD, Kearnes et al., JACS 2021) + eMolecules Free version.smi.gz",
+          "doi_or_url": "https://doi.org/10.1021/jacs.1c09820 | https://downloads.emolecules.com/free/",
+          "role": "Synthetic step-count complexity and Tier 1/2 BB proximity features."
+        },
+        {
+          "name": "SurvBenchmark (GigaScience Database)",
+          "doi_or_url": "https://doi.org/10.5524/102228",
+          "role": "Right-censored survival benchmarking reference (paired with transparently labeled SIMULATED CRO RFQ latency/capacity logs per K6)."
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "CPU-only (8+ cores, 16-32 GB RAM) or optional 1x consumer GPU",
+        "stack": "Python 3.11, LightGBM / CatBoost, MAPIE (conformal prediction), lifelines / scikit-survival, RDKit",
+        "training_time_hours": "0.5 - 1.0 hours",
+        "inference_throughput": ">10,000 RFQs/second (<1 ms/RFQ for instant indicative quoting)"
+      },
+      "rdkit_experimenter_test_spec": {
+        "objective": "Train a MAPIE + LightGBM Conformalized Quantile Regression (CQR) price model on CoPriNet 100k (or eMolecules complexity proxy) paired with a SIMULATED right-censored Tier 4/5 CRO latency & Synple-vs-CRO routing benchmark.",
+        "required_metrics": [
+          "Empirical CQR coverage at alpha=0.20 and alpha=0.10 (target >=80% / >=90%) and interval sharpness vs. uncalibrated quantile regression",
+          "Concordance Index (C-index) on right-censored SIMULATED CRO quote/delivery latency",
+          "Simulated gross-margin lift and median delivery-day reduction from Expected-Utility Make-vs-Buy routing vs. naive Tier 4/5 CRO broadcast"
+        ]
+      },
+      "live_demo_3min": {
+        "target_audience": "Dr. Lester Marrison & Dr. Niko Gubernator",
+        "concept": "Instant Tier 4/5 Quote & Routing Console: paste a custom-synthesis SMILES + mass/purity spec -> <50 ms calibrated CQR quote interval, survival delivery curves comparing Zurich Synple Unity vs. Eastern European & Asian CROs, and automated Make-vs-Buy routing recommendation."
+      }
+    }
+  ]
+}

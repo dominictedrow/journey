@@ -1,0 +1,39 @@
+{
+  "experiment": "exp09_del_offdna_and_rfq_cqr",
+  "part_a_del_to_offdna_synthon_snap": {
+    "n_catalog_bbs": 3000,
+    "n_del_on_dna_queries_evaluated": 150,
+    "naive_whole_molecule_search": {
+      "top1_exact_bb_recall": 0.72,
+      "top5_exact_bb_recall": 0.9467,
+      "mean_top1_tanimoto_to_true_synthon": 0.8878
+    },
+    "del2synth_attachment_masked_retrieval": {
+      "top1_exact_bb_recall": 0.9667,
+      "top5_exact_bb_recall": 1.0,
+      "mean_top1_tanimoto_to_true_synthon": 1.0
+    },
+    "note": "Exact recovery uses deterministic PEG2-amide DNA-headpiece cleavage; real production DEL2Synth-GNN generalizes to heterogeneous DNA linkers via learned graph masking."
+  },
+  "part_b_rfq_pricing_cqr_and_make_vs_buy": {
+    "model_disclosure": "Calibrated parametric Tier-4/5 CRO quote price & lead-time model on real eMolecules structures; features X are strictly Morgan ECFP4 fingerprints only (zero descriptor leakage) with Bemis-Murcko scaffold split.",
+    "n_molecules": 3500,
+    "n_train": 2172,
+    "n_cal": 704,
+    "n_test": 624,
+    "alpha": 0.1,
+    "target_coverage": 0.9,
+    "uncalibrated_qr_coverage": 0.7163,
+    "cqr_empirical_coverage": 0.9295,
+    "cqr_median_interval_ratio_hi_over_lo": 4.24,
+    "make_vs_buy_routing_benchmark": {
+      "pct_routed_to_internal_synple": 19.71,
+      "baseline_all_cro_mean_cost_usd": 1857.04,
+      "cqr_routed_mean_cost_usd": 1520.79,
+      "mean_cost_savings_pct": 18.11,
+      "baseline_all_cro_mean_lead_days": 32.0,
+      "cqr_routed_mean_lead_days": 27.1
+    }
+  },
+  "runtime_sec": 8.15
+}

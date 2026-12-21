@@ -1,0 +1,202 @@
+{
+  "metadata": {
+    "agent": "supply_chain_quant",
+    "wave": 2,
+    "target_company": "eMolecules, Inc.",
+    "target_executive": "Dr. Lester Marrison (SVP of Operations)",
+    "date": "2026-12-19",
+    "anti_redundancy_statement": "All 3 blueprints target physical-to-digital operational ML (intra-month stockout survival, conformal 96/384-well plate protection with chemistry-aware backup-synthon routing, and pricing-curve/bundle/structured-QC optimization). Zero overlap with BioSolveIT, Chemical.AI, Optic/BIOPTIC, HITS.ai, Deep MedChem, Alipheron, Fujitsu, Pharmacelera, PostEra Manifold, or Scitegrity CS2/ExpediChem. Zero LLM wrappers and zero CoA/SDS PDF-OCR bots (compliant with @verifier #10 Kill Criteria K1-K7)."
+  },
+  "blueprints": [
+    {
+      "id": "SC-ML-01",
+      "name": "PhantomHazard-CP: 30-Day Catalog Drift & Competing-Risks Stockout Survival Engine",
+      "executive_kpi_alignment": [
+        "Eliminate post-PO backorders caused by 30-day monthly ePLUS SDF batch staleness across 76M-83M+ SKUs and 210-350+ global suppliers",
+        "Reduce reactive NetSuite PO edits and Zendesk backorder triage tickets",
+        "Protect Accelerated (1-2d) and Tier 1-2 (1-10d) fulfillment SLAs"
+      ],
+      "problem_formulation": {
+        "paradigm": "Discrete-Time Competing-Risks Survival Analysis + Conformalized Survival Bounds",
+        "horizon_days": 30,
+        "competing_events": {
+          "K=1": "Stockout / Phantom Inventory (vendor rejects PO or reports 0 mg despite positive monthly snapshot Availability)",
+          "K=2": "Price Spike (>15% deviation from monthly snapshot Price invalidating PunchOut auto-approval)",
+          "K=3": "SLA / Customs Breach (ship time exceeds Supplier Tier window by > delta_SLA days)"
+        },
+        "exact_math": {
+          "deephit_cif": "F_k(t | x) = sum_{tau=1}^{t} P_theta(T = tau, K = k | x), trained with L = L_NLL(right_censored) + lambda_rank * L_ranking(concordance)",
+          "cox_time_temporal_gbdt_hazard": "h_k(t | x) = sigmoid(f_{theta,k}(t, x_{v,s}(t))); S(t | x) = prod_{tau=1}^{t} (1 - sum_{k=1}^{3} h_k(tau | x))",
+          "conformalized_survival_lower_bound": "Candès, Lei & Ren (JRSS-B 2023): IPCW-weighted conformal quantile on calibration scores V_i = q_lo(x_i) - T_i with weights w_i = 1 / G_hat(C_i | x_i), guaranteeing P(T_new >= L_hat_alpha(x_new)) >= 1 - alpha"
+        }
+      },
+      "input_features_mapped_to_emolecules_schema": {
+        "sdf_eplus_fields": [
+          "EMOL_VERSION_ID / EMOL_PARENT_ID vendor multiplicity (number of competing suppliers)",
+          "log(Availability_mg) and ratio of requested Quantity to snapshot Availability",
+          "Pack-size step count and log-price slope beta_s",
+          "Historical monthly deletion churn rate from version_deleted.txt.gz deltas",
+          "Synple-eXplore curated BB membership flag (330k figure [SECONDARY/UNVERIFIED] per #10)"
+        ],
+        "chemical_structure_features": [
+          "RDKit Morgan ECFP4 cluster demand-velocity embedding (64-dim SVD)",
+          "Reactive functional group SMARTS class (amine, acid, aryl halide, boronic ester, SnAP aldehyde)",
+          "SA Score, MW, salt-form complexity"
+        ],
+        "vendor_and_geopolitical_covariates": [
+          "Supplier Tier (Accelerated, Tier 1-5) and rolling 30/90/180-day compliance rate",
+          "Vendor-level shared frailty random effect gamma_v",
+          "Origin logistics corridor (UA-Kyiv, CN-Shanghai, IN, EU, US) + rolling 14-day customs delay variance",
+          "HS-code precursor / hazmat flag and regional holiday calendar (e.g., Lunar New Year)"
+        ]
+      },
+      "datasets_for_prototyping_and_calibration": {
+        "public_structural_and_churn": [
+          "eMolecules public monthly dumps (https://downloads.emolecules.com/free/YYYY-MM-01/): consecutive snapshots of version.smi.gz, version_incremental.sdf.gz, and version_deleted.txt.gz to measure real empirical monthly SKU churn by structural class",
+          "ZINC20 / ZINC22 purchasable building-block tranche availability deltas"
+        ],
+        "calibrated_synthetic_telemetry": "Competing-risks survival simulator calibrated to eMolecules' published 6-level Supplier Tier windows (1-2d, 1-5d, 10d, 4wk, 12wk) and empirical Ukraine/China corridor disruption regimes"
+      },
+      "single_pc_training_specs": {
+        "hardware": "Single workstation: 8-16 CPU cores, 16-32 GB RAM (optional single 8 GB GPU for DeepHit; CPU-only LightGBM Cox-Time runs in <3 min)",
+        "python_stack": [
+          "rdkit",
+          "lightgbm",
+          "pycox / torch (DeepHit, CoxTime)",
+          "scikit-survival",
+          "numpy",
+          "scipy"
+        ],
+        "training_runtime": "2-8 minutes for 500,000 simulated/historical order-SKU survival records; <0.5 ms inference per SKU for live PunchOut cart scoring"
+      },
+      "evaluation_metrics": [
+        "Time-dependent Concordance Index (C^td-index) across days t=1..30",
+        "Integrated Brier Score (IBS) for competing risk K=1 (Stockout)",
+        "Empirical conformal coverage of lower stockout-time bound L_hat_alpha vs target 1-alpha",
+        "Precision@K for pre-PO phantom-inventory quarantine (Zendesk ticket avoidance rate)"
+      ],
+      "three_minute_visual_demo_for_lester": {
+        "title": "The 30-Day Decay Radar: Live Phantom-Inventory Heatmap",
+        "narrative": "Load a real 200-SKU PunchOut cart on Day 21 after the monthly ePLUS refresh. Show a side-by-side timeline: (Left) Static catalog shows 100% 'In Stock', resulting in 8 surprise NetSuite backorders; (Right) PhantomHazard-CP displays per-SKU 30-day survival curves with conformalized lower bounds, flagging the 9 riskiest Tier-2 Ukraine/China SKUs in red BEFORE PO submission and auto-triggering proactive vendor verification."
+      }
+    },
+    {
+      "id": "SC-ML-02",
+      "name": "PlateShield-CP: Conformal 96/384-Well SAR Plate Completion Guarantee & Chemistry-Aware Backup-Synthon Router",
+      "executive_kpi_alignment": [
+        "Directly solves Dr. Marrison's Evotec/eMolecules parallel-synthesis pain point: preventing 2-3 missing building blocks from stalling an entire 96- or 384-well Echo acoustic plate at Newark, DE or Zoetermeer, NL",
+        "Mathematically guarantees >=95% on-time plate completion even under non-stationary Ukraine/China customs shocks",
+        "Preserves medicinal chemistry SAR integrity via SMARTS-constrained bioisostere/backup-synthon retrieval"
+      ],
+      "problem_formulation": {
+        "paradigm": "Adaptive Conformalized Quantile Regression (ACI-CQR) + Order-Statistic Risk Budgeting + Chemistry-Constrained Bioisostere Retrieval",
+        "exact_math": {
+          "weakest_link_plate_collapse": "P_indep(Complete) = (1 - p)^N; for N=96 and p=0.03, P_complete = 5.37%; for N=384 and p=0.01, P_complete = 2.11%",
+          "correlated_corridor_shock_copula": "U_i = sqrt(rho_{r(i)}) * Z_{r(i)} + sqrt(1 - rho_{r(i)}) * eps_i < Phi^{-1}(p_i), capturing simultaneous Kyiv or Shanghai corridor delays",
+          "cqr_upper_lead_time_bound": "Romano et al. (NeurIPS 2019): U_hat(x) = q_hat_{1-alpha}(x) + Quantile_{(1-alpha)(1+1/n_cal)}({T_j - q_hat_{1-alpha}(x_j)})",
+          "aci_online_shift_adaptation": "Gibbs & Candès (NeurIPS 2021): alpha_{t+1} = alpha_t + gamma * (alpha_target - I{T_t > U_hat_t(x_t)})",
+          "plate_risk_budget": "Allocate well budgets alpha_i > 0 with sum_{i=1}^{N} alpha_i <= Delta (e.g., Delta=0.05) so P(max_{i=1..N} T_i <= T_deadline) >= 1 - Delta",
+          "chemistry_aware_backup_score": "S_chem(b, b') = w1*T_ECFP4(b,b') + w2*T_FeatMorgan(b,b') + w3*cos(z_GNN(b), z_GNN(b')) - w4*Delta_physchem(b,b') - lambda_corr*I{corridor(v')==corridor(v)}, subject to exact reactive SMARTS preservation and zero orthogonal functional-group clashes"
+        }
+      },
+      "input_features_mapped_to_emolecules_schema": {
+        "plate_and_structure_inputs": [
+          "96- or 384-well SMILES list + target parallel reaction template (e.g., amide coupling, Suzuki, reductive amination, Synple cartridge class)",
+          "RDKit Morgan ECFP4 (2048-bit) and FeatMorgan pharmacophore fingerprints",
+          "Physicochemical descriptors: MW, cLogP, TPSA, HBD, HBA, RotBonds",
+          "ChEMBL Matched Molecular Pair (MMP) bioisostere GNN embeddings"
+        ],
+        "supply_chain_inputs": [
+          "Supplier Tier, origin corridor, historical lead-time quantiles, and real-time ACI alpha_t state per corridor",
+          "Accelerated / Tier 1 candidate backup pool (US Newark/Essentials & EU Zoetermeer stock)"
+        ]
+      },
+      "datasets_for_prototyping_and_calibration": {
+        "public_chemical_datasets": [
+          "eMolecules free building-block subset (downloads.emolecules.com/free/YYYY-MM-01/version.smi.gz, filtered MW <= 300 Da)",
+          "ZINC20 / ChEMBL commercial building blocks + ChEMBL MMPdb bioisostere pairs for GNN/fingerprint similarity calibration"
+        ],
+        "calibrated_synthetic_telemetry": "Correlated Gaussian-copula vendor shock & non-stationary corridor lead-time stream (pre-shock vs. sudden +7d Ukraine/China customs disruption)"
+      },
+      "single_pc_training_specs": {
+        "hardware": "Single workstation: 8 CPU cores, 16 GB RAM (FAISS/RDKit bulk Tanimoto + LightGBM CQR run entirely on CPU)",
+        "python_stack": [
+          "rdkit",
+          "lightgbm",
+          "numpy",
+          "scipy",
+          "scikit-learn",
+          "faiss-cpu (optional for >500k BB retrieval)"
+        ],
+        "training_runtime": "<2 minutes to train CQR lead-time quantiles and index 50,000 Tier-1 backup BBs; <150 ms to shield and route an entire 96-well plate"
+      },
+      "evaluation_metrics": [
+        "96-well and 384-well 100% on-time plate completion rate (Before vs. After PlateShield-CP)",
+        "Plate makespan P50 / P95 / P99 (business days)",
+        "Post-shock rolling empirical coverage of ACI-CQR vs. static CQR and uncalibrated quantile regression",
+        "Backup-synthon chemical fidelity: % exact SMARTS preservation, median ECFP4/FeatMorgan Tanimoto, and % passing |Delta MW|<=30, |Delta cLogP|<=0.5"
+      ],
+      "three_minute_visual_demo_for_lester": {
+        "title": "96-Well Echo Plate Rescue Simulator",
+        "narrative": "Display a live 8x12 96-well plate grid. Click 'Simulate Month-End Order + Kyiv/Shanghai Delay': 4 wells turn red, stalling the entire Echo plating run at Newark, DE (on-time plate probability collapses to 5.4%). Toggle 'Activate PlateShield-CP': ACI-CQR tightens lead-time bounds in real time, flags the 4 vulnerable wells pre-PO, and displays 2D RDKit structure cards of corridor-decorrelated Tier-1 US/EU bioisostere backups (exact same reactive amine/boronic acid handle, Tanimoto 0.65-0.82), lifting on-time plate completion to 97.2%."
+      }
+    },
+    {
+      "id": "SC-ML-03",
+      "name": "BundleOpt-QC: Monotonic Pricing-Curve QA, CVaR Multi-Vendor PO Optimizer & Structured CoA/QC Anomaly Triage",
+      "executive_kpi_alignment": [
+        "Eliminates monthly vendor SDF pricing typos/inversions across 76M-83M+ SKUs before ePLUS/PunchOut publication",
+        "Optimizes NetSuite single-PO splitting across overlapping multi-vendor SKUs to jointly minimize chemical spend, hazmat/customs fees, Zendesk triage cost, and tail plate-delay risk (CVaR)",
+        "Automates CoA/LC-MS/NMR exception triage so Chemistry Services focuses only on the highest-risk 5-10% of incoming lots"
+      ],
+      "problem_formulation": {
+        "paradigm": "Monotonic Quantile GBDT Anomaly Detection + Stochastic CVaR Mixed-Integer Linear Programming (MILP) + Structured Isolation Forest/GBDT QC Triage",
+        "exact_math": {
+          "monotonic_pack_size_pricing": "log P_{v,s}(q) = alpha_s + beta_s * log(q) + g_theta(x_chem, tier_v, purity_v) + eps, with hard monotonic constraint d(log P_hat)/d(log q) >= 0 and conformal anomaly band [Q_0.05, Q_0.95]",
+          "cvar_bundle_milp": "min_{x,y,eta,xi} sum_{i,v} c_{i,v} x_{i,v} + sum_v F_v y_v + c_triage * sum_{i,v} F_1_hat(t|x_{i,v}) x_{i,v} + lambda_risk * (eta + (1/((1-beta)*S)) * sum_{s=1}^S xi_s), s.t. sum_v x_{i,v}=1, x_{i,v}<=y_v, xi_s >= max_i(T_{i,v}^{(s)} x_{i,v}) - eta, xi_s >= 0",
+          "structured_coa_qc_anomaly": "Calibrated anomaly score A(lot) = alpha*IF_score(z_lot) + (1-alpha)*P_LGBM(QC_fail | z_lot) over deterministic spectral/CoA features (exact mass delta, UV purity, salt stoichiometry, vendor QC fail history)"
+        }
+      },
+      "input_features_mapped_to_emolecules_schema": {
+        "pricing_and_bundle_fields": [
+          "EMOL_PARENT_ID overlapping vendor matrix (Catalog Number, Price, Currency, Quantity in mg/g, Purity, Supplier Tier)",
+          "Per-vendor shipping, hazmat, and customs brokerage fixed fees F_v",
+          "Scenario lead-time samples T_{i,v}^{(s)} from SC-ML-02 and stockout probabilities F_1_hat from SC-ML-01"
+        ],
+        "coa_qc_fields": [
+          "Reported CoA purity (%) vs. threshold",
+          "Observed LC/MS m/z minus RDKit exact monoisotopic mass (Da)",
+          "Salt-form molecular weight discrepancy flag (EMOL_VERSION_ID vs EMOL_PARENT_ID)",
+          "Vendor historical LC/MS + NMR pass rate (400 MHz NMR spec [SECONDARY/UNVERIFIED] per #10; zero PDF-OCR, strictly structured LIMS/instrument telemetry)"
+        ]
+      },
+      "datasets_for_prototyping_and_calibration": {
+        "public_datasets": [
+          "Public building-block catalogs with multi-pack pricing tiers (e.g., ZINC20 / PubChem vendor-link / MolPort-style public pack-size distributions)",
+          "RDKit exact-mass & salt-stripping benchmark over eMolecules free version.smi.gz"
+        ],
+        "calibrated_synthetic_telemetry": "Synthetic multi-vendor overlapping SKU matrix (5-15 vendors per popular BB) with injected 1-3% realistic SDF pricing anomalies (10x decimal shifts, pack inversions) and synthetic CoA/LC-MS lot discrepancies"
+      },
+      "single_pc_training_specs": {
+        "hardware": "Single workstation: 4-8 CPU cores, 8-16 GB RAM (no GPU required)",
+        "python_stack": [
+          "lightgbm (monotone_constraints)",
+          "scipy.optimize.milp (HiGHS solver)",
+          "scikit-learn (IsolationForest, CalibratedClassifierCV)",
+          "rdkit",
+          "numpy"
+        ],
+        "training_runtime": "Monotonic LightGBM pricing QA trains in <2 min on 1M SKU-pack rows; CVaR MILP solves a 96-to-384-well multi-vendor cart to global optimality in <2 seconds via HiGHS"
+      },
+      "evaluation_metrics": [
+        "Pricing anomaly detection AUPRC & Precision@1% on injected 10x typos and pack-size inversions",
+        "Total landed cost + CVaR_0.95 plate makespan reduction vs. greedy cheapest-SKU and single-vendor heuristics",
+        "CoA/QC triage recall of true bad lots at 80-90% automated clean-lot clearance rate"
+      ],
+      "three_minute_visual_demo_for_lester": {
+        "title": "NetSuite Smart PO Splitter & Monthly SDF Price-Glitch Catcher",
+        "narrative": "Upload a simulated 96-compound PunchOut cart with 8 overlapping global vendors. Show Greedy Cheapest-SKU splitting into 19 vendors ($2,400 shipping/customs fees, 28-day P95 makespan, 3 high-risk stockouts) vs. BundleOpt-QC consolidating into 4 optimal vendors in 1.1 seconds (cutting total landed cost by 18%, cutting P95 makespan to 9 days, and auto-quarantining 2 vendor SDF pricing glitches before NetSuite PO creation)."
+      }
+    }
+  ]
+}

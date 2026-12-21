@@ -1,0 +1,44 @@
+{
+  "experiment": "exp06_dmso_cryo_precipitation",
+  "aqsoldb_cqr_and_emolecules_screen": {
+    "dataset": "AqSolDB (Harvard Dataverse 3407241, Sorkun et al. Sci. Data 2019)",
+    "n_valid_molecules": 9792,
+    "n_train_murcko": 6664,
+    "n_cal_murcko": 1469,
+    "n_test_murcko": 1659,
+    "point_pred_test_mae_logS": 0.7907,
+    "point_pred_test_r2": 0.7992,
+    "alpha": 0.1,
+    "uncalibrated_qr_coverage": 0.8198,
+    "cqr_empirical_coverage": 0.9247,
+    "cqr_mean_width_logS": 3.916,
+    "precipitation_risk_logS_lt_minus4": {
+      "test_prevalence": 0.3924,
+      "roc_auc": 0.9408,
+      "pr_auc": 0.9103,
+      "point_pred_recall": 0.7665,
+      "point_pred_flag_rate": 0.3514,
+      "cqr_lower_bound_recall": 0.9985,
+      "cqr_lower_bound_flag_rate": 0.7131
+    },
+    "emolecules_5000_prospective_echo_screen": {
+      "n_catalog_compounds": 5000,
+      "predicted_high_risk_point_lt_minus4_pct": 61.84,
+      "predicted_high_risk_cqr_lower_lt_minus4_pct": 90.34,
+      "predicted_severe_insoluble_point_lt_minus5_pct": 23.56,
+      "median_predicted_logS": -4.329,
+      "mean_cqr_uncertainty_width_logS": 4.004
+    }
+  },
+  "real_dmso_precipitation_benchmark": {
+    "dataset": "Real Experimental DMSO Fragment Precipitation (Zenodo 10.5281/zenodo.4767511)",
+    "n_molecules": 788,
+    "precipitation_prevalence_1mM": 0.1332,
+    "n_train_murcko": 644,
+    "n_test_murcko": 144,
+    "test_precip_count": 38,
+    "murcko_split_roc_auc": 0.8145,
+    "murcko_split_pr_auc": 0.7378
+  },
+  "runtime_sec": 23.79
+}

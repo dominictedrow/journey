@@ -22,3 +22,10 @@ Vibe_models/cnn_2/checkpoints/
 
 # nano-gpt tokenized data (train.bin ~18GB)
 Manual_models/nano-gpt_manual/*.bin
+
+# emolecules datasets (USPTO-50K etc.)
+emolecules/Graphormer/data/
+
+# tool caches (.gstack holds a browser profile with cookies)
+.gstack/
+.impeccable/

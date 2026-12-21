@@ -1,0 +1,62 @@
+
+== ETHUSD: 2021-01-01 06:00:00+00:00 -> 2025-09-30 23:57:00+00:00 (2,496,598 1m bars, 499,320 5m rows), holdout sealed from 2025-10-01
+  rev01            events= 54,659 labelled= 53,400 gross=-0.014 net=-2.855 t= -1.72  [built 3.1s]
+  rev01_lb10       events= 35,865 labelled= 34,279 gross=+0.019 net=-3.766 t= +0.57  [built 3.2s]
+  rev01_lb40       events= 64,293 labelled= 63,496 gross=-0.018 net=-2.111 t= +0.96  [built 3.1s]
+  rev01_z1.5       events=128,123 labelled=125,051 gross=-0.008 net=-2.829 t= -1.67  [built 3.6s]
+  rev01_z2.5       events= 18,808 labelled= 18,420 gross=-0.018 net=-2.850 t= -0.56  [built 2.6s]
+  rev01_15m        events= 18,817 labelled= 18,676 gross=-0.020 net=-1.764 t= +1.30  [built 1.4s]
+  rev01_vwap       events= 63,531 labelled= 61,699 gross=-0.007 net=-2.998 t= +0.24  [built 3.0s]
+  jt01             events= 82,834 labelled= 67,836 gross=-0.002 net=-5.022 t= +0.44  [built 15.7s]
+  jt01_zone0.15    events= 59,094 labelled= 49,432 gross=-0.001 net=-4.893 t= +1.06  [built 15.2s]
+  jt01_zone0.35    events=104,570 labelled= 84,661 gross=+0.004 net=-5.095 t= +0.39  [built 16.1s]
+  jt01_swing2      events= 88,695 labelled= 75,969 gross=+0.010 net=-4.974 t= +0.98  [built 15.8s]
+  jt01_swing4      events= 78,101 labelled= 62,120 gross=-0.005 net=-5.085 t= +0.27  [built 15.6s]
+  jt02             events=    640 labelled=    640 gross=+0.006 net=-1.702 t= +0.39  [built 2.8s]
+  jt02_pivot2      events=    723 labelled=    722 gross=+0.043 net=-1.685 t= +1.08  [built 2.8s]
+  jt02_pivot4      events=    551 labelled=    549 gross=+0.049 net=-1.491 t= +1.91  [built 2.8s]
+  jt03             events= 21,096 labelled= 18,883 gross=+0.040 net=-5.216 t= +0.39  [built 11.7s]
+  jt03_clean1      events= 26,468 labelled= 24,078 gross=+0.038 net=-4.911 t= -0.13  [built 11.9s]
+  jt03_clean3      events= 15,167 labelled= 13,292 gross=+0.063 net=-5.538 t= +1.00  [built 11.9s]
+  trend02          events= 76,584 labelled= 76,584 gross=+0.002 net=-0.160 t=-10.50  [built 1.8s]
+  trend02_15m      events=166,408 labelled=166,404 gross=+0.001 net=-0.677 t= +0.60  [built 2.6s]
+  trend02_60m      events=166,312 labelled=166,308 gross=+0.000 net=-0.339 t= +0.18  [built 2.7s]
+  trend02_4h       events=165,928 labelled=165,924 gross=+0.000 net=-0.169 t= +0.36  [built 2.6s]
+  tsm01_L1         events=     54 labelled=     54 gross=-0.024 net=-0.041 t= -0.45  [built 0.5s]
+  tsm01_L3         events=     54 labelled=     54 gross=+0.041 net=+0.024 t= +0.83  [built 0.5s]
+  tsm01_L12        events=     48 labelled=     48 gross=+0.003 net=-0.015 t= +0.05  [built 0.5s]
+  random_s7        events=  2,099 labelled=  2,099 gross=-0.000 net=-0.629 t= -0.11  [built 1.3s]
+  random_s11       events=  2,103 labelled=  2,103 gross=+0.002 net=-0.627 t= +0.53  [built 1.3s]
+  fold 0 train<2024-01-01: ['trend02', 'rev01_z1.5', 'rev01_lb10', 'jt02_pivot4', 'jt02_pivot2', 'rev01_vwap', 'jt03_clean1', 'jt01_zone0.15', 'jt02', 'random_s7', 'random_s11']
+  fold 1 train<2024-05-07: ['trend02', 'rev01', 'jt02_pivot4', 'rev01_lb10', 'jt02_pivot2', 'rev01_vwap', 'jt01_zone0.15', 'jt03_clean3', 'random_s7', 'random_s11', 'jt02']
+  fold 2 train<2024-09-12: ['trend02', 'rev01', 'jt02_pivot4', 'jt02_pivot2', 'rev01_lb10', 'jt01_zone0.15', 'jt03_clean3', 'random_s7', 'rev01_vwap', 'jt02', 'random_s11']
+  fold 3 train<2025-01-18: ['trend02', 'rev01', 'jt02_pivot4', 'jt02_pivot2', 'jt01_zone0.15', 'jt03_clean3', 'random_s11', 'rev01_lb10', 'jt02', 'random_s7', 'rev01_vwap']
+  fold 4 train<2025-05-26: ['trend02', 'jt02_pivot4', 'rev01', 'jt02_pivot2', 'jt01_zone0.15', 'jt03_clean3', 'random_s7', 'random_s11', 'jt02', 'rev01_lb10', 'rev01_vwap']
+                  mode  events       n  days          t mean_gross_r mean_net_r folds_kept
+rev01            rev01   54659   53400  1734  -1.716357     -0.01367  -2.854891          4
+rev01_lb10       rev01   35865   34279  1734   0.569982     0.018776  -3.766399          5
+rev01_lb40       rev01   64293   63496  1733   0.955907      -0.0181  -2.110677          0
+rev01_z1.5       rev01  128123  125051  1734  -1.668154    -0.007567  -2.828921          1
+rev01_z2.5       rev01   18808   18420  1734  -0.563005    -0.017519  -2.849702          0
+rev01_15m        rev01   18817   18676  1732   1.297202    -0.020217  -1.763559          0
+rev01_vwap       rev01   63531   61699  1734   0.243813    -0.006526  -2.997558          5
+jt01              jt01   82834   67836  1709    0.43507    -0.001811  -5.022295          0
+jt01_zone0.15     jt01   59094   49432  1698   1.062373    -0.000986  -4.893278          5
+jt01_zone0.35     jt01  104570   84661  1713   0.387404     0.004126  -5.095155          0
+jt01_swing2       jt01   88695   75969  1713   0.984387     0.010073  -4.974328          0
+jt01_swing4       jt01   78101   62120  1710    0.26692    -0.005494  -5.084788          0
+jt02              jt02     640     640   541   0.388495     0.005942   -1.70182          5
+jt02_pivot2       jt02     723     722   592   1.079553     0.043486  -1.684856          5
+jt02_pivot4       jt02     551     549   462   1.914063     0.049173  -1.491449          5
+jt03              jt03   21096   18883  1655   0.391893     0.039941  -5.216004          0
+jt03_clean1       jt03   26468   24078  1663  -0.134029     0.038075  -4.911014          1
+jt03_clean3       jt03   15167   13292  1622   0.999623     0.063092  -5.537568          4
+trend02        trend02   76584   76584  1644 -10.495225     0.001666  -0.159779          5
+trend02_15m    trend02  166408  166404  1734   0.598338     0.001273  -0.677333          0
+trend02_60m    trend02  166312  166308  1733   0.176859     0.000214  -0.338787          0
+trend02_4h     trend02  165928  165924  1729     0.3582     0.000216  -0.169377          0
+tsm01_L1         tsm01      54      54    54  -0.453473    -0.024187  -0.041241          0
+tsm01_L3         tsm01      54      54    54   0.827967     0.041093    0.02404          0
+tsm01_L12        tsm01      48      48    48   0.047671      0.00263  -0.015459          0
+random_s7       random    2099    2099  1244  -0.106279    -0.000124  -0.629219          5
+random_s11      random    2103    2103  1257    0.52637     0.001827  -0.626616          5

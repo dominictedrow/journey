@@ -1,0 +1,18 @@
+wrote ..\data\cache\EURUSD_1m.parquet: {'symbol': 'EURUSD', 'source_file': 'EURUSD.csv', 'source_sha256': 'adc2f7b2f7977aa903ccf7b67544b5f1c33c7b73fb650791c47c2da8370b3982', 'rows': 8766721, 'first': '2003-05-05T18:00:00+00:00', 'last': '2026-10-27T18:59:00+00:00', 'timezone': 'UTC (verified)', 'bar_label': 'start (assumed)'}
+wrote ..\data\cache\USA500IDXUSD_1m.parquet: {'symbol': 'USA500IDXUSD', 'source_file': 'USA500IDXUSD.csv', 'source_sha256': 'ab3e171ad99f75d1eb49a191251202ee29beb2021daa8d1807d60277b7d80fa5', 'rows': 4133628, 'first': '2011-09-19T18:00:00+00:00', 'last': '2026-10-27T18:59:00+00:00', 'timezone': 'UTC (verified)', 'bar_label': 'start (assumed)'}
+Traceback (most recent call last):
+  File "<frozen runpy>", line 203, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "C:\Users\blazi\AI_projects\trade\trader\src\trader\cli.py", line 66, in <module>
+    main()
+    ~~~~^^
+  File "C:\Users\blazi\AI_projects\trade\trader\src\trader\cli.py", line 57, in main
+    args.out.write_text("\n".join(parts))
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+  File "C:\Python314\Lib\pathlib\__init__.py", line 810, in write_text
+    return f.write(data)
+           ~~~~~~~^^^^^^
+  File "C:\Python314\Lib\encodings\cp1252.py", line 19, in encode
+    return codecs.charmap_encode(input,self.errors,encoding_table)[0]
+           ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+UnicodeEncodeError: 'charmap' codec can't encode character '\u2192' in position 132: character maps to <undefined>
