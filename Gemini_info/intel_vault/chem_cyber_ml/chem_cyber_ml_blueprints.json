@@ -1,0 +1,233 @@
+{
+  "metadata": {
+    "agent": "@chem_cyber_ml",
+    "wave": 2,
+    "target_company": "eMolecules, Inc.",
+    "focus": "Chemistry-Native Pure-ML Cybersecurity & Biosecurity Architectures",
+    "exclusions": [
+      "Generic enterprise IT firewalls / WAF / SIEM (handled by 3rd parties)",
+      "Actionable hazardous chemical synthesis recipes (strictly defensive compliance using benign proxy benchmarks)"
+    ],
+    "stakeholders": [
+      "Dr. Niko Gubernator (CEO & President)",
+      "Gorden Cheng (VP, IT & Security)",
+      "Craig A. James (Co-Founder & CTO)",
+      "Kuldeep Jariwala (Director, Software & Data Engineering)",
+      "Dr. Lester Marrison (SVP of Operations)"
+    ]
+  },
+  "blueprints": [
+    {
+      "id": "CHEM_CYBER_01",
+      "name": "ChemChaff-DP",
+      "full_title": "Adversarial Decoy-Order Generator & Graph-DP Procurement Shield against SAR/Target Inference",
+      "threat_model": "SAR & Drug-Target Inference Attacks via k-split building-block RFQs, Synple cartridge co-orders, and multi-tenant substructure query logs",
+      "novelty_vs_existing": "Extends beyond cryptographic in-silico search (Shimizu et al.) and federated QSAR training (MELLODDY, JCIM 2023) to protect physical multi-vendor procurement where external suppliers must receive real SKU orders.",
+      "architecture": {
+        "components": [
+          {
+            "name": "Adversarial Target-Inference Surrogate (P_phi)",
+            "type": "GINEConv Graph Neural Network + DeepSets Permutation-Invariant Basket Pooling",
+            "input": "Set of molecular graphs B = {G_1, ..., G_k} + optional Synple cartridge reaction-class token c_r",
+            "output": "Posterior distribution P_phi(Y | B) over C = 100-500 ChEMBL protein target classes"
+          },
+          {
+            "name": "Constrained Decoy-Order Selector (pi_theta)",
+            "type": "Contextual Bandit / Differentiable Gumbel-Softmax Selector over Tier-1 In-Stock Candidate Pool",
+            "input": "True order basket B_true, surrogate gradient/entropy signal, candidate Tier-1 BB catalog with USD price vector",
+            "output": "Decoy subset B_decoy of size m minimizing max_y P_phi(y | B_true U B_decoy) subject to cost <= beta_max"
+          },
+          {
+            "name": "Query-Log Graph-DP & LSH-PSI Availability Module",
+            "type": "MinHash LSH over 2048-bit Morgan Fingerprints + (epsilon, delta)-Local Differential Privacy Randomized Response",
+            "input": "Client private portal / AI-partner availability query",
+            "output": "Zero-plaintext-SMILES availability check against PostgreSQL ePlus index"
+          }
+        ],
+        "math_and_loss_functions": {
+          "surrogate_loss": "L_adv(phi) = -E_{(B, y) ~ D_ChEMBL} [ log P_phi(y | B) ]  (multi-class cross-entropy over BRICS-fragmented active ligands)",
+          "decoy_objective": "max_{B_decoy, |B_decoy| <= m}  H( P_phi(Y | B_true U B_decoy) ) - lambda_cost * sum_{d in B_decoy} Price(d) - lambda_div * max_{d in B_decoy} Tanimoto(d, B_true)",
+          "entropy_definition": "H(P) = -sum_{c=1}^C P(Y=c | B_obs) log_2 P(Y=c | B_obs)",
+          "privacy_guarantee_query_layer": "P[M(q) = s] <= exp(epsilon) * P[M(q') = s] + delta  for neighboring query fingerprint buckets q, q' differing in 1 substructure bit"
+        }
+      },
+      "public_datasets": [
+        {
+          "name": "ChEMBL 34",
+          "url": "https://www.ebi.ac.uk/chembl/",
+          "usage": "Target-annotated bioactive ligands (pChEMBL >= 6.0) decomposed via RDKit BRICS into k-split building blocks"
+        },
+        {
+          "name": "BindingDB",
+          "url": "https://www.bindingdb.org/",
+          "usage": "External validation set for cross-database target-inference generalization"
+        },
+        {
+          "name": "eMolecules Free Version Dump (version.smi.gz) / ZINC20",
+          "url": "https://downloads.emolecules.com/",
+          "usage": "Background candidate pool of realistic purchasable building blocks for decoy selection"
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "1x NVIDIA RTX 3060/4090 (12-24 GB VRAM) or 8-core CPU fallback",
+        "parameter_count": "~1.8M parameters (4-layer GINEConv, hidden_dim=256 + DeepSets head)",
+        "training_data_scale": "50,000-150,000 BRICS-fragmented ligands across 50-100 targets",
+        "estimated_train_time": "15-40 minutes on single GPU (~2 hours on CPU)",
+        "inference_latency": "<15 ms per RFQ basket (including greedy/beam decoy selection over 5,000 Tier-1 candidates)"
+      },
+      "emolecules_integration": {
+        "stack_touchpoints": [
+          "Private Pharma Portals & cXML PunchOut (SAP Ariba, Coupa, JAGGAER)",
+          "Embedded AI Partner APIs (BIOPTIC, HITS.ai, Pharmacelera)",
+          "NetSuite PO Splitter -> CMS Hub Consolidation (Newark DE / Zoetermeer NL)"
+        ],
+        "business_value": "Premium 'Stealth-IP Shield' enterprise tier for Big Pharma and stealth AI biotechs; directly addresses CEO Niko Gubernator and VP IT/Security Gorden Cheng's IP-segregation mandate."
+      },
+      "three_minute_visual_demo": {
+        "title": "Live Stealth-RFQ Attack vs. ChemChaff-DP Shield",
+        "narrative": "Split-screen web app: Left panel shows a real 3-building-block RFQ for a kinase-like scaffold; an adversarial GNN immediately infers the hidden protein target with >75% confidence. Right panel clicks 'Enable ChemChaff-DP ($40 budget)'; 2 low-cost Tier-1 decoy building blocks are injected, collapsing attacker confidence to uniform noise (<15%) while preserving 100% of the client's true synthesis cart."
+      }
+    },
+    {
+      "id": "CHEM_CYBER_02",
+      "name": "RetroReach-GNN",
+      "full_title": "Multi-Step Reaction-Reachability & Structural-Camouflage Screening Engine with Conformal Risk Control",
+      "threat_model": "Multi-step dual-use and illicit precursor evasion across co-ordered building blocks + Synple automated synthesis cartridges (1-2 reaction hops & protecting-group camouflage)",
+      "novelty_vs_existing": "Complements deterministic single-molecule rule engines like Scitegrity Controlled Substances Squared (CS2) and ExpediChem (HS-code/customs rules) by adding basket-level 1-to-2-hop retrosynthetic reachability, multi-order precursor smurfing detection, protecting-group unmasking, and distribution-free conformal false-positive bounds.",
+      "architecture": {
+        "components": [
+          {
+            "name": "Tier-0 Deterministic Compliance Filter",
+            "type": "Exact InChIKey / SMARTS / Scitegrity CS2 API Fast-Path",
+            "input": "Individual ordered molecules",
+            "output": "100% auditable legal block/flag for explicitly scheduled substances"
+          },
+          {
+            "name": "Reaction-Aware Molecular Graph Encoder (f_psi)",
+            "type": "4-Layer GINEConv GNN with Bond-Order & Functional-Group Attention",
+            "input": "Molecular graph G of each building block in an account's 60-day sliding order window",
+            "output": "d=256 reaction-reachability embedding z_i"
+          },
+          {
+            "name": "Cartridge-Conditioned Basket Aggregator (g_omega)",
+            "type": "Cross-Attention Transformer over {z_1, ..., z_k} conditioned on Synple cartridge reaction-class embeddings {e_c1, ..., e_cr}",
+            "input": "Building-block embeddings + ordered Synple cartridge SKUs (e.g., amide, reductive amination, Boc deprotection)",
+            "output": "Predicted 1-hop and 2-hop reachable product-space centroid z_reach(B_t)"
+          },
+          {
+            "name": "Conformal Risk Calibration Gate",
+            "type": "Split Conformal Prediction over non-conformity scores s_i = max_{w in W} sim(z_reach(B_i), z_w)",
+            "input": "Calibration set of N_cal benign medicinal chemistry order baskets",
+            "output": "Threshold q_{1-alpha} guaranteeing P(FalseAlert | BenignOrder) <= alpha (e.g., alpha = 0.01)"
+          }
+        ],
+        "math_and_loss_functions": {
+          "contrastive_reachability_loss": "L_reach = -log( exp(sim(g_omega(B_pos, c), f_psi(P_target)) / tau) / [ exp(sim(g_omega(B_pos, c), f_psi(P_target)) / tau) + sum_{j=1}^K exp(sim(g_omega(B_pos, c), f_psi(P_neg_j)) / tau) ] )",
+          "camouflage_unmasking_loss": "L_mask = || f_psi(G_protected) + h_deprot(c_deprot) - f_psi(G_unmasked) ||_2^2",
+          "total_loss": "L_total = L_reach + lambda_mask * L_mask",
+          "conformal_threshold": "q_{1-alpha} = Quantile_{ceil((N_cal + 1)*(1 - alpha)) / N_cal}( { s_1, ..., s_{N_cal} } )"
+        }
+      },
+      "public_datasets": [
+        {
+          "name": "Open Reaction Database (ORD) / USPTO-MIT",
+          "url": "https://open-reaction-database.org/",
+          "usage": "Benign general organic reaction pairs (1-hop & chained 2-hop) + protecting-group deprotection reactions for self-supervised reachability pretraining"
+        },
+        {
+          "name": "ChEMBL 34 Approved Drugs (Benign Watchlist Proxy)",
+          "url": "https://www.ebi.ac.uk/chembl/",
+          "usage": "50 benign FDA-approved drugs used strictly as a safe proxy watchlist for empirical evaluation (zero hazardous/controlled synthesis pathways)"
+        },
+        {
+          "name": "OPCW / Australia Group / DEA Regulatory Schema References",
+          "url": "https://www.opcw.org/chemical-weapons-convention/annexes/annex-chemicals",
+          "usage": "High-level regulatory compliance taxonomy for production deployment by authorized compliance officers"
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "1x NVIDIA RTX 3060/4090 (12-24 GB VRAM) or CPU fallback for fingerprint-MLP prototype",
+        "parameter_count": "~3.2M parameters (GINEConv encoder + 2-layer Cross-Attention aggregator)",
+        "training_data_scale": "480,000 USPTO-MIT benign reactions + 50,000 synthetic protecting-group pairs",
+        "estimated_train_time": "1.5-3 hours on single RTX 4090 (10 minutes for Wave 3 RDKit fingerprint-Siamese prototype)",
+        "inference_latency": "<5 ms per order basket against 10,000-entry watchlist via FAISS inner-product index"
+      },
+      "emolecules_integration": {
+        "stack_touchpoints": [
+          "NetSuite Order Validation Hook (pre-PO release)",
+          "Synple 2 / Synple Unity Cartridge Ordering Pipeline (Zurich)",
+          "Zendesk Compliance Triage Queue (automated escalation with explainable reaction-hop attribution)"
+        ],
+        "business_value": "Positions eMolecules as the first 'Safe-by-Design' automated synthesis + marketplace platform ahead of tightening OPCW/NIST/US biosecurity screening mandates, without bogging down legitimate pharma orders with false positives."
+      },
+      "three_minute_visual_demo": {
+        "title": "Why Static Watchlists Miss 1-Hop & Boc-Camouflaged Orders (Benign Drug Proxy Demo)",
+        "narrative": "Using benign FDA-approved drugs (e.g., Ibuprofen / Imatinib) as a safe proxy watchlist: submit a 2-building-block + Synple cartridge basket. Show static exact/InChIKey/Tanimoto-0.85 screening flashing GREEN (0% detection), then toggle RetroReach-GNN which highlights the 1-hop reaction reachability bridge in RED with a calibrated conformal p-value < 0.005."
+      }
+    },
+    {
+      "id": "CHEM_CYBER_03",
+      "name": "CatGuard-GNN",
+      "full_title": "Standardization-Invariant Graph & Heterogeneous Vendor-SKU Anomaly Detector for Monthly 76M-83M Catalog Merges",
+      "threat_model": "Catalog poisoning, tautomer/salt/stereochemistry spoofing, CAS/MFCD mismatch injection, and phantom stock inflation across 210-350+ external suppliers",
+      "novelty_vs_existing": "Goes beyond deterministic Open Babel / Pipeline Pilot / RDKit MolStandardize rules by jointly modeling structural canonicalization invariance AND cross-vendor commercial metadata graphs (price, pack size, stock jumps, historical backorder/QC failure rates).",
+      "architecture": {
+        "components": [
+          {
+            "name": "Standardization-Invariant Structural Siamese GNN (E_struct)",
+            "type": "MPNN trained with SimCLR/NT-Xent contrastive invariance across tautomer, salt, and SMILES-order views + explicit chiral parity head",
+            "input": "Raw vendor 2D SDF graph (with wedge/hash parity tags) + RDKit MolStandardize canonical view",
+            "output": "Connectivity-invariant embedding u_conn, stereo-sensitive embedding u_stereo, and collision risk flag"
+          },
+          {
+            "name": "Heterogeneous Vendor-SKU-Parent Temporal Graph Detector (E_graph)",
+            "type": "2-Layer Relational GraphSAGE over tripartite graph (Vendor <-> SKU <-> EMOL_PARENT_ID) + DeepSVDD Anomaly Head",
+            "input": "Monthly SDF delta features: log-price z-score vs. parent peers, $/mmol curve slope, stock-availability jump ratio, CAS/MFCD consensus agreement, historical NetSuite backorder & LC/MS QC failure rate",
+            "output": "Continuous spoofing/poisoning anomaly score a(v, s) in [0, 1] per incoming vendor SKU"
+          }
+        ],
+        "math_and_loss_functions": {
+          "structural_invariance_loss": "L_inv = -log( exp(sim(E_struct(G), E_struct(T(G))) / tau) / sum_{k != i} exp(sim(E_struct(G), E_struct(G_k)) / tau) )  where T(G) is a tautomer/salt view",
+          "deep_svdd_anomaly_loss": "L_svdd = (1/N) * sum_{i=1}^N || E_graph(x_i) - c_0 ||_2^2 + (lambda_w / 2) * || W ||_F^2",
+          "composite_spoof_score": "Score(v, s) = w_1 * || E_graph(x_{v,s}) - c_0 ||_2^2 + w_2 * I_stereo_mismatch(s, parent) + w_3 * I_cas_consensus_conflict(s, parent)"
+        }
+      },
+      "public_datasets": [
+        {
+          "name": "eMolecules Free Monthly Structural Dumps (version.smi.gz / version.sdf.gz)",
+          "url": "https://downloads.emolecules.com/",
+          "usage": "Real eMolecules parent/version structure hierarchy for tautomer, salt, and stereocenter collision benchmarking"
+        },
+        {
+          "name": "NCI Tautomer Database / Dhaked & Nicklaus (2024) Benchmarks",
+          "url": "https://pubs.acs.org/journal/jcisd8",
+          "usage": "Verified tautomeric conflict pairs for contrastive invariance training"
+        },
+        {
+          "name": "ZINC20 Catalog / Synthetic Multi-Vendor Metadata Calibration",
+          "url": "https://zinc20.docking.org/",
+          "usage": "Realistic vendor-count, pack-size, and tier-distribution calibration for phantom-stock and price-spoofing simulation"
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "1x NVIDIA RTX 3060/4090 (12-24 GB VRAM) or 8-core CPU (XGBoost/IsolationForest baseline)",
+        "parameter_count": "~1.2M parameters (Relational GraphSAGE + DeepSVDD)",
+        "training_data_scale": "100,000-500,000 parent-SKU edges across 200 simulated/public vendors",
+        "estimated_train_time": "20-45 minutes on single GPU (<5 minutes for Wave 3 RDKit + IsolationForest/GBDT benchmark)",
+        "inference_latency": "Batch-scalable to 80M SKUs in <2 hours on a single multi-core server prior to monthly PostgreSQL publish"
+      },
+      "emolecules_integration": {
+        "stack_touchpoints": [
+          "Monthly Vendor SDF Ingestion Pipeline (Craig James / Kuldeep Jariwala — Open Babel / PostgreSQL; Pipeline Pilot [SECONDARY/UNVERIFIED])",
+          "ePlus Monthly Bulk Release QA Gate",
+          "Newark DE & Zoetermeer NL LC/MS + NMR QC Feedback Loop"
+        ],
+        "business_value": "Eliminates silent catalog duplicates, blocks racemate/bait-and-switch vendor spoofing before POs are cut, and reduces manual NetSuite/Zendesk backorder triage for SVP Ops Lester Marrison."
+      },
+      "three_minute_visual_demo": {
+        "title": "Pre-Merge Quarantine Dashboard for Monthly 80M-SKU SDF Ingestion",
+        "narrative": "Upload a simulated vendor SDF batch containing hidden tautomer duplicates, stripped-stereo racemates priced 60% below market, and 10x phantom stock spikes. Watch naive SMILES/Open Babel ingestion let them slip into the catalog, while CatGuard-GNN quarantines the spoofed SKUs in real time with side-by-side 2D structure diff + peer-price anomaly plots."
+      }
+    }
+  ]
+}

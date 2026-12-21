@@ -1,0 +1,70 @@
+{
+  "experiment": "exp07_protac_bro5_chameleon",
+  "method": "Real RDKit ETKDGv3 + MMFF94 3D conformer ensembles (8 confs/PROTAC) on authentic Synple P001-P003 (CRBN-PEG) & P021-P022 (VHL-PEG) coupled to real eMolecules amine warheads",
+  "n_protacs_evaluated": 60,
+  "total_3d_conformers_generated": 480,
+  "aggregate_metrics": {
+    "mean_mw_da": 715.9,
+    "pct_bro5_mw_gt_500": 100.0,
+    "pct_violating_2d_synple_tpsa_gt_110": 100.0,
+    "pct_violating_2d_synple_logp_gt_45": 3.3,
+    "pct_violating_2d_synple_spe_any": 100.0,
+    "pct_of_2d_spe_violators_with_3d_chameleonic_folding": 63.3,
+    "mean_max_3d_imhbs": 1.7,
+    "mean_delta_rg_angstrom": 1.5,
+    "mean_3d_psa_shielding_angstrom2": 47.6
+  },
+  "per_cartridge_breakdown": {
+    "SYNPLE-P001_CRBN_PEG1": {
+      "n_protacs": 12,
+      "mean_mw": 612.1,
+      "mean_tpsa_2d": 184.6,
+      "mean_imhb_max": 1.75,
+      "mean_delta_rg_A": 1.52,
+      "mean_psa_shielding_A2": 49.0,
+      "pct_violating_2d_synple_spe": 100.0,
+      "pct_chameleonic_imhb_folding": 66.7
+    },
+    "SYNPLE-P002_CRBN_PEG2": {
+      "n_protacs": 12,
+      "mean_mw": 656.2,
+      "mean_tpsa_2d": 193.8,
+      "mean_imhb_max": 1.75,
+      "mean_delta_rg_A": 1.46,
+      "mean_psa_shielding_A2": 49.0,
+      "pct_violating_2d_synple_spe": 100.0,
+      "pct_chameleonic_imhb_folding": 66.7
+    },
+    "SYNPLE-P003_CRBN_PEG3": {
+      "n_protacs": 12,
+      "mean_mw": 700.2,
+      "mean_tpsa_2d": 203.1,
+      "mean_imhb_max": 1.75,
+      "mean_delta_rg_A": 1.93,
+      "mean_psa_shielding_A2": 49.0,
+      "pct_violating_2d_synple_spe": 100.0,
+      "pct_chameleonic_imhb_folding": 66.7
+    },
+    "SYNPLE-P021_VHL_PEG1": {
+      "n_protacs": 12,
+      "mean_mw": 783.4,
+      "mean_tpsa_2d": 200.7,
+      "mean_imhb_max": 1.58,
+      "mean_delta_rg_A": 1.23,
+      "mean_psa_shielding_A2": 44.3,
+      "pct_violating_2d_synple_spe": 100.0,
+      "pct_chameleonic_imhb_folding": 50.0
+    },
+    "SYNPLE-P022_VHL_PEG2": {
+      "n_protacs": 12,
+      "mean_mw": 827.5,
+      "mean_tpsa_2d": 209.9,
+      "mean_imhb_max": 1.67,
+      "mean_delta_rg_A": 1.33,
+      "mean_psa_shielding_A2": 46.7,
+      "pct_violating_2d_synple_spe": 100.0,
+      "pct_chameleonic_imhb_folding": 66.7
+    }
+  },
+  "runtime_sec": 34.55
+}

@@ -1,0 +1,47 @@
+# Cycle 2 Adversarial Red-Team Verdict: Research Audit, `exp06`–`exp10` Code Audit & `FRN-ML-01`..`06` Scoring
+
+**Agent:** `@verifier` (Red-Team Comp-Chem Critic & Quality Gatekeeper)  
+**Date:** 2026-12-19  
+**Gate Verdict:** **`CONDITIONAL_PASS_TO_EXPANSION_APPEND`** (Approve appending Cycle 2 research, all 6 untouched frontier blueprints `FRN-ML-01`..`06`, and `exp06`–`exp10` to `FINAL_DOSSIER_FOR_FOUNDER.md`, subject to the **5 Mandatory Cycle 2 Redline Disclosures** below).
+
+---
+
+## 1. Cycle 2 Research & Intelligence Audit
+
+| Agent / Deliverable | Verdict | Independent Spot-Check & Audit Findings |
+| :--- | :---: | :--- |
+| **`@patent_lit_miner`** ([patents_and_ip_landscape.md](file:///c:/Users/blazi/AI_projects/emolecules/intel_vault/patent_lit_miner/patents_and_ip_landscape.md), [academic_papers_and_posters.md](file:///c:/Users/blazi/AI_projects/emolecules/intel_vault/patent_lit_miner/academic_papers_and_posters.md)) | **PASS** | Independent USPTO/Justia web spot-checks **confirmed** both headline IP discoveries: (1) **`US12508566B2`** (*Apparatus and process for the automated chemical synthesis of compounds*, Bode/Wanner/Chen/Pattabiraman/Nichols, ETH Zurich assignee) is a granted US patent; (2) **`US20070016612A1`** (eMolecules / Craig James & Klaus Gubernator, *Molecular keyword indexing...*) is **inactive/abandoned**. Exact DOIs and primary metrics throughout. |
+| **`@customer_market_intel`** ([voice_of_customer_and_competitor_teardown.md](file:///c:/Users/blazi/AI_projects/emolecules/intel_vault/customer_market_intel/voice_of_customer_and_competitor_teardown.md), [github_and_public_datasets_audit.md](file:///c:/Users/blazi/AI_projects/emolecules/intel_vault/customer_market_intel/github_and_public_datasets_audit.md)) | **PASS** | Exemplary epistemic tagging (`[PRIMARY]` vs. `[ANECDOTAL / FORUM]` vs. `[SPARSE — EXPLICITLY NOTED]`), reconciled catalog denominators, and rigorous 9-way competitive teardown (Enamine `REAL`/`xREAL`, WuXi `GalaXi`, Chemspace `Freedom Space 5.0`, OTAVA `CHEMriya`, Mcule, MolPort, MilliporeSigma `AMS`). |
+| **`@surface_cartographer` & `@ops_profiler`** ([cycle2_deep_services_and_apis.md](file:///c:/Users/blazi/AI_projects/emolecules/intel_vault/surface_cartographer/cycle2_deep_services_and_apis.md), [cycle2_org_tech_and_ma_deepdive.md](file:///c:/Users/blazi/AI_projects/emolecules/intel_vault/ops_profiler/cycle2_org_tech_and_ma_deepdive.md)) | **PASS** | High-signal, non-redundant operational depth: 4-hub CMS menus (Newark DE 15M+ compounds, 24–48h SLA), Craig James OpenSMILES/Open Babel/PostgreSQL philosophy, 4-stack post-M&A seams, and 5 concrete cXML PunchOut failure modes. |
+
+---
+
+## 2. Cycle 2 Code Audit (`experiments/exp06_*` .. `exp10_*`)
+
+All 5 scripts ([run_exp06.py](file:///c:/Users/blazi/AI_projects/emolecules/experiments/exp06_dmso_cryo_precipitation/run_exp06.py) through [run_exp10.py](file:///c:/Users/blazi/AI_projects/emolecules/experiments/exp10_spectral_qc_isomer_trap/run_exp10.py)) were line-audited.
+
+* **Major Rigor Improvement vs. Cycle 1:** **ZERO mocked numbers, ZERO circular feature leakage, ZERO trivial synthetic feature separation**, and strict Bemis-Murcko scaffold / held-out-formula splits across all 5 suites.
+* **5 Mandatory Redline Disclosures for `FINAL_DOSSIER_FOR_FOUNDER.md`:**
+
+| Exp | Verified Real Finding | Exact Methodological Caveat Found in Code Audit | Wave 5 Append Mandate |
+| :--- | :--- | :--- | :--- |
+| **`exp06`** (`FRN-ML-01`) | Real `AqSolDB` (`N=9,792`, Murcko `MAE=0.791`, `R²=0.799`, `logS<-4` AUC `0.9408`, CQR `82.0%->92.5%`) + real Zenodo `4767511` DMSO precipitation (`N=788`, Murcko AUC `0.8145`, PR-AUC `0.7378`). | Prospective `61.8%` flag rate on 5,000 eMolecules compounds is for *aqueous* `logS < -4` upon DMSO hydration (not pure-DMSO precipitation), and CQR lower-bound `99.85%` recall carries a high conservative flag rate (`90.3%` on eMolecules). | **KEEP** all metrics; clearly distinguish aqueous-hydration risk (`logS < -4`) from pure-DMSO precipitation and note the CQR recall-vs-flag-rate tradeoff. |
+| **`exp07`** (`FRN-ML-03`) | `480` real RDKit ETKDGv3 + MMFF94 3D conformers across `60` authentic `Synple P001–P003`/`P021–P022` PROTACs: `100%` violate 2D `TPSA>110`, yet `63.3%` fold into compact 3D IMHB conformers (`dRg = 1.50 Å`). | `est_3d_psa_min` (`run_exp07.py` L87) uses a **heuristic shielding proxy** (`TPSA_2D - 14.0 * n_shielded_atoms`) rather than exact `rdFreeSASA` 3D polar SASA, and does not yet evaluate supervised PAMPA permeability on PROTAC-DB 3.0. | **KEEP**; explicitly label the `47.6 Å²` 3D PSA shielding as an *IMHB-based shielding proxy* pending `rdFreeSASA` + PROTAC-DB 3.0 training in POC. |
+| **`exp08`** (`FRN-ML-05`) | Single-CPU binary ECFP4 FTO oracle runs at `2,490.2 qps` (`0.402 ms/q`); Thompson Sampling enriches high-quality hits by `5.11x` (`A011`) and `6.29x` (`R001`). | `mean_max_tanimoto_to_patent` stayed `~0.22` for both random and TS (`run_exp08.py` L159–163) because random eMolecules BBs are already far from the small `2,234`-compound ChEMBL clinical pool; thus the `5.1x–6.3x` lift was driven primarily by **QED >= 0.70 & MW <= 500** optimization rather than dense patent avoidance. | **KEEP**, but explicitly disclose that the FTO patent constraint was non-binding on the 2.2k ChEMBL pool and requires indexing multi-million **SureChEMBL** patents via FAISS-Binary in POC. |
+| **`exp09`** (`FRN-ML-04`, `06`) | (A) Attachment-masked retrieval lifts Top-1 exact BB recall `72.0% -> 96.7%`; (B) Strictly Morgan-ECFP4 Murcko-split CQR fixes coverage `71.6% -> 93.0%` & routes `19.7%` to Synple (`-18.1%` cost, `-4.9d` lead). | (A) Uses deterministic PEG2-amide cleavage (`run_exp09.py` L67), not real KinDEL on-DNA/off-DNA biophysical cliffs; (B) Uses a **calibrated parametric CRO pricing/latency model** (`sigma=0.28`), not real CoPriNet/eMolecules invoices. | **KEEP** with both caveats explicitly preserved alongside the numbers. |
+| **`exp10`** (`FRN-ML-02`) | **100% real catalog discovery:** `66.49%` (`9,846 / 14,808` real eMolecules structures across `2,760` clusters, max size 23) have an **exact 0.0000 Da mass-identical isomer** (MS1 blind spot!). | Held-out formula disambiguation (`52.4%` Top-1, `1.80x` over `29.1%` chance) uses **noisy RDKit in-silico MS2 + 13C-NMR proxies** (15% peak dropout, 2.5 ppm shift jitter), not experimental `mzML`/`JCAMP-DX` traces. | **KEEP**; highlight the `66.49%` MS1 blind-spot rate as a real eMolecules catalog measurement and clearly label the `52.4%` matcher as an *in-silico proxy proof-of-concept* pending MassSpecGym/NMRShiftDB2 training. |
+
+---
+
+## 3. Red-Team Verdicts & Ranking for Cycle 2 Untouched Frontiers (`FRN-ML-01`..`06`)
+
+All 6 blueprints passed **Zero Overlap with Cycle 1 Top 10** and **Zero Kill Criteria `K1–K7` violations**, and were cross-checked against 2026 competitors (including newly added **Enamine `xREAL`**, **WuXi `GalaXi`**, **Chemspace `Freedom Space 5.0`**, **OTAVA `CHEMriya`**, and **MilliporeSigma `AMS`**). **ZERO kills required** — all 6 are genuinely orthogonal frontiers, ranked below:
+
+| Cycle 2 Rank | Blueprint ID & Name | Verdict | Score (/100) | Anti-Redundancy & Strategic Moat | Empirical Backing (`exp06`–`exp10`) |
+| :---: | :--- | :---: | :---: | :--- | :--- |
+| **1** | **`FRN-ML-01` CryoMeniscus-SurvGNN** | **PASS** | **94** | Zero incumbent coverage (Echo hydration sensors are reactive; Titian Mosaic uses static freeze-thaw counts). Targets Specs Zoetermeer + Frontier Newark 15M+ tube stores. | **Strongest Cycle 2 proof (`exp06`):** Real AqSolDB CQR (`92.5%` cov, AUC `0.9408`) + real Zenodo DMSO precipitation (`0.8145` ROC-AUC). |
+| **2** | **`FRN-ML-02` SpecMatch-XFormer** | **PASS** | **91** | Raw `mzML`/`JCAMP-DX` cross-modal QC (zero PDF-OCR/LLM). Directly attacks #3 VoC complaint (CoA/regioisomer opacity) across Newark/Zoetermeer/Zurich QC. | **Real catalog proof (`exp10`):** `66.49%` of 14,808 real eMolecules structures have exact-mass isomers; `1.80x` Top-1 lift on noisy in-silico proxy. |
+| **3** | **`FRN-ML-03` ChameleonPROTAC-EGNN** | **PASS** | **89** | Protects `Synple P001–P025` against OTAVA `CHEMriya`'s bRo5 push; addresses Bode/Synple *Digital Discovery* 2023 PROTAC-AE instability & bRo5 SPE sticking. | **Real 3D conformers (`exp07`):** `480` ETKDGv3/MMFF94 conformers prove `100%` 2D SPE failure vs. `63.3%` 3D chameleonic folding. |
+| **4** | **`FRN-ML-05` FTO-SynFlowNet** | **PASS** | **86** | Exploits `<2%` mega-space overlap (`SpaceCompare` 2022) and patent-free novelty blind spot of BioSolveIT / OpenEye `ROCS X` / Alipheron. | **Fast CPU oracle (`exp08`):** `2,490 qps` + `5.1x–6.3x` Thompson Sampling enrichment *(SureChEMBL scaling needed in POC)*. |
+| **5** | **`FRN-ML-04` DEL2Synth-GNN** | **CONDITIONAL_PASS** | **82** | Distinct from KinDEL (on-DNA denoising) by snapping DEL synthons directly onto eMolecules Tier 1/2 BBs + Synple cartridges. | **Conditional (`exp09` Part A):** `72.0% -> 96.7%` Top-1 uses deterministic PEG2 cleavage; needs real KinDEL off-DNA validation in POC. |
+| **6** | **`FRN-ML-06` QuotePulse-CQR** | **CONDITIONAL_PASS** | **80** | Practical margin/utilization engine for Tier 4/5 RFQs vs. Zurich `Synple Unity` (extends CoPriNet with CQR + survival latency + make-vs-buy). | **Conditional (`exp09` Part B):** Leak-free Murcko CQR (`93.0%` cov) & `-18.1%` cost / `-4.9d` lead in calibrated parametric sim; needs real CoPriNet/invoice logs in POC. |

@@ -1,0 +1,1836 @@
+[
+  {
+    "molecule_chembl_id": "CHEMBL2",
+    "pref_name": "PRAZOSIN",
+    "smiles": "COc1cc2nc(N3CCN(C(=O)c4ccco4)CC3)nc(N)c2cc1OC",
+    "mw": 383.41,
+    "first_approval": 1976
+  },
+  {
+    "molecule_chembl_id": "CHEMBL3",
+    "pref_name": "NICOTINE",
+    "smiles": "CN1CCC[C@H]1c1cccnc1",
+    "mw": 162.24,
+    "first_approval": 1984
+  },
+  {
+    "molecule_chembl_id": "CHEMBL4",
+    "pref_name": "OFLOXACIN",
+    "smiles": "CC1COc2c(N3CCN(C)CC3)c(F)cc3c(=O)c(C(=O)O)cn1c23",
+    "mw": 361.37,
+    "first_approval": 1990
+  },
+  {
+    "molecule_chembl_id": "CHEMBL5",
+    "pref_name": "NALIDIXIC ACID",
+    "smiles": "CCn1cc(C(=O)O)c(=O)c2ccc(C)nc21",
+    "mw": 232.24,
+    "first_approval": 1964
+  },
+  {
+    "molecule_chembl_id": "CHEMBL6",
+    "pref_name": "INDOMETHACIN",
+    "smiles": "COc1ccc2c(c1)c(CC(=O)O)c(C)n2C(=O)c1ccc(Cl)cc1",
+    "mw": 357.79,
+    "first_approval": 1965
+  },
+  {
+    "molecule_chembl_id": "CHEMBL403",
+    "pref_name": "SULBACTAM",
+    "smiles": "CC1(C)[C@H](C(=O)O)N2C(=O)C[C@H]2S1(=O)=O",
+    "mw": 233.24,
+    "first_approval": 1986
+  },
+  {
+    "molecule_chembl_id": "CHEMBL404",
+    "pref_name": "TAZOBACTAM",
+    "smiles": "C[C@]1(Cn2ccnn2)[C@H](C(=O)O)N2C(=O)C[C@H]2S1(=O)=O",
+    "mw": 300.3,
+    "first_approval": 1993
+  },
+  {
+    "molecule_chembl_id": "CHEMBL8",
+    "pref_name": "CIPROFLOXACIN",
+    "smiles": "O=C(O)c1cn(C2CC2)c2cc(N3CCNCC3)c(F)cc2c1=O",
+    "mw": 331.35,
+    "first_approval": 1987
+  },
+  {
+    "molecule_chembl_id": "CHEMBL9",
+    "pref_name": "NORFLOXACIN",
+    "smiles": "CCn1cc(C(=O)O)c(=O)c2cc(F)c(N3CCNCC3)cc21",
+    "mw": 319.34,
+    "first_approval": 1986
+  },
+  {
+    "molecule_chembl_id": "CHEMBL6622",
+    "pref_name": "ISOSORBIDE DINITRATE",
+    "smiles": "O=[N+]([O-])O[C@H]1CO[C@H]2[C@@H]1OC[C@H]2O[N+](=O)[O-]",
+    "mw": 236.14,
+    "first_approval": 1986
+  },
+  {
+    "molecule_chembl_id": "CHEMBL6437",
+    "pref_name": "MIANSERIN",
+    "smiles": "CN1CCN2c3ccccc3Cc3ccccc3C2C1",
+    "mw": 264.37,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL11",
+    "pref_name": "IMIPRAMINE",
+    "smiles": "CN(C)CCCN1c2ccccc2CCc2ccccc21",
+    "mw": 280.42,
+    "first_approval": 1959
+  },
+  {
+    "molecule_chembl_id": "CHEMBL406",
+    "pref_name": "INDAPAMIDE",
+    "smiles": "CC1Cc2ccccc2N1NC(=O)c1ccc(Cl)c(S(N)(=O)=O)c1",
+    "mw": 365.84,
+    "first_approval": 1983
+  },
+  {
+    "molecule_chembl_id": "CHEMBL407",
+    "pref_name": "FLUMAZENIL",
+    "smiles": "CCOC(=O)c1ncn2c1CN(C)C(=O)c1cc(F)ccc1-2",
+    "mw": 303.29,
+    "first_approval": 1991
+  },
+  {
+    "molecule_chembl_id": "CHEMBL408",
+    "pref_name": "TROGLITAZONE",
+    "smiles": "Cc1c(C)c2c(c(C)c1O)CCC(C)(COc1ccc(CC3SC(=O)NC3=O)cc1)O2",
+    "mw": 441.55,
+    "first_approval": 1997
+  },
+  {
+    "molecule_chembl_id": "CHEMBL409",
+    "pref_name": "BICALUTAMIDE",
+    "smiles": "CC(O)(CS(=O)(=O)c1ccc(F)cc1)C(=O)Nc1ccc(C#N)c(C(F)(F)F)c1",
+    "mw": 430.38,
+    "first_approval": 1995
+  },
+  {
+    "molecule_chembl_id": "CHEMBL12",
+    "pref_name": "DIAZEPAM",
+    "smiles": "CN1C(=O)CN=C(c2ccccc2)c2cc(Cl)ccc21",
+    "mw": 284.75,
+    "first_approval": 1963
+  },
+  {
+    "molecule_chembl_id": "CHEMBL13",
+    "pref_name": "METOPROLOL",
+    "smiles": "COCCc1ccc(OCC(O)CNC(C)C)cc1",
+    "mw": 267.37,
+    "first_approval": 1978
+  },
+  {
+    "molecule_chembl_id": "CHEMBL411",
+    "pref_name": "DIETHYLSTILBESTROL",
+    "smiles": "CC/C(=C(/CC)c1ccc(O)cc1)c1ccc(O)cc1",
+    "mw": 268.36,
+    "first_approval": 1973
+  },
+  {
+    "molecule_chembl_id": "CHEMBL267936",
+    "pref_name": "MECAMYLAMINE",
+    "smiles": "CNC1(C)C2CCC(C2)C1(C)C",
+    "mw": 167.3,
+    "first_approval": 1956
+  },
+  {
+    "molecule_chembl_id": "CHEMBL16",
+    "pref_name": "PHENYTOIN",
+    "smiles": "O=C1NC(=O)C(c2ccccc2)(c2ccccc2)N1",
+    "mw": 252.27,
+    "first_approval": 1953
+  },
+  {
+    "molecule_chembl_id": "CHEMBL415",
+    "pref_name": "CLOMIPRAMINE",
+    "smiles": "CN(C)CCCN1c2ccccc2CCc2ccc(Cl)cc21",
+    "mw": 314.86,
+    "first_approval": 1989
+  },
+  {
+    "molecule_chembl_id": "CHEMBL416",
+    "pref_name": "METHOXSALEN",
+    "smiles": "COc1c2occc2cc2ccc(=O)oc12",
+    "mw": 216.19,
+    "first_approval": 1954
+  },
+  {
+    "molecule_chembl_id": "CHEMBL17",
+    "pref_name": "DICHLORPHENAMIDE",
+    "smiles": "NS(=O)(=O)c1cc(Cl)c(Cl)c(S(N)(=O)=O)c1",
+    "mw": 305.16,
+    "first_approval": 1958
+  },
+  {
+    "molecule_chembl_id": "CHEMBL18",
+    "pref_name": "ETHOXZOLAMIDE",
+    "smiles": "CCOc1ccc2nc(S(N)(=O)=O)sc2c1",
+    "mw": 258.32,
+    "first_approval": 1982
+  },
+  {
+    "molecule_chembl_id": "CHEMBL417",
+    "pref_name": "EPIRUBICIN",
+    "smiles": "COc1cccc2c1C(=O)c1c(O)c3c(c(O)c1C2=O)C[C@@](O)(C(=O)CO)C[C@@H]3O[C@H]1C[C@H](N)[C@@H](O)[C@H](C)O1",
+    "mw": 543.53,
+    "first_approval": 1999
+  },
+  {
+    "molecule_chembl_id": "CHEMBL19",
+    "pref_name": "METHAZOLAMIDE",
+    "smiles": "CC(=O)/N=c1/sc(S(N)(=O)=O)nn1C",
+    "mw": 236.28,
+    "first_approval": 1959
+  },
+  {
+    "molecule_chembl_id": "CHEMBL20",
+    "pref_name": "ACETAZOLAMIDE",
+    "smiles": "CC(=O)Nc1nnc(S(N)(=O)=O)s1",
+    "mw": 222.25,
+    "first_approval": 1953
+  },
+  {
+    "molecule_chembl_id": "CHEMBL419",
+    "pref_name": "MAFENIDE",
+    "smiles": "NCc1ccc(S(N)(=O)=O)cc1",
+    "mw": 186.24,
+    "first_approval": 1969
+  },
+  {
+    "molecule_chembl_id": "CHEMBL21",
+    "pref_name": "SULFANILAMIDE",
+    "smiles": "Nc1ccc(S(N)(=O)=O)cc1",
+    "mw": 172.21,
+    "first_approval": 1985
+  },
+  {
+    "molecule_chembl_id": "CHEMBL420",
+    "pref_name": "GUANABENZ",
+    "smiles": "N=C(N)N/N=C/c1c(Cl)cccc1Cl",
+    "mw": 231.09,
+    "first_approval": 1982
+  },
+  {
+    "molecule_chembl_id": "CHEMBL22",
+    "pref_name": "TRIMETHOPRIM",
+    "smiles": "COc1cc(Cc2cnc(N)nc2N)cc(OC)c1OC",
+    "mw": 290.32,
+    "first_approval": 1973
+  },
+  {
+    "molecule_chembl_id": "CHEMBL6966",
+    "pref_name": "VERAPAMIL",
+    "smiles": "COc1ccc(CCN(C)CCCC(C#N)(c2ccc(OC)c(OC)c2)C(C)C)cc1OC",
+    "mw": 454.61,
+    "first_approval": 1981
+  },
+  {
+    "molecule_chembl_id": "CHEMBL421",
+    "pref_name": "SULFASALAZINE",
+    "smiles": "O=C(O)c1cc(/N=N/c2ccc(S(=O)(=O)Nc3ccccn3)cc2)ccc1O",
+    "mw": 398.4,
+    "first_approval": 1950
+  },
+  {
+    "molecule_chembl_id": "CHEMBL23",
+    "pref_name": "DILTIAZEM",
+    "smiles": "COc1ccc([C@@H]2Sc3ccccc3N(CCN(C)C)C(=O)[C@@H]2OC(C)=O)cc1",
+    "mw": 414.53,
+    "first_approval": 1982
+  },
+  {
+    "molecule_chembl_id": "CHEMBL24",
+    "pref_name": "ATENOLOL",
+    "smiles": "CC(C)NCC(O)COc1ccc(CC(N)=O)cc1",
+    "mw": 266.34,
+    "first_approval": 1981
+  },
+  {
+    "molecule_chembl_id": "CHEMBL25",
+    "pref_name": "ASPIRIN",
+    "smiles": "CC(=O)Oc1ccccc1C(=O)O",
+    "mw": 180.16,
+    "first_approval": 1950
+  },
+  {
+    "molecule_chembl_id": "CHEMBL422",
+    "pref_name": "TRIFLUOPERAZINE",
+    "smiles": "CN1CCN(CCCN2c3ccccc3Sc3ccc(C(F)(F)F)cc32)CC1",
+    "mw": 407.51,
+    "first_approval": 1959
+  },
+  {
+    "molecule_chembl_id": "CHEMBL26",
+    "pref_name": "SULPIRIDE",
+    "smiles": "CCN1CCCC1CNC(=O)c1cc(S(N)(=O)=O)ccc1OC",
+    "mw": 341.43,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL423",
+    "pref_name": "BETAXOLOL",
+    "smiles": "CC(C)NCC(O)COc1ccc(CCOCC2CC2)cc1",
+    "mw": 307.43,
+    "first_approval": 1985
+  },
+  {
+    "molecule_chembl_id": "CHEMBL425",
+    "pref_name": "OLSALAZINE",
+    "smiles": "O=C(O)c1cc(/N=N/c2ccc(O)c(C(=O)O)c2)ccc1O",
+    "mw": 302.24,
+    "first_approval": 1990
+  },
+  {
+    "molecule_chembl_id": "CHEMBL27",
+    "pref_name": "PROPRANOLOL",
+    "smiles": "CC(C)NCC(O)COc1cccc2ccccc12",
+    "mw": 259.35,
+    "first_approval": 1967
+  },
+  {
+    "molecule_chembl_id": "CHEMBL6995",
+    "pref_name": "PRACTOLOL",
+    "smiles": "CC(=O)Nc1ccc(OCC(O)CNC(C)C)cc1",
+    "mw": 266.34,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL427",
+    "pref_name": "MECHLORETHAMINE",
+    "smiles": "CN(CCCl)CCCl",
+    "mw": 156.06,
+    "first_approval": 1949
+  },
+  {
+    "molecule_chembl_id": "CHEMBL29",
+    "pref_name": "PENICILLIN G",
+    "smiles": "CC1(C)S[C@@H]2[C@H](NC(=O)Cc3ccccc3)C(=O)N2[C@H]1C(=O)O",
+    "mw": 334.4,
+    "first_approval": 1947
+  },
+  {
+    "molecule_chembl_id": "CHEMBL428",
+    "pref_name": "TROVAFLOXACIN",
+    "smiles": "N[C@@H]1[C@H]2CN(c3nc4c(cc3F)c(=O)c(C(=O)O)cn4-c3ccc(F)cc3F)C[C@@H]12",
+    "mw": 416.36,
+    "first_approval": 1997
+  },
+  {
+    "molecule_chembl_id": "CHEMBL30",
+    "pref_name": "CIMETIDINE",
+    "smiles": "CN/C(=N\\CCSCc1nc[nH]c1C)NC#N",
+    "mw": 252.35,
+    "first_approval": 1977
+  },
+  {
+    "molecule_chembl_id": "CHEMBL31",
+    "pref_name": "GATIFLOXACIN",
+    "smiles": "COc1c(N2CCNC(C)C2)c(F)cc2c(=O)c(C(=O)O)cn(C3CC3)c12",
+    "mw": 375.4,
+    "first_approval": 1999
+  },
+  {
+    "molecule_chembl_id": "CHEMBL429",
+    "pref_name": "LABETALOL",
+    "smiles": "CC(CCc1ccccc1)NCC(O)c1ccc(O)c(C(N)=O)c1",
+    "mw": 328.41,
+    "first_approval": 1984
+  },
+  {
+    "molecule_chembl_id": "CHEMBL32",
+    "pref_name": "MOXIFLOXACIN",
+    "smiles": "COc1c(N2C[C@@H]3CCCN[C@@H]3C2)c(F)cc2c(=O)c(C(=O)O)cn(C3CC3)c12",
+    "mw": 401.44,
+    "first_approval": 1999
+  },
+  {
+    "molecule_chembl_id": "CHEMBL33",
+    "pref_name": "LEVOFLOXACIN ANHYDROUS",
+    "smiles": "C[C@H]1COc2c(N3CCN(C)CC3)c(F)cc3c(=O)c(C(=O)O)cn1c23",
+    "mw": 361.37,
+    "first_approval": 1996
+  },
+  {
+    "molecule_chembl_id": "CHEMBL430",
+    "pref_name": "GEMIFLOXACIN",
+    "smiles": "CO/N=C1\\CN(c2nc3c(cc2F)c(=O)c(C(=O)O)cn3C2CC2)CC1CN",
+    "mw": 389.39,
+    "first_approval": 2003
+  },
+  {
+    "molecule_chembl_id": "CHEMBL431",
+    "pref_name": "SPIRAPRIL",
+    "smiles": "CCOC(=O)[C@H](CCc1ccccc1)N[C@@H](C)C(=O)N1CC2(C[C@H]1C(=O)O)SCCS2",
+    "mw": 466.63,
+    "first_approval": 1994
+  },
+  {
+    "molecule_chembl_id": "CHEMBL434",
+    "pref_name": "ISOPROTERENOL",
+    "smiles": "CC(C)NCC(O)c1ccc(O)c(O)c1",
+    "mw": 211.26,
+    "first_approval": 1956
+  },
+  {
+    "molecule_chembl_id": "CHEMBL435",
+    "pref_name": "HYDROCHLOROTHIAZIDE",
+    "smiles": "NS(=O)(=O)c1cc2c(cc1Cl)NCNS2(=O)=O",
+    "mw": 297.75,
+    "first_approval": 1959
+  },
+  {
+    "molecule_chembl_id": "CHEMBL35",
+    "pref_name": "FUROSEMIDE",
+    "smiles": "NS(=O)(=O)c1cc(C(=O)O)c(NCc2ccco2)cc1Cl",
+    "mw": 330.75,
+    "first_approval": 1966
+  },
+  {
+    "molecule_chembl_id": "CHEMBL36",
+    "pref_name": "PYRIMETHAMINE",
+    "smiles": "CCc1nc(N)nc(N)c1-c1ccc(Cl)cc1",
+    "mw": 248.72,
+    "first_approval": 1953
+  },
+  {
+    "molecule_chembl_id": "CHEMBL436",
+    "pref_name": "TOLRESTAT",
+    "smiles": "COc1ccc2c(C(=S)N(C)CC(=O)O)cccc2c1C(F)(F)F",
+    "mw": 357.35,
+    "first_approval": 1989
+  },
+  {
+    "molecule_chembl_id": "CHEMBL437",
+    "pref_name": "SULFATHIAZOLE",
+    "smiles": "Nc1ccc(S(=O)(=O)Nc2nccs2)cc1",
+    "mw": 255.32,
+    "first_approval": 1945
+  },
+  {
+    "molecule_chembl_id": "CHEMBL438",
+    "pref_name": "SULFAMERAZINE",
+    "smiles": "Cc1ccnc(NS(=O)(=O)c2ccc(N)cc2)n1",
+    "mw": 264.31,
+    "first_approval": 1982
+  },
+  {
+    "molecule_chembl_id": "CHEMBL439",
+    "pref_name": "SULFADIAZINE",
+    "smiles": "Nc1ccc(S(=O)(=O)Nc2ncccn2)cc1",
+    "mw": 250.28,
+    "first_approval": 1941
+  },
+  {
+    "molecule_chembl_id": "CHEMBL440",
+    "pref_name": "THIAMYLAL",
+    "smiles": "C=CCC1(C(C)CCC)C(=O)NC(=S)NC1=O",
+    "mw": 254.35,
+    "first_approval": 1982
+  },
+  {
+    "molecule_chembl_id": "CHEMBL441",
+    "pref_name": "THIOPENTAL",
+    "smiles": "CCCC(C)C1(CC)C(=O)NC(=S)NC1=O",
+    "mw": 242.34,
+    "first_approval": 1982
+  },
+  {
+    "molecule_chembl_id": "CHEMBL268164",
+    "pref_name": "CYCLOBARBITAL",
+    "smiles": "CCC1(C2=CCCCC2)C(=O)NC(=O)NC1=O",
+    "mw": 236.27,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL442",
+    "pref_name": "ERGOTAMINE",
+    "smiles": "CN1C[C@H](C(=O)N[C@]2(C)O[C@@]3(O)[C@@H]4CCCN4C(=O)[C@H](Cc4ccccc4)N3C2=O)C=C2c3cccc4[nH]cc(c34)C[C@H]21",
+    "mw": 581.67,
+    "first_approval": 1948
+  },
+  {
+    "molecule_chembl_id": "CHEMBL38",
+    "pref_name": "TRETINOIN",
+    "smiles": "CC1=C(/C=C/C(C)=C/C=C/C(C)=C/C(=O)O)C(C)(C)CCC1",
+    "mw": 300.44,
+    "first_approval": 1971
+  },
+  {
+    "molecule_chembl_id": "CHEMBL7413",
+    "pref_name": "METHOHEXITAL",
+    "smiles": "C=CCC1(C(C)C#CCC)C(=O)NC(=O)N(C)C1=O",
+    "mw": 262.31,
+    "first_approval": 1960
+  },
+  {
+    "molecule_chembl_id": "CHEMBL40",
+    "pref_name": "PHENOBARBITAL",
+    "smiles": "CCC1(c2ccccc2)C(=O)NC(=O)NC1=O",
+    "mw": 232.24,
+    "first_approval": 2022
+  },
+  {
+    "molecule_chembl_id": "CHEMBL41",
+    "pref_name": "FLUOXETINE",
+    "smiles": "CNCCC(Oc1ccc(C(F)(F)F)cc1)c1ccccc1",
+    "mw": 309.33,
+    "first_approval": 1987
+  },
+  {
+    "molecule_chembl_id": "CHEMBL443",
+    "pref_name": "SULFAMETHOXAZOLE",
+    "smiles": "Cc1cc(NS(=O)(=O)c2ccc(N)cc2)no1",
+    "mw": 253.28,
+    "first_approval": 1973
+  },
+  {
+    "molecule_chembl_id": "CHEMBL444",
+    "pref_name": "BARBITAL",
+    "smiles": "CCC1(CC)C(=O)NC(=O)NC1=O",
+    "mw": 184.19,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL42",
+    "pref_name": "CLOZAPINE",
+    "smiles": "CN1CCN(C2=Nc3cc(Cl)ccc3Nc3ccccc32)CC1",
+    "mw": 326.83,
+    "first_approval": 1989
+  },
+  {
+    "molecule_chembl_id": "CHEMBL445",
+    "pref_name": "NORTRIPTYLINE",
+    "smiles": "CNCCC=C1c2ccccc2CCc2ccccc21",
+    "mw": 263.38,
+    "first_approval": 1964
+  },
+  {
+    "molecule_chembl_id": "CHEMBL446",
+    "pref_name": "SULFAMETHAZINE",
+    "smiles": "Cc1cc(C)nc(NS(=O)(=O)c2ccc(N)cc2)n1",
+    "mw": 278.34,
+    "first_approval": 1949
+  },
+  {
+    "molecule_chembl_id": "CHEMBL447",
+    "pref_name": "SECOBARBITAL",
+    "smiles": "C=CCC1(C(C)CCC)C(=O)NC(=O)NC1=O",
+    "mw": 238.29,
+    "first_approval": 1950
+  },
+  {
+    "molecule_chembl_id": "CHEMBL448",
+    "pref_name": "PENTOBARBITAL",
+    "smiles": "CCCC(C)C1(CC)C(=O)NC(=O)NC1=O",
+    "mw": 226.28,
+    "first_approval": 1973
+  },
+  {
+    "molecule_chembl_id": "CHEMBL7568",
+    "pref_name": "QUINACRINE",
+    "smiles": "CCN(CC)CCCC(C)Nc1c2ccc(Cl)cc2nc2ccc(OC)cc12",
+    "mw": 399.97,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL267894",
+    "pref_name": "AMOBARBITAL",
+    "smiles": "CCC1(CCC(C)C)C(=O)NC(=O)NC1=O",
+    "mw": 226.28,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL7728",
+    "pref_name": "HEXOBARBITAL",
+    "smiles": "CN1C(=O)NC(=O)C(C)(C2=CCCCC2)C1=O",
+    "mw": 236.27,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL449",
+    "pref_name": "BUTABARBITAL",
+    "smiles": "CCC(C)C1(CC)C(=O)NC(=O)NC1=O",
+    "mw": 212.25,
+    "first_approval": 1939
+  },
+  {
+    "molecule_chembl_id": "CHEMBL7863",
+    "pref_name": "APROBARBITAL",
+    "smiles": "C=CCC1(C(C)C)C(=O)NC(=O)NC1=O",
+    "mw": 210.23,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL450",
+    "pref_name": "METHARBITAL",
+    "smiles": "CCC1(CC)C(=O)NC(=O)N(C)C1=O",
+    "mw": 198.22,
+    "first_approval": 1982
+  },
+  {
+    "molecule_chembl_id": "CHEMBL451",
+    "pref_name": "CHLORDIAZEPOXIDE",
+    "smiles": "CNC1=Nc2ccc(Cl)cc2C(c2ccccc2)=[N+]([O-])C1",
+    "mw": 299.76,
+    "first_approval": 1960
+  },
+  {
+    "molecule_chembl_id": "CHEMBL266349",
+    "pref_name": "MELAGATRAN",
+    "smiles": "N=C(N)c1ccc(CNC(=O)[C@@H]2CCN2C(=O)[C@H](NCC(=O)O)C2CCCCC2)cc1",
+    "mw": 429.52,
+    "first_approval": 2004
+  },
+  {
+    "molecule_chembl_id": "CHEMBL452",
+    "pref_name": "CLONAZEPAM",
+    "smiles": "O=C1CN=C(c2ccccc2Cl)c2cc([N+](=O)[O-])ccc2N1",
+    "mw": 315.72,
+    "first_approval": 1975
+  },
+  {
+    "molecule_chembl_id": "CHEMBL453",
+    "pref_name": "SULFISOXAZOLE",
+    "smiles": "Cc1noc(NS(=O)(=O)c2ccc(N)cc2)c1C",
+    "mw": 267.31,
+    "first_approval": 1971
+  },
+  {
+    "molecule_chembl_id": "CHEMBL268869",
+    "pref_name": "SULFAMETHOXYPYRIDAZINE",
+    "smiles": "COc1ccc(NS(=O)(=O)c2ccc(N)cc2)nn1",
+    "mw": 280.31,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL454",
+    "pref_name": "BUTALBITAL",
+    "smiles": "C=CCC1(CC(C)C)C(=O)NC(=O)NC1=O",
+    "mw": 224.26,
+    "first_approval": 1983
+  },
+  {
+    "molecule_chembl_id": "CHEMBL455",
+    "pref_name": "SULFACETAMIDE",
+    "smiles": "CC(=O)NS(=O)(=O)c1ccc(N)cc1",
+    "mw": 214.25,
+    "first_approval": 1945
+  },
+  {
+    "molecule_chembl_id": "CHEMBL43",
+    "pref_name": "AMSACRINE",
+    "smiles": "COc1cc(NS(C)(=O)=O)ccc1Nc1c2ccccc2nc2ccccc12",
+    "mw": 393.47,
+    "first_approval": 1987
+  },
+  {
+    "molecule_chembl_id": "CHEMBL456",
+    "pref_name": "ETHACRYNIC ACID",
+    "smiles": "C=C(CC)C(=O)c1ccc(OCC(=O)O)c(Cl)c1Cl",
+    "mw": 303.14,
+    "first_approval": 1967
+  },
+  {
+    "molecule_chembl_id": "CHEMBL267744",
+    "pref_name": "TICRYNAFEN",
+    "smiles": "O=C(O)COc1ccc(C(=O)c2cccs2)c(Cl)c1Cl",
+    "mw": 331.18,
+    "first_approval": 1979
+  },
+  {
+    "molecule_chembl_id": "CHEMBL457",
+    "pref_name": "GEMFIBROZIL",
+    "smiles": "Cc1ccc(C)c(OCCCC(C)(C)C(=O)O)c1",
+    "mw": 250.34,
+    "first_approval": 1981
+  },
+  {
+    "molecule_chembl_id": "CHEMBL45",
+    "pref_name": "MELATONIN",
+    "smiles": "COc1ccc2[nH]cc(CCNC(C)=O)c2c1",
+    "mw": 232.28,
+    "first_approval": 2007
+  },
+  {
+    "molecule_chembl_id": "CHEMBL46",
+    "pref_name": "ONDANSETRON",
+    "smiles": "Cc1nccn1CC1CCc2c(c3ccccc3n2C)C1=O",
+    "mw": 293.37,
+    "first_approval": 1991
+  },
+  {
+    "molecule_chembl_id": "CHEMBL49",
+    "pref_name": "BUSPIRONE",
+    "smiles": "O=C1CC2(CCCC2)CC(=O)N1CCCCN1CCN(c2ncccn2)CC1",
+    "mw": 385.51,
+    "first_approval": 1986
+  },
+  {
+    "molecule_chembl_id": "CHEMBL51",
+    "pref_name": "KETANSERIN",
+    "smiles": "O=C(c1ccc(F)cc1)C1CCN(CCn2c(=O)[nH]c3ccccc3c2=O)CC1",
+    "mw": 395.43,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL459",
+    "pref_name": "METHYLDOPA",
+    "smiles": "C[C@](N)(Cc1ccc(O)c(O)c1)C(=O)O",
+    "mw": 211.22,
+    "first_approval": 1962
+  },
+  {
+    "molecule_chembl_id": "CHEMBL460",
+    "pref_name": "MOLINDONE",
+    "smiles": "CCc1c(C)[nH]c2c1C(=O)C(CN1CCOCC1)CC2",
+    "mw": 276.38,
+    "first_approval": 1974
+  },
+  {
+    "molecule_chembl_id": "CHEMBL53",
+    "pref_name": "APOMORPHINE",
+    "smiles": "CN1CCc2cccc3c2[C@H]1Cc1ccc(O)c(O)c1-3",
+    "mw": 267.33,
+    "first_approval": 2001
+  },
+  {
+    "molecule_chembl_id": "CHEMBL54",
+    "pref_name": "HALOPERIDOL",
+    "smiles": "O=C(CCCN1CCC(O)(c2ccc(Cl)cc2)CC1)c1ccc(F)cc1",
+    "mw": 375.87,
+    "first_approval": 1967
+  },
+  {
+    "molecule_chembl_id": "CHEMBL55",
+    "pref_name": "PENTAMIDINE",
+    "smiles": "N=C(N)c1ccc(OCCCCCOc2ccc(C(=N)N)cc2)cc1",
+    "mw": 340.43,
+    "first_approval": 1984
+  },
+  {
+    "molecule_chembl_id": "CHEMBL463",
+    "pref_name": "AMINOHIPPURIC ACID",
+    "smiles": "Nc1ccc(C(=O)NCC(=O)O)cc1",
+    "mw": 194.19,
+    "first_approval": 1982
+  },
+  {
+    "molecule_chembl_id": "CHEMBL464",
+    "pref_name": "ETRETINATE",
+    "smiles": "CCOC(=O)/C=C(C)/C=C/C=C(C)/C=C/c1c(C)cc(OC)c(C)c1C",
+    "mw": 354.49,
+    "first_approval": 1986
+  },
+  {
+    "molecule_chembl_id": "CHEMBL57",
+    "pref_name": "NEVIRAPINE",
+    "smiles": "Cc1ccnc2c1NC(=O)c1cccnc1N2C1CC1",
+    "mw": 266.3,
+    "first_approval": 1996
+  },
+  {
+    "molecule_chembl_id": "CHEMBL465",
+    "pref_name": "DRONABINOL",
+    "smiles": "CCCCCc1cc(O)c2c(c1)OC(C)(C)[C@@H]1CCC(C)=C[C@@H]21",
+    "mw": 314.47,
+    "first_approval": 1985
+  },
+  {
+    "molecule_chembl_id": "CHEMBL58",
+    "pref_name": "MITOXANTRONE",
+    "smiles": "O=C1c2c(O)ccc(O)c2C(=O)c2c(NCCNCCO)ccc(NCCNCCO)c21",
+    "mw": 444.49,
+    "first_approval": 1987
+  },
+  {
+    "molecule_chembl_id": "CHEMBL59",
+    "pref_name": "DOPAMINE",
+    "smiles": "NCCc1ccc(O)c(O)c1",
+    "mw": 153.18,
+    "first_approval": 1974
+  },
+  {
+    "molecule_chembl_id": "CHEMBL61",
+    "pref_name": "PODOFILOX",
+    "smiles": "COc1cc([C@@H]2c3cc4c(cc3[C@H](O)[C@H]3COC(=O)[C@H]23)OCO4)cc(OC)c1OC",
+    "mw": 414.41,
+    "first_approval": 1990
+  },
+  {
+    "molecule_chembl_id": "CHEMBL468",
+    "pref_name": "THALIDOMIDE",
+    "smiles": "O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1",
+    "mw": 258.23,
+    "first_approval": 1956
+  },
+  {
+    "molecule_chembl_id": "CHEMBL469",
+    "pref_name": "KETOROLAC",
+    "smiles": "O=C(c1ccccc1)c1ccc2n1CCC2C(=O)O",
+    "mw": 255.27,
+    "first_approval": 1989
+  },
+  {
+    "molecule_chembl_id": "CHEMBL471",
+    "pref_name": "SOTALOL",
+    "smiles": "CC(C)NCC(O)c1ccc(NS(C)(=O)=O)cc1",
+    "mw": 272.37,
+    "first_approval": 1992
+  },
+  {
+    "molecule_chembl_id": "CHEMBL472",
+    "pref_name": "GLYBURIDE",
+    "smiles": "COc1ccc(Cl)cc1C(=O)NCCc1ccc(S(=O)(=O)NC(=O)NC2CCCCC2)cc1",
+    "mw": 494.01,
+    "first_approval": 1984
+  },
+  {
+    "molecule_chembl_id": "CHEMBL9225",
+    "pref_name": "HEXESTROL",
+    "smiles": "CC[C@H](c1ccc(O)cc1)[C@@H](CC)c1ccc(O)cc1",
+    "mw": 270.37,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL473",
+    "pref_name": "DOFETILIDE",
+    "smiles": "CN(CCOc1ccc(NS(C)(=O)=O)cc1)CCc1ccc(NS(C)(=O)=O)cc1",
+    "mw": 441.58,
+    "first_approval": 1999
+  },
+  {
+    "molecule_chembl_id": "CHEMBL476",
+    "pref_name": "DACARBAZINE",
+    "smiles": "CN(C)/N=N/c1[nH]cnc1C(N)=O",
+    "mw": 182.19,
+    "first_approval": 1975
+  },
+  {
+    "molecule_chembl_id": "CHEMBL477",
+    "pref_name": "ADENOSINE",
+    "smiles": "Nc1ncnc2c1ncn2[C@@H]1O[C@H](CO)[C@@H](O)[C@H]1O",
+    "mw": 267.25,
+    "first_approval": 1989
+  },
+  {
+    "molecule_chembl_id": "CHEMBL479",
+    "pref_name": "THIORIDAZINE",
+    "smiles": "CSc1ccc2c(c1)N(CCC1CCCCN1C)c1ccccc1S2",
+    "mw": 370.59,
+    "first_approval": 1962
+  },
+  {
+    "molecule_chembl_id": "CHEMBL480",
+    "pref_name": "LANSOPRAZOLE",
+    "smiles": "Cc1c(OCC(F)(F)F)ccnc1C[S+]([O-])c1nc2ccccc2[nH]1",
+    "mw": 369.37,
+    "first_approval": 1995
+  },
+  {
+    "molecule_chembl_id": "CHEMBL481",
+    "pref_name": "IRINOTECAN",
+    "smiles": "CCc1c2c(nc3ccc(OC(=O)N4CCC(N5CCCCC5)CC4)cc13)-c1cc3c(c(=O)n1C2)COC(=O)[C@]3(O)CC",
+    "mw": 586.69,
+    "first_approval": 1996
+  },
+  {
+    "molecule_chembl_id": "CHEMBL70",
+    "pref_name": "MORPHINE",
+    "smiles": "CN1CC[C@]23c4c5ccc(O)c4O[C@H]2[C@@H](O)C=C[C@H]3[C@H]1C5",
+    "mw": 285.34,
+    "first_approval": 1984
+  },
+  {
+    "molecule_chembl_id": "CHEMBL485",
+    "pref_name": "CODEINE",
+    "smiles": "COc1ccc2c3c1O[C@H]1[C@@H](O)C=C[C@H]4[C@@H](C2)N(C)CC[C@@]341",
+    "mw": 299.37,
+    "first_approval": 1952
+  },
+  {
+    "molecule_chembl_id": "CHEMBL71",
+    "pref_name": "CHLORPROMAZINE",
+    "smiles": "CN(C)CCCN1c2ccccc2Sc2ccc(Cl)cc21",
+    "mw": 318.87,
+    "first_approval": 1957
+  },
+  {
+    "molecule_chembl_id": "CHEMBL72",
+    "pref_name": "DESIPRAMINE",
+    "smiles": "CNCCCN1c2ccccc2CCc2ccccc21",
+    "mw": 266.39,
+    "first_approval": 1964
+  },
+  {
+    "molecule_chembl_id": "CHEMBL488",
+    "pref_name": "AMINOGLUTETHIMIDE",
+    "smiles": "CCC1(c2ccc(N)cc2)CCC(=O)NC1=O",
+    "mw": 232.28,
+    "first_approval": 1980
+  },
+  {
+    "molecule_chembl_id": "CHEMBL76",
+    "pref_name": "CHLOROQUINE",
+    "smiles": "CCN(CC)CCCC(C)Nc1ccnc2cc(Cl)ccc12",
+    "mw": 319.88,
+    "first_approval": 1949
+  },
+  {
+    "molecule_chembl_id": "CHEMBL490",
+    "pref_name": "PAROXETINE",
+    "smiles": "Fc1ccc([C@@H]2CCNC[C@H]2COc2ccc3c(c2)OCO3)cc1",
+    "mw": 329.37,
+    "first_approval": 1992
+  },
+  {
+    "molecule_chembl_id": "CHEMBL416146",
+    "pref_name": "ETORICOXIB",
+    "smiles": "Cc1ccc(-c2ncc(Cl)cc2-c2ccc(S(C)(=O)=O)cc2)cn1",
+    "mw": 358.85,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL79",
+    "pref_name": "LIDOCAINE",
+    "smiles": "CCN(CC)CC(=O)Nc1c(C)cccc1C",
+    "mw": 234.34,
+    "first_approval": 1948
+  },
+  {
+    "molecule_chembl_id": "CHEMBL9967",
+    "pref_name": "PIRENZEPINE",
+    "smiles": "CN1CCN(CC(=O)N2c3ccccc3C(=O)Nc3cccnc32)CC1",
+    "mw": 351.41,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL492",
+    "pref_name": "ETIDOCAINE",
+    "smiles": "CCCN(CC)C(CC)C(=O)Nc1c(C)cccc1C",
+    "mw": 276.42,
+    "first_approval": 1976
+  },
+  {
+    "molecule_chembl_id": "CHEMBL80",
+    "pref_name": "NALOXONE",
+    "smiles": "C=CCN1CC[C@]23c4c5ccc(O)c4O[C@H]2C(=O)CC[C@@]3(O)[C@H]1C5",
+    "mw": 327.38,
+    "first_approval": 1971
+  },
+  {
+    "molecule_chembl_id": "CHEMBL81",
+    "pref_name": "RALOXIFENE",
+    "smiles": "O=C(c1ccc(OCCN2CCCCC2)cc1)c1c(-c2ccc(O)cc2)sc2cc(O)ccc12",
+    "mw": 473.59,
+    "first_approval": 1997
+  },
+  {
+    "molecule_chembl_id": "CHEMBL83",
+    "pref_name": "TAMOXIFEN",
+    "smiles": "CC/C(=C(\\c1ccccc1)c1ccc(OCCN(C)C)cc1)c1ccccc1",
+    "mw": 371.52,
+    "first_approval": 1977
+  },
+  {
+    "molecule_chembl_id": "CHEMBL494",
+    "pref_name": "ILOPROST",
+    "smiles": "CC#CCC(C)[C@H](O)/C=C/[C@@H]1[C@H]2C/C(=C/CCCC(=O)O)C[C@H]2C[C@H]1O",
+    "mw": 360.49,
+    "first_approval": 2003
+  },
+  {
+    "molecule_chembl_id": "CHEMBL84",
+    "pref_name": "TOPOTECAN",
+    "smiles": "CC[C@@]1(O)C(=O)OCc2c1cc1n(c2=O)Cc2cc3c(CN(C)C)c(O)ccc3nc2-1",
+    "mw": 421.45,
+    "first_approval": 1996
+  },
+  {
+    "molecule_chembl_id": "CHEMBL85",
+    "pref_name": "RISPERIDONE",
+    "smiles": "Cc1nc2n(c(=O)c1CCN1CCC(c3noc4cc(F)ccc34)CC1)CCCC2",
+    "mw": 410.49,
+    "first_approval": 1993
+  },
+  {
+    "molecule_chembl_id": "CHEMBL428880",
+    "pref_name": "CROMOLYN",
+    "smiles": "O=C(O)c1cc(=O)c2c(OCC(O)COc3cccc4oc(C(=O)O)cc(=O)c34)cccc2o1",
+    "mw": 468.37,
+    "first_approval": 1982
+  },
+  {
+    "molecule_chembl_id": "CHEMBL86",
+    "pref_name": "METOCLOPRAMIDE",
+    "smiles": "CCN(CC)CCNC(=O)c1cc(Cl)c(N)cc1OC",
+    "mw": 299.8,
+    "first_approval": 1979
+  },
+  {
+    "molecule_chembl_id": "CHEMBL495",
+    "pref_name": "ALPROSTADIL",
+    "smiles": "CCCCC[C@H](O)/C=C/[C@H]1[C@H](O)CC(=O)[C@@H]1CCCCCCC(=O)O",
+    "mw": 354.49,
+    "first_approval": 1981
+  },
+  {
+    "molecule_chembl_id": "CHEMBL496",
+    "pref_name": "HEXACHLOROPHENE",
+    "smiles": "Oc1c(Cl)cc(Cl)c(Cl)c1Cc1c(O)c(Cl)cc(Cl)c1Cl",
+    "mw": 406.91,
+    "first_approval": 1949
+  },
+  {
+    "molecule_chembl_id": "CHEMBL497",
+    "pref_name": "CLIOQUINOL",
+    "smiles": "Oc1c(I)cc(Cl)c2cccnc12",
+    "mw": 305.5,
+    "first_approval": 1934
+  },
+  {
+    "molecule_chembl_id": "CHEMBL10878",
+    "pref_name": "AGOMELATINE",
+    "smiles": "COc1ccc2cccc(CCNC(C)=O)c2c1",
+    "mw": 243.31,
+    "first_approval": 2009
+  },
+  {
+    "molecule_chembl_id": "CHEMBL88",
+    "pref_name": "CYCLOPHOSPHAMIDE ANHYDROUS",
+    "smiles": "O=P1(N(CCCl)CCCl)NCCCO1",
+    "mw": 261.09,
+    "first_approval": 1959
+  },
+  {
+    "molecule_chembl_id": "CHEMBL498",
+    "pref_name": "CHLORPROPAMIDE",
+    "smiles": "CCCNC(=O)NS(=O)(=O)c1ccc(Cl)cc1",
+    "mw": 276.75,
+    "first_approval": 1958
+  },
+  {
+    "molecule_chembl_id": "CHEMBL499",
+    "pref_name": "TIMOLOL",
+    "smiles": "CC(C)(C)NC[C@H](O)COc1nsnc1N1CCOCC1",
+    "mw": 316.43,
+    "first_approval": 1978
+  },
+  {
+    "molecule_chembl_id": "CHEMBL500",
+    "pref_name": "PINDOLOL",
+    "smiles": "CC(C)NCC(O)COc1cccc2[nH]ccc12",
+    "mw": 248.33,
+    "first_approval": 1982
+  },
+  {
+    "molecule_chembl_id": "CHEMBL276832",
+    "pref_name": "HYDRALAZINE",
+    "smiles": "NNc1nncc2ccccc12",
+    "mw": 160.18,
+    "first_approval": 1953
+  },
+  {
+    "molecule_chembl_id": "CHEMBL91",
+    "pref_name": "MICONAZOLE",
+    "smiles": "Clc1ccc(COC(Cn2ccnc2)c2ccc(Cl)cc2Cl)c(Cl)c1",
+    "mw": 416.13,
+    "first_approval": 1974
+  },
+  {
+    "molecule_chembl_id": "CHEMBL93",
+    "pref_name": "ZILEUTON",
+    "smiles": "CC(c1cc2ccccc2s1)N(O)C(N)=O",
+    "mw": 236.3,
+    "first_approval": 1996
+  },
+  {
+    "molecule_chembl_id": "CHEMBL94",
+    "pref_name": "PHYSOSTIGMINE",
+    "smiles": "CNC(=O)Oc1ccc2c(c1)[C@]1(C)CCN(C)[C@@H]1N2C",
+    "mw": 275.35,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL95",
+    "pref_name": "TACRINE",
+    "smiles": "Nc1c2c(nc3ccccc13)CCCC2",
+    "mw": 198.27,
+    "first_approval": 1993
+  },
+  {
+    "molecule_chembl_id": "CHEMBL502",
+    "pref_name": "DONEPEZIL",
+    "smiles": "COc1cc2c(cc1OC)C(=O)C(CC1CCN(Cc3ccccc3)CC1)C2",
+    "mw": 379.5,
+    "first_approval": 1996
+  },
+  {
+    "molecule_chembl_id": "CHEMBL503",
+    "pref_name": "LOVASTATIN",
+    "smiles": "CC[C@H](C)C(=O)O[C@H]1C[C@@H](C)C=C2C=C[C@H](C)[C@H](CC[C@@H]3C[C@@H](O)CC(=O)O3)[C@H]21",
+    "mw": 404.55,
+    "first_approval": 1987
+  },
+  {
+    "molecule_chembl_id": "CHEMBL11662",
+    "pref_name": "OZAGREL",
+    "smiles": "O=C(O)/C=C/c1ccc(Cn2ccnc2)cc1",
+    "mw": 228.25,
+    "first_approval": 1988
+  },
+  {
+    "molecule_chembl_id": "CHEMBL12610",
+    "pref_name": "BENZYDAMINE",
+    "smiles": "CN(C)CCCOc1nn(Cc2ccccc2)c2ccccc12",
+    "mw": 309.41,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL505",
+    "pref_name": "CHLORPHENIRAMINE",
+    "smiles": "CN(C)CCC(c1ccc(Cl)cc1)c1ccccn1",
+    "mw": 274.8,
+    "first_approval": 1950
+  },
+  {
+    "molecule_chembl_id": "CHEMBL506",
+    "pref_name": "PRIMAQUINE",
+    "smiles": "COc1cc(NC(C)CCCN)c2ncccc2c1",
+    "mw": 259.35,
+    "first_approval": 1952
+  },
+  {
+    "molecule_chembl_id": "CHEMBL509",
+    "pref_name": "MECLOFENAMIC ACID",
+    "smiles": "Cc1ccc(Cl)c(Nc2ccccc2C(=O)O)c1Cl",
+    "mw": 296.15,
+    "first_approval": 1980
+  },
+  {
+    "molecule_chembl_id": "CHEMBL511",
+    "pref_name": "PYRILAMINE",
+    "smiles": "COc1ccc(CN(CCN(C)C)c2ccccn2)cc1",
+    "mw": 285.39,
+    "first_approval": 1973
+  },
+  {
+    "molecule_chembl_id": "CHEMBL12713",
+    "pref_name": "SERTINDOLE",
+    "smiles": "O=C1NCCN1CCN1CCC(c2cn(-c3ccc(F)cc3)c3ccc(Cl)cc23)CC1",
+    "mw": 440.95,
+    "first_approval": 1996
+  },
+  {
+    "molecule_chembl_id": "CHEMBL513",
+    "pref_name": "CARMUSTINE",
+    "smiles": "O=NN(CCCl)C(=O)NCCCl",
+    "mw": 214.05,
+    "first_approval": 1977
+  },
+  {
+    "molecule_chembl_id": "CHEMBL514",
+    "pref_name": "LOMUSTINE",
+    "smiles": "O=NN(CCCl)C(=O)NC1CCCCC1",
+    "mw": 233.7,
+    "first_approval": 1976
+  },
+  {
+    "molecule_chembl_id": "CHEMBL515",
+    "pref_name": "CHLORAMBUCIL",
+    "smiles": "O=C(O)CCCc1ccc(N(CCCl)CCCl)cc1",
+    "mw": 304.22,
+    "first_approval": 1957
+  },
+  {
+    "molecule_chembl_id": "CHEMBL516",
+    "pref_name": "CYPROHEPTADINE",
+    "smiles": "CN1CCC(=C2c3ccccc3C=Cc3ccccc32)CC1",
+    "mw": 287.41,
+    "first_approval": 1961
+  },
+  {
+    "molecule_chembl_id": "CHEMBL12856",
+    "pref_name": "INAMRINONE",
+    "smiles": "Nc1cc(-c2ccncc2)c[nH]c1=O",
+    "mw": 187.2,
+    "first_approval": 1984
+  },
+  {
+    "molecule_chembl_id": "CHEMBL517",
+    "pref_name": "DISOPYRAMIDE",
+    "smiles": "CC(C)N(CCC(C(N)=O)(c1ccccc1)c1ccccn1)C(C)C",
+    "mw": 339.48,
+    "first_approval": 1977
+  },
+  {
+    "molecule_chembl_id": "CHEMBL98",
+    "pref_name": "VORINOSTAT",
+    "smiles": "O=C(CCCCCCC(=O)Nc1ccccc1)NO",
+    "mw": 264.32,
+    "first_approval": 2006
+  },
+  {
+    "molecule_chembl_id": "CHEMBL521",
+    "pref_name": "IBUPROFEN",
+    "smiles": "CC(C)Cc1ccc(C(C)C(=O)O)cc1",
+    "mw": 206.28,
+    "first_approval": 1974
+  },
+  {
+    "molecule_chembl_id": "CHEMBL13376",
+    "pref_name": "CLOMETACIN",
+    "smiles": "COc1ccc2c(C(=O)c3ccc(Cl)cc3)c(C)n(CC(=O)O)c2c1",
+    "mw": 357.79,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL13280",
+    "pref_name": "FLUNITRAZEPAM",
+    "smiles": "CN1C(=O)CN=C(c2ccccc2F)c2cc([N+](=O)[O-])ccc21",
+    "mw": 313.29,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL13209",
+    "pref_name": "NITRAZEPAM",
+    "smiles": "O=C1CN=C(c2ccccc2)c2cc([N+](=O)[O-])ccc2N1",
+    "mw": 281.27,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL524",
+    "pref_name": "METHOXAMINE",
+    "smiles": "COc1ccc(OC)c(C(O)C(C)N)c1",
+    "mw": 211.26,
+    "first_approval": 1982
+  },
+  {
+    "molecule_chembl_id": "CHEMBL526",
+    "pref_name": "PROPOFOL",
+    "smiles": "CC(C)c1cccc(C(C)C)c1O",
+    "mw": 178.27,
+    "first_approval": 1989
+  },
+  {
+    "molecule_chembl_id": "CHEMBL527",
+    "pref_name": "PIROXICAM",
+    "smiles": "CN1C(C(=O)Nc2ccccn2)=C(O)c2ccccc2S1(=O)=O",
+    "mw": 331.35,
+    "first_approval": 1982
+  },
+  {
+    "molecule_chembl_id": "CHEMBL528",
+    "pref_name": "CEFTIZOXIME",
+    "smiles": "CO/N=C(\\C(=O)N[C@@H]1C(=O)N2C(C(=O)O)=CCS[C@H]12)c1csc(N)n1",
+    "mw": 383.41,
+    "first_approval": 1983
+  },
+  {
+    "molecule_chembl_id": "CHEMBL101",
+    "pref_name": "PHENYLBUTAZONE",
+    "smiles": "CCCCC1C(=O)N(c2ccccc2)N(c2ccccc2)C1=O",
+    "mw": 308.38,
+    "first_approval": 1980
+  },
+  {
+    "molecule_chembl_id": "CHEMBL530",
+    "pref_name": "AMDINOCILLIN",
+    "smiles": "CC1(C)S[C@@H]2[C@H](/N=C/N3CCCCCC3)C(=O)N2[C@H]1C(=O)O",
+    "mw": 325.43,
+    "first_approval": 1984
+  },
+  {
+    "molecule_chembl_id": "CHEMBL531",
+    "pref_name": "PERGOLIDE",
+    "smiles": "CCCN1C[C@H](CSC)C[C@@H]2c3cccc4[nH]cc(c34)C[C@H]21",
+    "mw": 314.5,
+    "first_approval": 1988
+  },
+  {
+    "molecule_chembl_id": "CHEMBL533",
+    "pref_name": "IBUTILIDE",
+    "smiles": "CCCCCCCN(CC)CCCC(O)c1ccc(NS(C)(=O)=O)cc1",
+    "mw": 384.59,
+    "first_approval": 1995
+  },
+  {
+    "molecule_chembl_id": "CHEMBL103",
+    "pref_name": "PROGESTERONE",
+    "smiles": "CC(=O)[C@H]1CC[C@H]2[C@@H]3CCC4=CC(=O)CC[C@]4(C)[C@H]3CC[C@]12C",
+    "mw": 314.47,
+    "first_approval": 1976
+  },
+  {
+    "molecule_chembl_id": "CHEMBL534",
+    "pref_name": "KETOTIFEN",
+    "smiles": "CN1CCC(=C2c3ccccc3CC(=O)c3sccc32)CC1",
+    "mw": 309.43,
+    "first_approval": 1999
+  },
+  {
+    "molecule_chembl_id": "CHEMBL535",
+    "pref_name": "SUNITINIB",
+    "smiles": "CCN(CC)CCNC(=O)c1c(C)[nH]c(/C=C2\\C(=O)Nc3ccc(F)cc32)c1C",
+    "mw": 398.48,
+    "first_approval": 2006
+  },
+  {
+    "molecule_chembl_id": "CHEMBL104",
+    "pref_name": "CLOTRIMAZOLE",
+    "smiles": "Clc1ccccc1C(c1ccccc1)(c1ccccc1)n1ccnc1",
+    "mw": 344.85,
+    "first_approval": 1975
+  },
+  {
+    "molecule_chembl_id": "CHEMBL105",
+    "pref_name": "MITOMYCIN",
+    "smiles": "CO[C@@]12[C@H](COC(N)=O)C3=C(C(=O)C(C)=C(N)C3=O)N1C[C@@H]1N[C@@H]12",
+    "mw": 334.33,
+    "first_approval": 1981
+  },
+  {
+    "molecule_chembl_id": "CHEMBL546",
+    "pref_name": "OXPRENOLOL",
+    "smiles": "C=CCOc1ccccc1OCC(O)CNC(C)C",
+    "mw": 265.35,
+    "first_approval": 1983
+  },
+  {
+    "molecule_chembl_id": "CHEMBL106",
+    "pref_name": "FLUCONAZOLE",
+    "smiles": "OC(Cn1cncn1)(Cn1cncn1)c1ccc(F)cc1F",
+    "mw": 306.28,
+    "first_approval": 1990
+  },
+  {
+    "molecule_chembl_id": "CHEMBL547",
+    "pref_name": "ISOTRETINOIN",
+    "smiles": "CC1=C(/C=C/C(C)=C/C=C/C(C)=C\\C(=O)O)C(C)(C)CCC1",
+    "mw": 300.44,
+    "first_approval": 1982
+  },
+  {
+    "molecule_chembl_id": "CHEMBL14376",
+    "pref_name": "ILOPERIDONE",
+    "smiles": "COc1cc(C(C)=O)ccc1OCCCN1CCC(c2noc3cc(F)ccc23)CC1",
+    "mw": 426.49,
+    "first_approval": 2009
+  },
+  {
+    "molecule_chembl_id": "CHEMBL548",
+    "pref_name": "DINOPROSTONE",
+    "smiles": "CCCCC[C@H](O)/C=C/[C@H]1[C@H](O)CC(=O)[C@@H]1C/C=C\\CCCC(=O)O",
+    "mw": 352.47,
+    "first_approval": 1977
+  },
+  {
+    "molecule_chembl_id": "CHEMBL278020",
+    "pref_name": "NEOSTIGMINE",
+    "smiles": "CN(C)C(=O)Oc1cccc([N+](C)(C)C)c1",
+    "mw": 223.3,
+    "first_approval": 2013
+  },
+  {
+    "molecule_chembl_id": "CHEMBL14370",
+    "pref_name": "REBOXETINE",
+    "smiles": "CCOc1ccccc1OC(c1ccccc1)C1CNCCO1",
+    "mw": 313.4,
+    "first_approval": 1997
+  },
+  {
+    "molecule_chembl_id": "CHEMBL549",
+    "pref_name": "CITALOPRAM",
+    "smiles": "CN(C)CCCC1(c2ccc(F)cc2)OCc2cc(C#N)ccc21",
+    "mw": 324.4,
+    "first_approval": 1998
+  },
+  {
+    "molecule_chembl_id": "CHEMBL550",
+    "pref_name": "PILOCARPINE",
+    "smiles": "CC[C@@H]1C(=O)OC[C@@H]1Cc1cncn1C",
+    "mw": 208.26,
+    "first_approval": 1974
+  },
+  {
+    "molecule_chembl_id": "CHEMBL107",
+    "pref_name": "COLCHICINE",
+    "smiles": "COc1cc2c(c(OC)c1OC)-c1ccc(OC)c(=O)cc1[C@@H](NC(C)=O)CC2",
+    "mw": 399.44,
+    "first_approval": 1961
+  },
+  {
+    "molecule_chembl_id": "CHEMBL553",
+    "pref_name": "ERLOTINIB",
+    "smiles": "C#Cc1cccc(Nc2ncnc3cc(OCCOC)c(OCCOC)cc23)c1",
+    "mw": 393.44,
+    "first_approval": 2004
+  },
+  {
+    "molecule_chembl_id": "CHEMBL554",
+    "pref_name": "LAPATINIB",
+    "smiles": "CS(=O)(=O)CCNCc1ccc(-c2ccc3ncnc(Nc4ccc(OCc5cccc(F)c5)c(Cl)c4)c3c2)o1",
+    "mw": 581.07,
+    "first_approval": 2007
+  },
+  {
+    "molecule_chembl_id": "CHEMBL15023",
+    "pref_name": "TRIFLUPERIDOL",
+    "smiles": "O=C(CCCN1CCC(O)(c2cccc(C(F)(F)F)c2)CC1)c1ccc(F)cc1",
+    "mw": 409.42,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL108",
+    "pref_name": "CARBAMAZEPINE",
+    "smiles": "NC(=O)N1c2ccccc2C=Cc2ccccc21",
+    "mw": 236.27,
+    "first_approval": 1968
+  },
+  {
+    "molecule_chembl_id": "CHEMBL277100",
+    "pref_name": "TEMAFLOXACIN",
+    "smiles": "CC1CN(c2cc3c(cc2F)c(=O)c(C(=O)O)cn3-c2ccc(F)cc2F)CCN1",
+    "mw": 417.39,
+    "first_approval": 1992
+  },
+  {
+    "molecule_chembl_id": "CHEMBL110",
+    "pref_name": "BENZNIDAZOLE",
+    "smiles": "O=C(Cn1ccnc1[N+](=O)[O-])NCc1ccccc1",
+    "mw": 260.25,
+    "first_approval": 2017
+  },
+  {
+    "molecule_chembl_id": "CHEMBL556",
+    "pref_name": "DEFEROXAMINE",
+    "smiles": "CC(=O)N(O)CCCCCNC(=O)CCC(=O)N(O)CCCCCNC(=O)CCC(=O)N(O)CCCCCN",
+    "mw": 560.69,
+    "first_approval": 1968
+  },
+  {
+    "molecule_chembl_id": "CHEMBL558",
+    "pref_name": "MEXILETINE",
+    "smiles": "Cc1cccc(C)c1OCC(C)N",
+    "mw": 179.26,
+    "first_approval": 1985
+  },
+  {
+    "molecule_chembl_id": "CHEMBL111",
+    "pref_name": "RIMONABANT",
+    "smiles": "Cc1c(C(=O)NN2CCCCC2)nn(-c2ccc(Cl)cc2Cl)c1-c1ccc(Cl)cc1",
+    "mw": 463.8,
+    "first_approval": 2006
+  },
+  {
+    "molecule_chembl_id": "CHEMBL273575",
+    "pref_name": "NOMIFENSINE",
+    "smiles": "CN1Cc2c(N)cccc2C(c2ccccc2)C1",
+    "mw": 238.33,
+    "first_approval": 1984
+  },
+  {
+    "molecule_chembl_id": "CHEMBL561",
+    "pref_name": "LOMEFLOXACIN",
+    "smiles": "CCn1cc(C(=O)O)c(=O)c2cc(F)c(N3CCNC(C)C3)c(F)c21",
+    "mw": 351.35,
+    "first_approval": 1992
+  },
+  {
+    "molecule_chembl_id": "CHEMBL562",
+    "pref_name": "GRISEOFULVIN",
+    "smiles": "COC1=CC(=O)C[C@@H](C)[C@]12Oc1c(Cl)c(OC)cc(OC)c1C2=O",
+    "mw": 352.77,
+    "first_approval": 1962
+  },
+  {
+    "molecule_chembl_id": "CHEMBL563",
+    "pref_name": "FLURBIPROFEN",
+    "smiles": "CC(C(=O)O)c1ccc(-c2ccccc2)c(F)c1",
+    "mw": 244.26,
+    "first_approval": 1986
+  },
+  {
+    "molecule_chembl_id": "CHEMBL564",
+    "pref_name": "PROMAZINE",
+    "smiles": "CN(C)CCCN1c2ccccc2Sc2ccccc21",
+    "mw": 284.43,
+    "first_approval": 1956
+  },
+  {
+    "molecule_chembl_id": "CHEMBL565",
+    "pref_name": "CLOFIBRATE",
+    "smiles": "CCOC(=O)C(C)(C)Oc1ccc(Cl)cc1",
+    "mw": 242.7,
+    "first_approval": 1967
+  },
+  {
+    "molecule_chembl_id": "CHEMBL112",
+    "pref_name": "ACETAMINOPHEN",
+    "smiles": "CC(=O)Nc1ccc(O)cc1",
+    "mw": 151.16,
+    "first_approval": 1968
+  },
+  {
+    "molecule_chembl_id": "CHEMBL113",
+    "pref_name": "CAFFEINE",
+    "smiles": "Cn1c(=O)c2c(ncn2C)n(C)c1=O",
+    "mw": 194.19,
+    "first_approval": 1948
+  },
+  {
+    "molecule_chembl_id": "CHEMBL16073",
+    "pref_name": "PHENACETIN",
+    "smiles": "CCOc1ccc(NC(C)=O)cc1",
+    "mw": 179.22,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL567",
+    "pref_name": "PERPHENAZINE",
+    "smiles": "OCCN1CCN(CCCN2c3ccccc3Sc3ccc(Cl)cc32)CC1",
+    "mw": 403.98,
+    "first_approval": 1957
+  },
+  {
+    "molecule_chembl_id": "CHEMBL568",
+    "pref_name": "OXAZEPAM",
+    "smiles": "O=C1Nc2ccc(Cl)cc2C(c2ccccc2)=NC1O",
+    "mw": 286.72,
+    "first_approval": 1965
+  },
+  {
+    "molecule_chembl_id": "CHEMBL15770",
+    "pref_name": "SULINDAC",
+    "smiles": "CC1=C(CC(=O)O)c2cc(F)ccc2/C1=C\\c1ccc([S+](C)[O-])cc1",
+    "mw": 356.42,
+    "first_approval": 1978
+  },
+  {
+    "molecule_chembl_id": "CHEMBL15677",
+    "pref_name": "FENCLOFENAC",
+    "smiles": "O=C(O)Cc1ccccc1Oc1ccc(Cl)cc1Cl",
+    "mw": 297.14,
+    "first_approval": 1978
+  },
+  {
+    "molecule_chembl_id": "CHEMBL276520",
+    "pref_name": "INDALPINE",
+    "smiles": "c1ccc2c(CCC3CCNCC3)c[nH]c2c1",
+    "mw": 228.34,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL569",
+    "pref_name": "PROCAINE",
+    "smiles": "CCN(CC)CCOC(=O)c1ccc(N)cc1",
+    "mw": 236.31,
+    "first_approval": 1954
+  },
+  {
+    "molecule_chembl_id": "CHEMBL570",
+    "pref_name": "TRIFLUPROMAZINE",
+    "smiles": "CN(C)CCCN1c2ccccc2Sc2ccc(C(F)(F)F)cc21",
+    "mw": 352.43,
+    "first_approval": 1957
+  },
+  {
+    "molecule_chembl_id": "CHEMBL571",
+    "pref_name": "KETOPROFEN",
+    "smiles": "CC(C(=O)O)c1cccc(C(=O)c2ccccc2)c1",
+    "mw": 254.29,
+    "first_approval": 1986
+  },
+  {
+    "molecule_chembl_id": "CHEMBL572",
+    "pref_name": "NITROFURANTOIN",
+    "smiles": "O=C1CN(/N=C/c2ccc([N+](=O)[O-])o2)C(=O)N1",
+    "mw": 238.16,
+    "first_approval": 1953
+  },
+  {
+    "molecule_chembl_id": "CHEMBL15870",
+    "pref_name": "INDOPROFEN",
+    "smiles": "CC(C(=O)O)c1ccc(N2Cc3ccccc3C2=O)cc1",
+    "mw": 281.31,
+    "first_approval": 1979
+  },
+  {
+    "molecule_chembl_id": "CHEMBL15891",
+    "pref_name": "LINDANE",
+    "smiles": "Cl[C@H]1[C@H](Cl)[C@@H](Cl)[C@@H](Cl)[C@H](Cl)[C@H]1Cl",
+    "mw": 290.83,
+    "first_approval": 1974
+  },
+  {
+    "molecule_chembl_id": "CHEMBL575",
+    "pref_name": "METHICILLIN",
+    "smiles": "COc1cccc(OC)c1C(=O)N[C@@H]1C(=O)N2[C@@H]1SC(C)(C)[C@@H]2C(=O)O",
+    "mw": 380.42,
+    "first_approval": 1982
+  },
+  {
+    "molecule_chembl_id": "CHEMBL577",
+    "pref_name": "ENALAPRILAT ANHYDROUS",
+    "smiles": "C[C@H](N[C@@H](CCc1ccccc1)C(=O)O)C(=O)N1CCC[C@H]1C(=O)O",
+    "mw": 348.4,
+    "first_approval": 1988
+  },
+  {
+    "molecule_chembl_id": "CHEMBL578",
+    "pref_name": "ENALAPRIL",
+    "smiles": "CCOC(=O)[C@H](CCc1ccccc1)N[C@@H](C)C(=O)N1CCC[C@H]1C(=O)O",
+    "mw": 376.45,
+    "first_approval": 1985
+  },
+  {
+    "molecule_chembl_id": "CHEMBL580",
+    "pref_name": "LORAZEPAM",
+    "smiles": "O=C1Nc2ccc(Cl)cc2C(c2ccccc2Cl)=NC1O",
+    "mw": 321.16,
+    "first_approval": 1977
+  },
+  {
+    "molecule_chembl_id": "CHEMBL277062",
+    "pref_name": "BROMAZEPAM",
+    "smiles": "O=C1CN=C(c2ccccn2)c2cc(Br)ccc2N1",
+    "mw": 316.16,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL277535",
+    "pref_name": "BIFONAZOLE",
+    "smiles": "c1ccc(-c2ccc(C(c3ccccc3)n3ccnc3)cc2)cc1",
+    "mw": 310.4,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL583",
+    "pref_name": "GREPAFLOXACIN",
+    "smiles": "Cc1c(F)c(N2CCNC(C)C2)cc2c1c(=O)c(C(=O)O)cn2C1CC1",
+    "mw": 359.4,
+    "first_approval": 1997
+  },
+  {
+    "molecule_chembl_id": "CHEMBL115",
+    "pref_name": "INDINAVIR ANHYDROUS",
+    "smiles": "CC(C)(C)NC(=O)[C@@H]1CN(Cc2cccnc2)CCN1C[C@@H](O)C[C@@H](Cc1ccccc1)C(=O)N[C@H]1c2ccccc2C[C@H]1O",
+    "mw": 613.8,
+    "first_approval": 1996
+  },
+  {
+    "molecule_chembl_id": "CHEMBL584",
+    "pref_name": "NELFINAVIR",
+    "smiles": "Cc1c(O)cccc1C(=O)N[C@@H](CSc1ccccc1)[C@H](O)CN1C[C@H]2CCCC[C@H]2C[C@H]1C(=O)NC(C)(C)C",
+    "mw": 567.8,
+    "first_approval": 1997
+  },
+  {
+    "molecule_chembl_id": "CHEMBL116",
+    "pref_name": "AMPRENAVIR",
+    "smiles": "CC(C)CN(C[C@@H](O)[C@H](Cc1ccccc1)NC(=O)O[C@H]1CCOC1)S(=O)(=O)c1ccc(N)cc1",
+    "mw": 505.64,
+    "first_approval": 1999
+  },
+  {
+    "molecule_chembl_id": "CHEMBL585",
+    "pref_name": "TRIAMTERENE",
+    "smiles": "Nc1nc(N)c2nc(-c3ccccc3)c(N)nc2n1",
+    "mw": 253.27,
+    "first_approval": 1964
+  },
+  {
+    "molecule_chembl_id": "CHEMBL16476",
+    "pref_name": "PRONETALOL",
+    "smiles": "CC(C)NCC(O)c1ccc2ccccc2c1",
+    "mw": 229.32,
+    "first_approval": null
+  },
+  {
+    "molecule_chembl_id": "CHEMBL118",
+    "pref_name": "CELECOXIB",
+    "smiles": "Cc1ccc(-c2cc(C(F)(F)F)nn2-c2ccc(S(N)(=O)=O)cc2)cc1",
+    "mw": 381.38,
+    "first_approval": 1998
+  },
+  {
+    "molecule_chembl_id": "CHEMBL119",
+    "pref_name": "TRIMETREXATE",
+    "smiles": "COc1cc(NCc2ccc3nc(N)nc(N)c3c2C)cc(OC)c1OC",
+    "mw": 369.43,
+    "first_approval": 1993
+  },
+  {
+    "molecule_chembl_id": "CHEMBL588",
+    "pref_name": "FENOLDOPAM",
+    "smiles": "Oc1ccc(C2CNCCc3c2cc(O)c(O)c3Cl)cc1",
+    "mw": 305.76,
+    "first_approval": 1997
+  },
+  {
+    "molecule_chembl_id": "CHEMBL589",
+    "pref_name": "ROPINIROLE",
+    "smiles": "CCCN(CCC)CCc1cccc2c1CC(=O)N2",
+    "mw": 260.38,
+    "first_approval": 1997
+  },
+  {
+    "molecule_chembl_id": "CHEMBL590",
+    "pref_name": "MENADIONE",
+    "smiles": "CC1=CC(=O)c2ccccc2C1=O",
+    "mw": 172.18,
+    "first_approval": 1982
+  },
+  {
+    "molecule_chembl_id": "CHEMBL17157",
+    "pref_name": "TERFENADINE",
+    "smiles": "CC(C)(C)c1ccc(C(O)CCCN2CCC(C(O)(c3ccccc3)c3ccccc3)CC2)cc1",
+    "mw": 471.69,
+    "first_approval": 1985
+  },
+  {
+    "molecule_chembl_id": "CHEMBL592",
+    "pref_name": "LEVORPHANOL",
+    "smiles": "CN1CC[C@]23CCCC[C@H]2[C@H]1Cc1ccc(O)cc13",
+    "mw": 257.38,
+    "first_approval": 1991
+  },
+  {
+    "molecule_chembl_id": "CHEMBL593",
+    "pref_name": "DELAVIRDINE",
+    "smiles": "CC(C)Nc1cccnc1N1CCN(C(=O)c2cc3cc(NS(C)(=O)=O)ccc3[nH]2)CC1",
+    "mw": 456.57,
+    "first_approval": 1997
+  },
+  {
+    "molecule_chembl_id": "CHEMBL594",
+    "pref_name": "EMEDASTINE",
+    "smiles": "CCOCCn1c(N2CCCN(C)CC2)nc2ccccc21",
+    "mw": 302.42,
+    "first_approval": 1997
+  },
+  {
+    "molecule_chembl_id": "CHEMBL595",
+    "pref_name": "PIOGLITAZONE",
+    "smiles": "CCc1ccc(CCOc2ccc(CC3SC(=O)NC3=O)cc2)nc1",
+    "mw": 356.45,
+    "first_approval": 1999
+  },
+  {
+    "molecule_chembl_id": "CHEMBL596",
+    "pref_name": "FENTANYL",
+    "smiles": "CCC(=O)N(c1ccccc1)C1CCN(CCc2ccccc2)CC1",
+    "mw": 336.48,
+    "first_approval": 1968
+  },
+  {
+    "molecule_chembl_id": "CHEMBL121",
+    "pref_name": "ROSIGLITAZONE",
+    "smiles": "CN(CCOc1ccc(CC2SC(=O)NC2=O)cc1)c1ccccn1",
+    "mw": 357.44,
+    "first_approval": 1999
+  },
+  {
+    "molecule_chembl_id": "CHEMBL17860",
+    "pref_name": "LOFEXIDINE",
+    "smiles": "CC(Oc1c(Cl)cccc1Cl)C1=NCCN1",
+    "mw": 259.14,
+    "first_approval": 2018
+  },
+  {
+    "molecule_chembl_id": "CHEMBL597",
+    "pref_name": "PHENTOLAMINE",
+    "smiles": "Cc1ccc(N(CC2=NCCN2)c2cccc(O)c2)cc1",
+    "mw": 281.36,
+    "first_approval": 1952
+  },
+  {
+    "molecule_chembl_id": "CHEMBL18442",
+    "pref_name": "PLERIXAFOR",
+    "smiles": "c1cc(CN2CCCNCCNCCCNCC2)ccc1CN1CCCNCCNCCCNCC1",
+    "mw": 502.8,
+    "first_approval": 2008
+  },
+  {
+    "molecule_chembl_id": "CHEMBL18116",
+    "pref_name": "TOLOXATONE",
+    "smiles": "Cc1cccc(N2CC(CO)OC2=O)c1",
+    "mw": 207.23,
+    "first_approval": 1984
+  },
+  {
+    "molecule_chembl_id": "CHEMBL599",
+    "pref_name": "MELOXICAM",
+    "smiles": "Cc1cnc(NC(=O)C2=C(O)c3ccccc3S(=O)(=O)N2C)s1",
+    "mw": 351.41,
+    "first_approval": 2000
+  },
+  {
+    "molecule_chembl_id": "CHEMBL600",
+    "pref_name": "ACETYLCYSTEINE",
+    "smiles": "CC(=O)N[C@@H](CS)C(=O)O",
+    "mw": 163.2,
+    "first_approval": 1963
+  },
+  {
+    "molecule_chembl_id": "CHEMBL19019",
+    "pref_name": "NALTREXONE",
+    "smiles": "O=C1CC[C@@]2(O)[C@H]3Cc4ccc(O)c5c4[C@@]2(CCN3CC2CC2)[C@H]1O5",
+    "mw": 341.41,
+    "first_approval": 1984
+  },
+  {
+    "molecule_chembl_id": "CHEMBL603",
+    "pref_name": "ZAFIRLUKAST",
+    "smiles": "COc1cc(C(=O)NS(=O)(=O)c2ccccc2C)ccc1Cc1cn(C)c2ccc(NC(=O)OC3CCCC3)cc12",
+    "mw": 575.69,
+    "first_approval": 1996
+  },
+  {
+    "molecule_chembl_id": "CHEMBL276568",
+    "pref_name": "CEFPROZIL ANHYDROUS, (E)-",
+    "smiles": "C/C=C/C1=C(C(=O)O)N2C(=O)[C@@H](NC(=O)[C@H](N)c3ccc(O)cc3)[C@H]2SC1",
+    "mw": 389.43,
+    "first_approval": 1991
+  },
+  {
+    "molecule_chembl_id": "CHEMBL122",
+    "pref_name": "ROFECOXIB",
+    "smiles": "CS(=O)(=O)c1ccc(C2=C(c3ccccc3)C(=O)OC2)cc1",
+    "mw": 314.36,
+    "first_approval": 1999
+  },
+  {
+    "molecule_chembl_id": "CHEMBL19236",
+    "pref_name": "MOXONIDINE",
+    "smiles": "COc1nc(C)nc(Cl)c1NC1=NCCN1",
+    "mw": 241.68,
+    "first_approval": 1991
+  },
+  {
+    "molecule_chembl_id": "CHEMBL606",
+    "pref_name": "MISOPROSTOL",
+    "smiles": "CCCCC(C)(O)C/C=C/[C@H]1[C@H](O)CC(=O)[C@@H]1CCCCCCC(=O)OC",
+    "mw": 382.54,
+    "first_approval": 1988
+  },
+  {
+    "molecule_chembl_id": "CHEMBL278623",
+    "pref_name": "MACIMORELIN",
+    "smiles": "CC(C)(N)C(=O)N[C@H](Cc1c[nH]c2ccccc12)C(=O)N[C@H](Cc1c[nH]c2ccccc12)NC=O",
+    "mw": 474.57,
+    "first_approval": 2017
+  },
+  {
+    "molecule_chembl_id": "CHEMBL607",
+    "pref_name": "MEPERIDINE",
+    "smiles": "CCOC(=O)C1(c2ccccc2)CCN(C)CC1",
+    "mw": 247.34,
+    "first_approval": 1942
+  }
+]

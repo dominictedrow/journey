@@ -1,0 +1,52 @@
+{
+  "mission": "eMolecules Pure-ML System Discovery & Empirical Cheminformatics Testing",
+  "target_stakeholders": [
+    "Dr. Lester Marrison (SVP Operations, IT, Supplier Networks, AI + Automated Chemistry)",
+    "Dr. Niko Gubernator (CEO)"
+  ],
+  "current_wave": 5,
+  "wave4_gate_verdict": "CONDITIONAL_PASS_TO_WAVE_5",
+  "mandatory_redlines": [
+    "DROP exp01 LightGBM surrogate AUC (0.9987/0.9989) due to circular feature leakage.",
+    "BAN exp03 synthetic spoofing AUROC (0.9999/1.0000) from headline claims; ground CatGuard-GNN in real MolStandardize collision audit.",
+    "Disclose exp05 deterministic inverse-Boc unmasking, BRICS-tagged BRICSBuild inputs, and 10x ChEMBL 2005-2010 count scaling.",
+    "Disclose exp02 white-box surrogate optimization for ChemChaff-DP decoys.",
+    "Label exp04 SC-1 & SC-3 explicitly as calibrated parametric simulations and explain copula failure clustering."
+  ],
+  "top_10_ranked_hypotheses": [
+    {"rank": 1, "id": "CAP-ML-01", "name": "CapSurv-GNN", "score": 95, "owner": "capsule_chem_hunter", "status": "PASSED_WAVE4"},
+    {"rank": 2, "id": "SC-ML-02", "name": "PlateShield-CP", "score": 94, "owner": "supply_chain_quant", "status": "PASSED_WAVE4"},
+    {"rank": 3, "id": "CHEM_CYBER_01", "name": "ChemChaff-DP", "score": 92, "owner": "chem_cyber_ml", "status": "PASSED_WAVE4"},
+    {"rank": 4, "id": "CAP-ML-02", "name": "Synple-Conformal-QC", "score": 90, "owner": "capsule_chem_hunter", "status": "PASSED_WAVE4"},
+    {"rank": 5, "id": "CHEM_CYBER_02", "name": "RetroReach-GNN", "score": 87, "owner": "chem_cyber_ml", "status": "PASSED_WAVE4"},
+    {"rank": 6, "id": "VQ-BP-02", "name": "SynthonPulse-TGN", "score": 86, "owner": "venture_signal_quant", "status": "PASSED_WAVE4"},
+    {"rank": 7, "id": "SC-ML-01", "name": "PhantomHazard-CP", "score": 83, "owner": "supply_chain_quant", "status": "PASSED_WAVE4"},
+    {"rank": 8, "id": "VQ-BP-01", "name": "SynthAudit-CP", "score": 82, "owner": "venture_signal_quant", "status": "PASSED_WAVE4"},
+    {"rank": 9, "id": "CAP-ML-03", "name": "CapsuleRetro-AL", "score": 81, "owner": "capsule_chem_hunter", "status": "PASSED_WAVE4"},
+    {"rank": 10, "id": "CHEM_CYBER_03", "name": "CatGuard-GNN", "score": 78, "owner": "chem_cyber_ml", "status": "PASSED_WAVE4"}
+  ],
+  "killed_ideas": [
+    "VQ-BP-03 (BioVenture-Survival) — Killed in Wave 4: zero Wave 3 validation, overlaps PitchBook/Evaluate/Avista PE workflows, small right-censored sample.",
+    "SC-ML-03 (BundleOpt-QC) — Killed in Wave 4: zero Wave 3 validation, overlaps CHEM_CYBER_03 on SDF price anomalies, classical MILP lacks Pure-ML moat.",
+    "K1: LLM wrappers / Zendesk bots / RAG / CoA PDF-OCR",
+    "K2: Generic 2D/3D virtual screening, docking, SA score, standard retrosynthesis",
+    "K3: Basic Synple-eXplore BB-compatibility filtering (already in production)",
+    "K4: Static single-molecule controlled-substance / HS-code rule screening (Scitegrity CS2/ExpediChem)"
+  ],
+  "verified_datasets": [
+    "https://downloads.emolecules.com/free/2026-12-01/version.smi.gz (15,000 real structures tested)",
+    "ChEMBL 34 / REST API (1,987 bioactive ligands across 8 targets; 262 FDA-approved drugs)",
+    "Perera et al. Science 2018 Suzuki HTE (4,620 real reactions tested)",
+    "SureChEMBL 2.0",
+    "ORD (Open Reaction Database)",
+    "SolProp / BigSolDB 2.0 / AqSolDB / OPERA pKa"
+  ],
+  "experiments": [
+    "experiments/exp01_capsule_collisions/",
+    "experiments/exp02_sar_deanonymization/",
+    "experiments/exp03_catalog_standardization_spoofing/",
+    "experiments/exp04_supply_chain_plateshield/",
+    "experiments/exp05_venture_precursor_benchmarks/",
+    "experiments/EXPERIMENT_SUMMARY.md"
+  ]
+}

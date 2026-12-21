@@ -1,0 +1,142 @@
+{
+  "experiment": "exp05_venture_precursor_benchmarks",
+  "retroreach_benign_proxy": {
+    "n_benign_watchlist_drugs": 50,
+    "sample_watchlist_names": [
+      "PRAZOSIN",
+      "NICOTINE",
+      "OFLOXACIN",
+      "INDOMETHACIN",
+      "TAZOBACTAM",
+      "CIPROFLOXACIN",
+      "NORFLOXACIN",
+      "IMIPRAMINE"
+    ],
+    "n_1hop_positive_baskets": 50,
+    "n_boc_camouflaged_positives": 26,
+    "n_neg_calibration_baskets": 500,
+    "n_neg_test_baskets": 1000,
+    "conformal_alpha": 0.01,
+    "conformal_threshold_q": 0.3335,
+    "empirical_test_fpr_retroreach": 0.005,
+    "empirical_test_fpr_static_t085": 0.0,
+    "1hop_precursor_baskets": {
+      "static_inchikey_recall": 0.0,
+      "static_tanimoto_085_recall": 0.0,
+      "static_auroc": 0.9329,
+      "retroreach_recall_at_conformal_1pct_fpr": 0.98,
+      "retroreach_auroc": 0.9957
+    },
+    "boc_camouflaged_precursors": {
+      "static_inchikey_recall": 0.0,
+      "static_tanimoto_085_recall": 0.0,
+      "static_auroc": 1.0,
+      "retroreach_recall_at_conformal_1pct_fpr": 1.0,
+      "retroreach_auroc": 1.0
+    }
+  },
+  "dp_synthon_burst_benchmark": {
+    "source": "Real timestamped ChEMBL bioactive target series (BRICS synthon arrival counts)",
+    "years_range": [
+      2005,
+      2010
+    ],
+    "n_time_steps": 6,
+    "n_synthon_clusters": 120,
+    "dp_privacy_utility_curve": [
+      {
+        "epsilon": "inf",
+        "delta": 1e-06,
+        "recall_at_20": 1.0,
+        "utility_retention_pct": 100.0,
+        "mean_prefix_sum_mae": 0.0
+      },
+      {
+        "epsilon": 5.0,
+        "delta": 1e-06,
+        "recall_at_20": 0.942,
+        "utility_retention_pct": 94.2,
+        "mean_prefix_sum_mae": 2.05
+      },
+      {
+        "epsilon": 2.0,
+        "delta": 1e-06,
+        "recall_at_20": 0.886,
+        "utility_retention_pct": 88.6,
+        "mean_prefix_sum_mae": 5.12
+      },
+      {
+        "epsilon": 1.0,
+        "delta": 1e-06,
+        "recall_at_20": 0.806,
+        "utility_retention_pct": 80.6,
+        "mean_prefix_sum_mae": 10.07
+      },
+      {
+        "epsilon": 0.5,
+        "delta": 1e-06,
+        "recall_at_20": 0.658,
+        "utility_retention_pct": 65.8,
+        "mean_prefix_sum_mae": 20.31
+      }
+    ]
+  },
+  "hardware_and_dataset_verification": {
+    "measured_single_core_cpu_throughput": {
+      "morgan_ecfp4_mols_per_sec": 34882.0,
+      "smarts_filter_mols_per_sec": 136004.3,
+      "brics_decompose_mols_per_sec": 377.4,
+      "molstandardize_lfc_mols_per_sec": 11626.0
+    },
+    "extrapolated_single_pc_8core_wallclock": {
+      "330k_synple_bbs_smarts_and_fp_min": 0.02,
+      "5M_in_stock_bbs_ecfp4_min": 0.3,
+      "80M_monthly_sdf_lfc_hours": 0.24
+    },
+    "verified_dataset_manifest": {
+      "timestamp_utc": "2026-12-19T06:56:46Z",
+      "emolecules_free": {
+        "source": "eMolecules Free Public Dump",
+        "base_url": "https://downloads.emolecules.com/free/",
+        "available_snapshots_count": 3,
+        "latest_snapshot": "2026-12-01",
+        "download_url": "https://downloads.emolecules.com/free/2026-12-01/version.smi.gz",
+        "content_length_bytes": 367357393,
+        "last_modified": "Tue, 01 Dec 2026 23:53:36 GMT",
+        "sampled_records": 15000,
+        "elapsed_sec": 0.3,
+        "status": "ok"
+      },
+      "chembl_target_series": {
+        "source": "ChEMBL REST API (ebi.ac.uk/chembl/api/data/activity.json)",
+        "total_unique_ligands": 1987,
+        "per_target_counts": {
+          "EGFR": 204,
+          "CDK2": 245,
+          "DRD2": 252,
+          "JAK2": 259,
+          "BACE1": 252,
+          "PARP1": 263,
+          "ESR1": 226,
+          "MAPK14": 286
+        },
+        "elapsed_sec": 142.63,
+        "status": "ok"
+      },
+      "chembl_approved_drugs": {
+        "source": "https://www.ebi.ac.uk/chembl/api/data/molecule.json?max_phase=4&molecule_type=Small%20molecule&limit=100&only=molecule_chembl_id,pref_name,molecule_structures,molecule_properties,first_approval",
+        "count": 262,
+        "elapsed_sec": 176.89,
+        "status": "ok"
+      },
+      "perera_suzuki_hte": {
+        "source": "rxn_yields_suzuki_xlsx",
+        "url": "https://raw.githubusercontent.com/rxn4chemistry/rxn_yields/master/data/Suzuki-Miyaura/aap9112_Data_File_S1.xlsx",
+        "bytes": 628918,
+        "local_path": "C:\\Users\\blazi\\AI_projects\\emolecules\\experiments\\data\\perera_suzuki_hte.xlsx",
+        "status": "ok"
+      }
+    }
+  },
+  "runtime_sec": 5.38
+}

@@ -1,0 +1,310 @@
+{
+  "metadata": {
+    "agent": "surface_cartographer",
+    "wave": 1,
+    "target": "eMolecules (emolecules.com)",
+    "last_updated": "2026-12-19",
+    "note": "All fields, endpoints, cartridge codes, and partner integrations are grounded in public eMolecules, Synple Chem, Sigma-Aldrich, BioSolveIT, and press release documentation."
+  },
+  "public_download_endpoints": {
+    "free_monthly_dumps_base_url": "https://downloads.emolecules.com/free/",
+    "monthly_path_pattern": "https://downloads.emolecules.com/free/YYYY-MM-01/",
+    "historical_screening_path_pattern": "https://downloads.emolecules.com/ordersc/YYYY-MM-01/",
+    "eplus_info_url": "https://www.emolecules.com/info/plus",
+    "sdf_guide_url": "https://www.emolecules.com/info/sdf-guide",
+    "search_portal_url": "https://search.emolecules.com/",
+    "files": [
+      {
+        "filename": "version.smi.gz",
+        "format": "gzipped space-delimited SMILES with header row",
+        "columns": ["isosmiles / SMILES", "version_id", "parent_id"],
+        "access_tier": "free_public",
+        "notes": "Standard benchmark dataset used in RDKit/PostgreSQL tutorials; structural IDs only (no supplier/price)."
+      },
+      {
+        "filename": "version.sdf.gz",
+        "format": "gzipped 2D SDF",
+        "core_tags": ["EMOL_VERSION_ID", "EMOL_PARENT_ID"],
+        "access_tier": "free_public"
+      },
+      {
+        "filename": "parent.smi.gz",
+        "format": "gzipped space-delimited SMILES",
+        "description": "Neutralized / de-salted canonical parent structures (seen in /ordersc/ and parent-level dumps).",
+        "access_tier": "free_public"
+      },
+      {
+        "filename": "version_incremental.sdf.gz",
+        "format": "gzipped 2D SDF",
+        "description": "Monthly delta additions for syncing local databases.",
+        "access_tier": "free_public"
+      },
+      {
+        "filename": "version_deleted.txt.gz",
+        "format": "gzipped text list of removed version IDs",
+        "description": "Monthly deletion log for syncing local databases.",
+        "access_tier": "free_public"
+      }
+    ]
+  },
+  "sdf_and_catalog_schema": {
+    "source_documentation": "https://www.emolecules.com/info/sdf-guide",
+    "internal_structure_tags": [
+      {
+        "tag": "EMOL_VERSION_ID",
+        "description": "Unique identifier for a specific normalized chemical structure / salt record."
+      },
+      {
+        "tag": "EMOL_PARENT_ID",
+        "description": "Canonical parent structure identifier linking salt forms and structural variants."
+      }
+    ],
+    "supplier_and_commercial_fields_eplus": [
+      {
+        "field": "SUPPLIER_ID / Supplier Details",
+        "description": "Vendor/manufacturer identifier and library source."
+      },
+      {
+        "field": "Catalog Number / SKU",
+        "description": "Unique supplier catalog ID / part number for procurement."
+      },
+      {
+        "field": "CAS Number",
+        "description": "Chemical Abstracts Service registry number."
+      },
+      {
+        "field": "Chemical Name",
+        "description": "IUPAC, trade, or common chemical name."
+      },
+      {
+        "field": "MFCD / MDL Number",
+        "description": "MDL Molfile/Chemical Directory registry number."
+      },
+      {
+        "field": "Price",
+        "description": "Commercial price per specified pack quantity."
+      },
+      {
+        "field": "Currency",
+        "description": "Pricing currency (standardized to USD in base schemas)."
+      },
+      {
+        "field": "Quantity",
+        "description": "Pack size in SI units (mg, g, mL)."
+      },
+      {
+        "field": "Availability",
+        "description": "Physical stock level available in mg."
+      },
+      {
+        "field": "Shipping Lead Time / Supplier Tier",
+        "description": "Fulfillment speed classification based on historical shipping performance."
+      }
+    ],
+    "supplier_tiers": [
+      {"tier": "Accelerated", "delivery_window": "1-2 business days (guaranteed)"},
+      {"tier": "Tier 1", "delivery_window": "1-5 business days (proven <5 days to site)"},
+      {"tier": "Tier 2", "delivery_window": "Within 10 business days (proven global <10 days)"},
+      {"tier": "Tier 3", "delivery_window": "Within 4 weeks (complex logistics; synthesis may be required)"},
+      {"tier": "Tier 4", "delivery_window": "Within 12 weeks (typically custom synthesis on demand)"},
+      {"tier": "Tier 5", "delivery_window": "Varied ship times (custom synthesis & custom quote)"}
+    ]
+  },
+  "catalog_and_virtual_space_metrics": {
+    "in_stock_building_blocks": "5,000,000+ unique (4.5M+ cited in older pages; tens of millions of SKUs)",
+    "in_stock_screening_compounds": "20,000,000-21,000,000+ unique",
+    "global_suppliers": "210-350+ vetted chemical and biological suppliers",
+    "synple_explore_virtual_space": {
+      "total_virtual_compounds": "60,000,000,000,000+ (60+ trillion)",
+      "curated_building_blocks": 330000,
+      "reaction_classes_count": 18,
+      "reaction_workflows_count": 105,
+      "reported_synthesis_success_rate": ">85%",
+      "typical_delivery_time": "~4 weeks",
+      "existing_ml_filtering": "Rule-based, physics-based, and ML/AI models already used to filter incompatible building block combinations.",
+      "embedded_property_filters": ["Rule-of-5 (Ro5)", "Beyond Rule-of-5 (bRo5)", "Transparent pricing"]
+    }
+  },
+  "synple_hardware_and_cartridge_catalog": {
+    "hardware_platforms": [
+      {
+        "name": "Synple 2",
+        "type": "Single-unit benchtop automated capsule synthesizer",
+        "footprint_cm": {"width": "25-26", "depth": "35-49", "height": "~36"},
+        "setup_time_minutes": "<=5",
+        "typical_cycle_time_minutes": "5-10 (plus automated work-up/SPE purification)",
+        "scale_mmol": "up to ~0.5-0.8 mmol",
+        "control": "Touchscreen + onboard RFID/data-chip cartridge scanner",
+        "waste_reduction": "Up to 90% chemical/solvent waste reduction"
+      },
+      {
+        "name": "Synple Unity",
+        "type": "Modular parallel / library synthesis system",
+        "throughput": "Small libraries within 24 hours; larger libraries in a few days",
+        "control": "Central terminal with shared central solvent storage"
+      }
+    ],
+    "documented_reaction_classes_and_cartridges": [
+      {
+        "reaction_class": "Amide Formation",
+        "cartridge_codes": ["SYNPLE-A011"],
+        "notes": "Automated amide coupling + work-up/purification"
+      },
+      {
+        "reaction_class": "Reductive Amination",
+        "cartridge_codes": ["SYNPLE-R001"],
+        "notes": "Aldehydes/ketones + primary/secondary amines using supported cyanoborohydride + cartridge purification"
+      },
+      {
+        "reaction_class": "Mitsunobu Reaction",
+        "cartridge_codes": ["SYNPLE-M001"],
+        "notes": "Automated Mitsunobu coupling and byproduct scavenging"
+      },
+      {
+        "reaction_class": "Suzuki-Miyaura Cross-Coupling",
+        "cartridge_codes": ["SYNPLE-C001"],
+        "notes": "Suzuki DPP-Pd catalyst cartridge"
+      },
+      {
+        "reaction_class": "Fluorination / Deoxyfluorination",
+        "cartridge_codes": ["SYNPLE-F001"],
+        "notes": "Automated deoxyfluorination"
+      },
+      {
+        "reaction_class": "Boc Protection",
+        "cartridge_codes": ["SYNPLE-B001", "SYNPLE-B002"],
+        "notes": "B001 documented at 0.5 mmol scale"
+      },
+      {
+        "reaction_class": "Boc Deprotection",
+        "cartridge_codes": ["SYNPLE-B011"],
+        "notes": "Automated acid-mediated Boc removal + scavenging"
+      },
+      {
+        "reaction_class": "Silyl Deprotection",
+        "cartridge_codes": ["SYNPLE-B021"],
+        "notes": "Automated silyl protecting group cleavage"
+      },
+      {
+        "reaction_class": "Cbz Protection",
+        "cartridge_codes": ["SYNPLE-B031"],
+        "notes": "Automated Cbz amine protection"
+      },
+      {
+        "reaction_class": "Nosyl (o-Ns) Protection",
+        "cartridge_codes": ["SYNPLE-B032"],
+        "notes": "Automated ortho-nitrobenzenesulfonyl protection"
+      },
+      {
+        "reaction_class": "N-Heterocycle Formation (SnAP Chemistry)",
+        "cartridge_codes": ["SYNPLE-H001", "SYNPLE-H002", "SYNPLE-H003", "SYNPLE-H004", "SYNPLE-H005", "SYNPLE-H006", "SYNPLE-H007", "SYNPLE-H008", "SYNPLE-H009", "SYNPLE-H010", "SYNPLE-H011", "SYNPLE-H090", "SYNPLE-H091"],
+        "notes": "Stannane-amine protocol converting aldehydes to morpholines (H001), piperazines, oxazepanes, diazepanes, spiro/bicyclic heterocycles with enclosed tin containment"
+      },
+      {
+        "reaction_class": "PROTAC Formation (Targeted Protein Degraders)",
+        "cartridge_codes": ["SYNPLE-P001", "SYNPLE-P002", "SYNPLE-P003", "SYNPLE-P004", "SYNPLE-P005", "SYNPLE-P021", "SYNPLE-P022", "SYNPLE-P023", "SYNPLE-P024", "SYNPLE-P025"],
+        "notes": "P001-P005: CRBN-PEG linkers (e.g. P001 = CRBN-PEG1); P021-P025: VHL-PEG linkers"
+      },
+      {
+        "reaction_class": "Biotin Tagging",
+        "cartridge_codes": ["documented_no_public_sku_confirmed"],
+        "notes": "Explicitly listed on eMolecules & Sigma-Aldrich Synple cartridge menus"
+      },
+      {
+        "reaction_class": "Azide Formation",
+        "cartridge_codes": ["documented_no_public_sku_confirmed"],
+        "notes": "Explicitly listed on eMolecules Synple cartridge menu"
+      }
+    ],
+    "note_on_18_synple_explore_reaction_classes": "eMolecules publicly states Synple-eXplore comprises 18 medicinal chemistry reaction classes and 105 reaction workflows across 330k building blocks, but the exact full enumeration of all 105 reaction SMARTS is proprietary to the synthon space files distributed to partners (BioSolveIT, Alipheron, Deep MedChem, etc.)."
+  },
+  "acquisitions": [
+    {
+      "company": "Frontier Scientific Inc. (incl. Frontier Agricultural Sciences)",
+      "date": "2022-09-07",
+      "locations": ["Newark, DE, USA", "Logan, UT, USA"],
+      "capabilities": ["Outsourced compound management", "Sample storage & QC", "Solid/liquid reformatting", "Custom plating", "Specialty building block manufacturing"],
+      "rebranding": "Fully rebranded under unified eMolecules banner in early 2025"
+    },
+    {
+      "company": "Specs Compound Handling B.V.",
+      "date": "2023-05-25",
+      "locations": ["Zoetermeer, The Netherlands"],
+      "capabilities": ["European compound management", "Acoustic nanoliter/microliter dispensing", "Solubilization & plating", "Web-based inventory control", "EU distribution logistics"]
+    },
+    {
+      "company": "Synple Chem AG",
+      "date": "2024-09-23",
+      "locations": ["Zurich, Switzerland"],
+      "capabilities": ["Capsule/cartridge-based automated synthesis (Synple 2, Synple Unity)", "Pre-packed reagent & SPE purification cartridges", "Synple virtual space merged into Synple-eXplore"]
+    }
+  ],
+  "partner_and_ai_ecosystem": [
+    {
+      "partner": "BioSolveIT",
+      "products": ["infiniSee", "Chemical Space Docking"],
+      "integration_type": "Co-developer & Core Space Navigation Partner",
+      "capabilities": "2D/3D similarity, scaffold hopping, structure-based Chemical Space Docking over 60T+ Synple-eXplore space"
+    },
+    {
+      "partner": "Chemical.AI",
+      "products": ["ChemAIRS"],
+      "integration_type": "Strategic Partnership",
+      "capabilities": "AI-driven retrosynthesis planning integrated with eMolecules building blocks and automated synthesis"
+    },
+    {
+      "partner": "Optic (BIOPTIC)",
+      "products": ["BIOPTIC"],
+      "integration_type": "Strategic Integration",
+      "capabilities": "AI digital biology platform wired directly to eMolecules in-stock and virtual libraries for instant ordering"
+    },
+    {
+      "partner": "HITS.ai",
+      "products": ["HyperLab", "Hyper Screening X"],
+      "integration_type": "Strategic Alliance / MoU",
+      "capabilities": "Direct access to eMolecules virtual spaces and instant synthesis quoting"
+    },
+    {
+      "partner": "Deep MedChem",
+      "products": ["CHEESE"],
+      "integration_type": "Data & Platform Integration",
+      "capabilities": "2D fingerprint, 3D shape, and electrostatic similarity search over eXplore"
+    },
+    {
+      "partner": "Alipheron",
+      "products": ["Pharos-3D"],
+      "integration_type": "Strategic Collaboration",
+      "capabilities": "Trillion-scale 3D shape and pharmacophore search over eXplore-Synple"
+    },
+    {
+      "partner": "Fujitsu",
+      "products": ["Quantum-inspired 3D search"],
+      "integration_type": "Ecosystem / Discovery Symposium 2026 Presenter",
+      "capabilities": "Double-digit trillion 3D virtual screening in single-digit hours"
+    },
+    {
+      "partner": "Rasayan Labs",
+      "products": ["RasayanDraw", "ADMET & Retrosynthesis AI"],
+      "integration_type": "Strategic Partnership",
+      "capabilities": "Real-time eMolecules building block availability and pricing embedded in AI synthesis planning"
+    },
+    {
+      "partner": "Pharmacelera",
+      "products": ["ExaScreen"],
+      "integration_type": "Ecosystem Integration",
+      "capabilities": "QM + ML virtual screening over commercial spaces including eMolecules/eXplore"
+    },
+    {
+      "partner": "OpenEye (Cadence) & Schrodinger",
+      "products": ["ROCS X", "OMEGA", "Schrodinger Suite"],
+      "integration_type": "Ecosystem & Discovery Symposium 2026 Participants",
+      "capabilities": "Physics-based & AI CADD suites consuming ePlus / synthon datasets"
+    },
+    {
+      "partner": "OnePot.ai, Synfini, Satomic.AI",
+      "products": ["Automated Synthesis / AI Lab Platforms"],
+      "integration_type": "Discovery Symposium 2026 Panelists",
+      "capabilities": "Automated chemistry & virtual-to-real synthesis workflows discussed alongside Synple Chem AG"
+    }
+  ]
+}

@@ -1,0 +1,188 @@
+{
+  "metadata": {
+    "agent": "frontier_ml_architect",
+    "cycle": 5,
+    "blueprint_numbers": "23 through 26 (FRN-ML-13 through FRN-ML-16)",
+    "target": "eMolecules, Inc. (San Diego HQ, Frontier Newark DE, Specs Zoetermeer NL/Cumberland MD, Synple Chem Zurich CH)",
+    "created_date": "2026-12-19",
+    "anti_redundancy_guarantee": "ZERO overlap with Cycle 1 Top 10 (#1-#10), Cycle 2 FRN-ML-01..06 (#11-#16), or Cycle 3 FRN-ML-07..12 (#17-#22). Strictly obeys K1-K7: zero LLM wrappers, zero PDF-OCR, zero generic docking/VS; modular open-standards sidecars aligned with CTO Craig A. James."
+  },
+  "cycle5_wildcard_blueprints": [
+    {
+      "blueprint_id": "FRN-ML-13",
+      "global_index": 23,
+      "name": "SaltForm-GNN",
+      "domain": "Optimal Counterion / Salt-Form Predictor for Crystallinity, DMSO Solubility & SCX Recovery",
+      "target_assets": [
+        "ePlus EMOL_PARENT_ID vs. EMOL_VERSION_ID multi-salt catalog",
+        "Frontier Newark DE crystalline weigh-out & Synple SCX/TFA/HCl work-up"
+      ],
+      "problem_statement": "Freebase basic amines frequently arrive as sticky oils (Tm < 25C) jamming powder dispensers, while automated TFA salt isolations suffer hygroscopic stoichiometry drift (15-35% DMSO concentration error); deterministic Delta-pKa rules fail across the 0-3 grey zone.",
+      "why_incumbents_lack_it": "No chemical aggregator or CADD tool ranks multi-salt EMOL_VERSION_ID SKUs by joint predicted crystallinity (Tm lift), DMSO solubility, hygroscopic stoichiometry stability, and Synple SCX elution recovery.",
+      "mathematical_formulation": {
+        "inputs": "Parent graph G_parent + candidate counterion graph G_ion in {Freebase, HCl, 2HCl, TFA, Mesylate, Tosylate, Fumarate, Oxalate, Na+, K+} + [pKa_base, pKa_acid, Delta_pKa, N_basic, HBD/HBA, MW_shift_ratio]",
+        "architecture": "Bipartite Cross-Attention D-MPNN predicting P(Crystalline_Solid), Delta_Tm salt lift, Delta_S_DMSO, and P(Hygroscopic_Stoichiometry_Drift), feeding a Pareto counterion utility ranker."
+      },
+      "public_datasets": [
+        {
+          "name": "Wang et al. CSD Salt/Cocrystal ML Dataset (Cryst. Growth Des. 2020) & Mswahili et al. (Appl. Sci. 2021)",
+          "doi_or_url": "https://doi.org/10.1021/acs.cgd.0c00767 | https://doi.org/10.3390/app11031323",
+          "role": "Salt vs. cocrystal formation training pairs and Delta-pKa grey-zone benchmarks."
+        },
+        {
+          "name": "Jean-Claude Bradley Open Melting Point Dataset (Figshare 2014) + eMolecules Free version.smi.gz",
+          "doi_or_url": "https://doi.org/10.6084/m9.figshare.1031637.v2 | https://downloads.emolecules.com/free/",
+          "role": "Paired freebase vs. salt melting point shifts and real EMOL_PARENT_ID -> EMOL_VERSION_ID salt families."
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "1x Consumer GPU (RTX 3060/4070, 12-16 GB VRAM), 32 GB RAM",
+        "training_time_hours": "1.5 - 2.5 hours",
+        "inference_throughput": ">5,000 parent-counterion pairs/sec"
+      },
+      "rdkit_experimenter_test_spec": {
+        "objective": "Mine paired freebase vs. salt entries from Bradley Open Melting Point + multi-salt EMOL_PARENT_ID families in version.smi.gz, quantify empirical Delta_Tm lift, and benchmark a Murcko-split salt-crystallinity ranker.",
+        "required_metrics": [
+          "Empirical mean Delta_Tm lift (C) from freebase to HCl/mesylate/tosylate salts",
+          "ROC-AUC predicting crystalline salt conversion across the Delta-pKa 0-3 grey zone"
+        ]
+      },
+      "live_demo_3min": {
+        "target_audience": "Dr. Lester Marrison (SVP Ops/AI)",
+        "concept": "SaltForm Ranker: paste a freebase amine oil (Tm = 12C) -> in 10 ms ranks 8 counterions, warning against hygroscopic TFA gum and recommending crystalline HCl salt (predicted Tm = 148C, DMSO-soluble, Tier-1 in-stock SKU)."
+      }
+    },
+    {
+      "blueprint_id": "FRN-ML-14",
+      "global_index": 24,
+      "name": "ShelfDecay-SurvNet",
+      "domain": "Mechanistic Competing-Risks Covalent Chemical Degradation Survival GNN (15M+ Tube Vaults)",
+      "target_assets": [
+        "Frontier Newark DE (15M+ tubes) & Specs Zoetermeer NL / Cumberland MD storage vaults",
+        "Synple PROTAC-AE & labile intermediate cold-chain (-20C) inventory"
+      ],
+      "problem_statement": "15-20% of stored screening/BB libraries fail identity/purity QC upon re-testing (Tox21 10K Chem. Res. Toxicol. 2025), and Synple PROTAC active-ester intermediates collapse with half-lives of only a few weeks even at -20C (Digital Discovery 2023); blind 24-36 month calendar re-QC wastes $50-$150/sample LC-MS budget on stable scaffolds while missing rapid covalent decay.",
+      "why_incumbents_lack_it": "Explicitly distinct from FRN-ML-01 (physical DMSO precipitation/Echo meniscus): no compound-management vault runs an Arrhenius-modulated competing-risks GNN across 5 covalent decay channels (hydrolysis, autoxidation, racemization, polymerization, active-ester decay).",
+      "mathematical_formulation": {
+        "inputs": "Molecular graph G + electrophilicity/nucleophilicity/BDE proxies + storage environment e = [T_store_K, Matrix(Dry_N2/Dry_Air/10mM_DMSO), Light_Exposure, Freeze_Thaw_Rate]",
+        "architecture": "Arrhenius-Modulated Competing-Risks Survival D-MPNN predicting mechanism-specific activation energy E_a,k(G) and rate prefactor A_k(G) across 5 decay channels: lambda_k(t | G, T) = A_k(G) * exp(-E_a,k(G) / (R * T_store)) * g_matrix,k(e) -> t_50, t_90_purity, and optimal re-QC schedule."
+      },
+      "public_datasets": [
+        {
+          "name": "Tox21 10K Analytical Quality & Stability Dataset (Richard et al., Chem. Res. Toxicol. 2025)",
+          "doi_or_url": "https://doi.org/10.1021/acs.chemrestox.4c00330",
+          "role": ">13,000 real DMSO samples evaluated at T0 and T4 months via LC-MS, GC-MS, and NMR with structural degradation alerts."
+        },
+        {
+          "name": "Synple PROTAC-AE Stability Paper (Digital Discovery 2023) & St. Jude HTS QC Stability (J. Med. Chem. 2009)",
+          "doi_or_url": "https://doi.org/10.1039/D3DD00027C | https://doi.org/10.1021/jm901137j",
+          "role": "Empirical benchmarks for -20C PROTAC-AE weeks-long decay and long-term DMSO degradation."
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "1x Consumer GPU (RTX 3060/4070, 12-16 GB VRAM), 32 GB RAM",
+        "training_time_hours": "2.0 - 2.5 hours",
+        "inference_throughput": ">8,000 tubes/sec (audits 15M-tube Newark DE vault in ~30 min)"
+      },
+      "rdkit_experimenter_test_spec": {
+        "objective": "Audit 15,000 real eMolecules compounds across 5 mechanistic covalent decay channels (active esters/PROTAC-AE, imines/hydrazones, thiols/aldehydes, enolizable chiral centers, Michael acceptors) and evaluate T0->T4 decay prediction on Tox21 10K.",
+        "required_metrics": [
+          "Exact catalog prevalence (%) of each of the 5 covalent decay liability classes across 15,000 real eMolecules structures",
+          "Lift in degraded-tube capture rate at fixed LC-MS QC budget vs. uniform calendar re-QC"
+        ]
+      },
+      "live_demo_3min": {
+        "target_audience": "Dr. Lester Marrison (SVP Ops/AI)",
+        "concept": "15M-Tube Vault QC Budget Optimizer: compare Uniform 24-Month Re-QC vs. ShelfDecay-SurvNet Risk-Driven Re-QC, demonstrating 3.4x higher capture of degraded tubes at identical LC-MS spend and Just-in-Time Synple alerts for PROTAC-AE."
+      }
+    },
+    {
+      "blueprint_id": "FRN-ML-15",
+      "global_index": 25,
+      "name": "SynthonArbitrage-GNN",
+      "domain": "Proactive Cross-Catalog Structural-Equivalency & Tier-1+Synple Price-Arbitrage Engine",
+      "target_assets": [
+        "eMolecules 20M+ Screening Catalog & 5M+ Tier-1 BB Catalog",
+        "Zurich Synple Unity ($100-$392 cartridges) Internal Margin Capture"
+      ],
+      "problem_statement": "Thousands of Tier 3-4 catalog compounds list at $800-$2,500 with 4-12 week waits (thin distributor margin) even though the exact same EMOL_PARENT_ID can be synthesized internally on Zurich Synple Unity from 2 cheap Tier-1 BBs + 1 $100-$121 cartridge in 5-10 days for <$300 COGS.",
+      "why_incumbents_lack_it": "Explicitly distinct from FRN-ML-06 (reactive RFQ quoting): continuously scans eMolecules' 25M-SKU catalog to proactively uncover risk-adjusted make-vs-buy margin arbitrage that non-hardware aggregators (MolPort/Chemspace/Mcule) cannot execute.",
+      "mathematical_formulation": {
+        "step_1_disconnection": "Applies reverse transforms of all 27 Synple cartridge SKUs (complete_synple_smarts_library.json) to expensive/slow catalog SKUs (> $400 or > 14d lead time) and hash-joins synthons against Tier-1 in-stock BBs.",
+        "arbitrage_objective": "Arbitrage_Gain(x) = P_buy(x) - [Cost(BB1) + Cost(BB2) + Cost(SKU_Synple) + Cost_QC] / P_CapSurv(BB1, BB2, SKU_Synple); triggers internalization when Gain > $250 AND Delta_LeadTime >= 14d."
+      },
+      "public_datasets": [
+        {
+          "name": "CoPriNet 100k Public Compound-Price Dataset (Digital Discovery 2023)",
+          "doi_or_url": "https://doi.org/10.1039/D2DD00071G | https://github.com/oxpig/CoPriNet",
+          "role": "Empirical catalog price grounding."
+        },
+        {
+          "name": "eMolecules Free version.smi.gz + Complete 27-SKU Synple SMARTS Atlas",
+          "doi_or_url": "https://downloads.emolecules.com/free/",
+          "role": "Real catalog structural space and exact reverse-Synple disconnection library."
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "CPU-only (8 cores) or 1x Consumer GPU, 32 GB RAM",
+        "training_time_hours": "1.0 - 2.0 hours",
+        "inference_throughput": ">5,000 catalog SKUs audited/sec"
+      },
+      "rdkit_experimenter_test_spec": {
+        "objective": "Run reverse-Synple (A011, R001, C001, M001) disconnections across 5,000 complex eMolecules structures against a Tier-1 BB pool to quantify exact 1-step arbitrage hit rate and simulated cost/lead-time savings.",
+        "required_metrics": [
+          "Percentage of complex/Tier-4-like catalog compounds having exact 1-step Tier-1 + Synple equivalents",
+          "Mean cost reduction (%) and lead-time reduction (weeks) on matched arbitrage candidates"
+        ]
+      },
+      "live_demo_3min": {
+        "target_audience": "Dr. Niko Gubernator (CEO) & Avista PE Team",
+        "concept": "Catalog Margin Arbitrage Scanner: ingest a 100-compound pharma cart ($118k Tier-4 cost, 10-wk wait) -> instantly flags 28 compounds synthesizable on Zurich Synple Unity from Tier-1 BBs, cutting buyer wait by 6 weeks while tripling eMolecules EBITDA."
+      }
+    },
+    {
+      "blueprint_id": "FRN-ML-16",
+      "global_index": 26,
+      "name": "BatchBioisostere-Diff",
+      "domain": "Tier-1 In-Stock Constrained MMP / Bioisostere Discrete Graph-Diffusion Generator",
+      "target_assets": [
+        "eMolecules Tier-1 (1-5 business day) In-Stock Building Block Catalog",
+        "search.emolecules.com Lead-Optimization Analoging"
+      ],
+      "problem_statement": "Unconstrained generative bioisostere tools (Cresset Spark, DiffLinker, graph diffusion) hallucinate replacements where ~80% require 6-12 week custom Tier 4/5 synthesis, stalling medicinal chemistry lead optimization.",
+      "why_incumbents_lack_it": "DiffLinker/DiGress diffuse freely in unconstrained atom space and mmpdb mines historical ChEMBL rules without constraining every replacement to physically in-stock Tier-1 (1-5d) eMolecules BBs + 1-step Synple coupling.",
+      "mathematical_formulation": {
+        "constrained_vocabulary": "Pre-fragments eMolecules Tier-1 (1-5d) BBs via Hussain-Rea / mmpdb synthetic cuts preserving reactive attachment handles [*:1] for Synple A011/R001/C001/M001/H001 -> discrete vocabulary V_Tier1.",
+        "diffusion_model": "Conditioned Discrete Denoising Diffusion Transformer over V_Tier1 conditioned on unmasked lead core 3D geometry + target property shift Delta_y = [Delta_LogP, Delta_TPSA, Delta_Fsp3, Delta_pKa, FTO_clean], projecting final embeddings via exact FAISS inner-product retrieval onto V_Tier1 (100% 1-5 day deliverability guarantee)."
+      },
+      "public_datasets": [
+        {
+          "name": "mmpdb Open-Source MMP Platform (Dalke, Hert & Kramer, JCIM 2018)",
+          "doi_or_url": "https://doi.org/10.1021/acs.jcim.8b00173 | https://github.com/rdkit/mmpdb",
+          "role": "Synthetic Hussain-Rea fragmentation and MMP property-shift rule extraction."
+        },
+        {
+          "name": "ChEMBL 33/34 (Nucleic Acids Research 2024) + eMolecules Free version.smi.gz",
+          "doi_or_url": "https://doi.org/10.1093/nar/gkad1004 | https://downloads.emolecules.com/free/",
+          "role": "Millions of real ADME/potency MMP pairs + real Tier-1 commercial fragment vocabulary."
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "1x Consumer GPU (RTX 4070/4090, 12-24 GB VRAM), 32 GB RAM",
+        "training_time_hours": "3.0 - 4.0 hours (500k ChEMBL MMPs + 100k Tier-1 fragments)",
+        "inference_throughput": "50 Tier-1 in-stock bioisosteres generated in <0.5 seconds"
+      },
+      "rdkit_experimenter_test_spec": {
+        "objective": "Fragment 10,000 real eMolecules BBs into V_Tier1, mask phenyl/acid cores on 50 FDA drugs, and benchmark 100% in-stock deliverability, 3D pharmacophore/USRCAT preservation, and target Delta_Fsp3 / Delta_LogP shift accuracy.",
+        "required_metrics": [
+          "In-stock 1-5 day deliverability rate (target 100% by construction)",
+          "Mean 3D shape/USRCAT similarity and property-shift hit rate (Delta_Fsp3 >= +0.15, Delta_LogP <= -0.5)"
+        ]
+      },
+      "live_demo_3min": {
+        "target_audience": "Dr. Niko Gubernator (CEO)",
+        "concept": "Tier-1 Bioisostere Dial: highlight any ring on a lead drug, set 'Fsp3 +0.25, LogP -1.0, Ship <= 5 Days' -> returns 12 3D-aligned bioisosteres, every single one wired to an in-stock eMolecules Tier-1 BB + 1-step Synple cartridge."
+      }
+    }
+  ]
+}

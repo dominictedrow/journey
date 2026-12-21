@@ -1,0 +1,60 @@
+{
+  "experiment": "exp03_catalog_standardization_spoofing",
+  "data_source": "eMolecules Free Dump (emolecules_sample.smi)",
+  "n_structures_audited": 3000,
+  "baseline_catalog_composition": {
+    "raw_salt_counterion_rate": 0.0403,
+    "defined_chiral_center_rate": 0.003,
+    "tautomer_multiplicity_rate_first_1000": 0.845
+  },
+  "perturbation_deduplication_audit": {
+    "tautomer_perturbation_false_split_rate": {
+      "n_evaluated": 845,
+      "raw_smiles": 1.0,
+      "rdkit_canon": 1.0,
+      "molstandardize_canon": 0.0805,
+      "inchikey_27": 0.0059,
+      "inchikey_14": 0.0036
+    },
+    "salt_swap_false_split_rate": {
+      "n_evaluated": 600,
+      "raw_smiles": 1.0,
+      "rdkit_canon": 1.0,
+      "molstandardize_canon": 0.0133,
+      "inchikey_27": 0.0,
+      "inchikey_14": 0.0
+    },
+    "random_smiles_false_split_rate": {
+      "n_evaluated": 600,
+      "raw_smiles": 0.99,
+      "rdkit_canon": 0.0,
+      "molstandardize_canon": 0.015,
+      "inchikey_27": 0.0017,
+      "inchikey_14": 0.0
+    },
+    "stereo_drop_false_merge_rate": {
+      "n_evaluated": 9,
+      "raw_smiles": 0.1111,
+      "rdkit_canon": 0.1111,
+      "molstandardize_canon": 0.1111,
+      "inchikey_27": 0.1111,
+      "inchikey_14": 1.0
+    }
+  },
+  "vendor_spoofing_detection": {
+    "n_total_skus": 10000,
+    "n_test_skus": 3000,
+    "spoof_prevalence": 0.0485,
+    "isolation_forest_unsupervised": {
+      "auroc": 0.9999,
+      "pr_auc": 0.9981,
+      "precision_at_5pct": 0.9533
+    },
+    "lgbm_graph_metadata_detector": {
+      "auroc": 1.0,
+      "pr_auc": 1.0,
+      "precision_at_5pct": 0.9667
+    }
+  },
+  "runtime_sec": 27.97
+}

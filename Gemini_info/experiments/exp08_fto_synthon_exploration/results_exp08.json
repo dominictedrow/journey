@@ -1,0 +1,57 @@
+{
+  "experiment": "exp08_fto_synthon_exploration",
+  "patent_reference_count": 2234,
+  "patent_reference_sources": [
+    "chembl_approved_drugs.json",
+    "chembl_target_series.json"
+  ],
+  "fto_oracle_single_cpu_queries_per_sec": 2490.2,
+  "fto_oracle_latency_ms": 0.402,
+  "benchmarks": [
+    {
+      "reaction_class": "SYNPLE-A011_amide",
+      "random_enumeration": {
+        "n_valid_products": 1200,
+        "unique_products": 1189,
+        "frac_fto_lt_055": 1.0,
+        "frac_fto_lt_045": 1.0,
+        "mean_max_tanimoto_to_patent": 0.2247,
+        "mean_qed": 0.3904,
+        "frac_high_quality_fto_hits_t045_qed070": 0.0608
+      },
+      "fto_thompson_sampling": {
+        "n_valid_products": 1200,
+        "unique_products": 1071,
+        "frac_fto_lt_055": 1.0,
+        "frac_fto_lt_045": 1.0,
+        "mean_max_tanimoto_to_patent": 0.2285,
+        "mean_qed": 0.5395,
+        "frac_high_quality_fto_hits_t045_qed070": 0.3108
+      },
+      "high_quality_fto_hit_enrichment_x": 5.11
+    },
+    {
+      "reaction_class": "SYNPLE-R001_reductive_amination",
+      "random_enumeration": {
+        "n_valid_products": 1200,
+        "unique_products": 1189,
+        "frac_fto_lt_055": 1.0,
+        "frac_fto_lt_045": 1.0,
+        "mean_max_tanimoto_to_patent": 0.2213,
+        "mean_qed": 0.3781,
+        "frac_high_quality_fto_hits_t045_qed070": 0.0567
+      },
+      "fto_thompson_sampling": {
+        "n_valid_products": 1200,
+        "unique_products": 943,
+        "frac_fto_lt_055": 1.0,
+        "frac_fto_lt_045": 1.0,
+        "mean_max_tanimoto_to_patent": 0.2146,
+        "mean_qed": 0.549,
+        "frac_high_quality_fto_hits_t045_qed070": 0.3567
+      },
+      "high_quality_fto_hit_enrichment_x": 6.29
+    }
+  ],
+  "runtime_sec": 19.63
+}

@@ -1,0 +1,685 @@
+{
+  "metadata": {
+    "agent": "capsule_chem_hunter",
+    "cycle": 4,
+    "schema_version": "2.0.0",
+    "target": "eMolecules / Synple 2 & Synple Unity Complete Pre-Filled Cartridge SMARTS Atlas",
+    "created_date": "2026-12-19",
+    "primary_sources": [
+      "Jiang et al., Chemical Science 2021, 12(20), 6977-6982 (DOI: 10.1039/D1SC01048D)",
+      "Bordi et al., Digital Discovery 2023 (DOI: 10.1039/D3DD00027C)",
+      "Ge, Luescher, Vo & Bode, Nature Chemistry 2014, 6, 310-314 (DOI: 10.1038/nchem.1878)",
+      "Siau & Bode, J. Am. Chem. Soc. 2014, 136(51), 17726-17729 (DOI: 10.1021/ja511232b)",
+      "Vo, Luescher & Bode, Aldrichimica Acta 2015, 48, 43",
+      "ETH Zurich Patents: WO2017121724A1, EP3402593, US11759760, US12508566",
+      "Synple Chem / MilliporeSigma / eMolecules cartridge datasheets (SYNPLE-A011, R001, M001, C001, F001, B001-B032, H001-H011, H090-H091, P001-P025, A001/A101, BT002-BT004, BT022-BT024)"
+    ],
+    "notes": "Manual cartridge setup is <=5-10 min; actual automated reaction + inline SPE purification runs 1-12+ hours depending on SKU kinetics. All Reaction SMARTS and Collision SMARTS are authored for strict RDKit compatibility."
+  },
+  "collision_smarts_registry": {
+    "COL-01": {
+      "name": "SCX Pass-Through Product Trap (Aliphatic Basic Amine)",
+      "smarts": "[NX3;H2,H1,H0;!$(NC=O);!$(NS=O);!$(N[a]);!$(N=*)]",
+      "scope": "product",
+      "mechanism": "Product basic amine protonates on pass-through SCX/SCX-2 scrubber resin -> 0% isolated yield despite full conversion."
+    },
+    "COL-01b": {
+      "name": "SCX Pass-Through Product Trap (4-Aminopyridine)",
+      "smarts": "[nX2]1ccc([NX3])cc1",
+      "scope": "product",
+      "mechanism": "High-pKa 4-aminopyridine (pKa ~9.1) is irreversibly retained on pass-through SCX/SCX-2 scrubber."
+    },
+    "COL-02": {
+      "name": "Si-CO3 Acidic Product Trap (Carboxylic Acid)",
+      "smarts": "[CX3](=O)[OX2H1]",
+      "scope": "product",
+      "mechanism": "Carboxylic acid is deprotonated and retained on inline silica-supported carbonate (Si-CO3) or competes with alcohol/amine reagents."
+    },
+    "COL-02b": {
+      "name": "Si-CO3 / Electrophile Trap (Phenol)",
+      "smarts": "[OX2H][c]",
+      "scope": "product_or_reactant",
+      "mechanism": "Phenol is trapped on Si-CO3, reacts with SulfoxFluor (F001), or suffers O-acylation/sulfonylation on A011/B031/B032."
+    },
+    "COL-02c": {
+      "name": "Si-CO3 Acidic Product Trap (Sulfonamide)",
+      "smarts": "[SX4](=O)(=O)[NX3H]",
+      "scope": "product",
+      "mechanism": "Acidic sulfonamide NH retains on basic Si-CO3 scrubber or acts as competing Mitsunobu pronucleophile."
+    },
+    "COL-03": {
+      "name": "SCX Catch-and-Release Weak-Base Breakthrough (EWG Aniline)",
+      "smarts": "[NX3H2]c1cc([$([N+](=O)[O-]),$(C#N),$(C(F)(F)F)])ccc1",
+      "scope": "product",
+      "mechanism": "Weakly basic product (pKa < 4.5) fails to protonate strongly on SCX resin and washes into MeOH waste."
+    },
+    "COL-04": {
+      "name": "SCX Polybasic / Guanidine Over-Retention",
+      "smarts": "[NX3][CX3](=[NX2])[NX3]",
+      "scope": "product",
+      "physchem_or_rule": {"MolLogP_gt": 4.5, "NumAromaticRings_gte": 3},
+      "mechanism": "Strongly basic guanidines/amidines (pKa > 10.5) or lipophilic polyaromatics stick via mixed-mode hydrophobic + ionic binding under fixed NH3/MeOH elution."
+    },
+    "COL-05": {
+      "name": "Zwitterion / Amphoteric Precipitation & SPE Trap",
+      "smarts_and": [
+        "[NX3;H2,H1,H0;!$(NC=O);!$(NS=O);!$(N[a]);!$(N=*)]",
+        "[$([CX3](=O)[OX2H1]),$([SX4](=O)(=O)[OH]),$([PX4](=O)([OH])[OH])]"
+      ],
+      "scope": "reactant_or_product",
+      "mechanism": "Simultaneous basic amine and strong acid causes poor organic solubility (frit clogging) and erratic SCX retention."
+    },
+    "COL-06": {
+      "name": "Heterogeneous DPP-Pd Catalyst Poison (2-Aminopyridine)",
+      "smarts": "[nX2]1c([NX3H2])cccc1",
+      "scope": "reactant_or_product",
+      "mechanism": "Chelating N,N-donor irreversibly poisons surface Pd active sites on SiliaCat DPP-Pd (C001)."
+    },
+    "COL-06b": {
+      "name": "Metal Catalyst Poison (Free Thiol)",
+      "smarts": "[SX2H]",
+      "scope": "reactant_or_product",
+      "mechanism": "Free thiol poisons Pd (C001) and Cu (H001-H011, A001, Click) catalysts and competes as nucleophile in A011/F001/M001."
+    },
+    "COL-06c": {
+      "name": "Metal Catalyst Poison (Unprotected Azole / Imidazole / Triazole)",
+      "smarts": "[nX2]1[c,n][c,n][nH][c,n]1",
+      "scope": "reactant_or_product",
+      "mechanism": "Unprotected azole coordinates to SiliaCat DPP-Pd (C001) and Cu(OTf)2 (SnAP H-series)."
+    },
+    "COL-06d": {
+      "name": "Rapid Protodeboronation (2-Pyridyl Boronic Acid/Ester)",
+      "smarts": "[nX2]1c([B]([O])[O])cccc1",
+      "scope": "reactant",
+      "mechanism": "2-Pyridyl boronic acids rapidly protodeboronate in fixed aqueous THF/EtOH/H2O base regime of C001."
+    },
+    "COL-07": {
+      "name": "SnAP Cu(OTf)2 Sequestration (2-Pyridyl Aldehyde / Chelator)",
+      "smarts": "[nX2]1c([CH1]=O)cccc1",
+      "scope": "reactant",
+      "mechanism": "Bidentate N,O-chelation sequesters stoichiometric Cu2+, halting SnAP radical cyclization."
+    },
+    "COL-07b": {
+      "name": "SnAP Steric Ketone Failure",
+      "smarts": "[#6][CX3](=O)[#6]",
+      "scope": "reactant",
+      "mechanism": "Ketones form hindered ketimines prone to hydrolysis, enamine formation, and premature protodestannylation under standard SnAP cartridge scripts."
+    },
+    "COL-08": {
+      "name": "Supported-Benzaldehyde Scavenger Collision (Free 1-Amine)",
+      "smarts": "[NX3H2;!$(NC=O);!$(NS=O);!$(N[a])]",
+      "scope": "product",
+      "mechanism": "R001 supported benzaldehyde scavenger covalently captures unhindered primary amine product as resin-bound imine."
+    },
+    "COL-09": {
+      "name": "Steric Elimination / Tertiary Alcohol & Fixed-Solvent Insolubility",
+      "smarts": "[C;X4;H0]([#6])([#6])([#6])[OH]",
+      "scope": "reactant",
+      "physchem_or_rule": {"TPSA_gt": 110.0, "NumHDonors_gte": 3},
+      "mechanism": "Tertiary/neopentyl alcohols fail SN2 in F001/M001 (E2 elimination); high-TPSA/HBD substrates precipitate in toluene/THF and clog polyethylene frits."
+    },
+    "COL-10": {
+      "name": "Acid-Labile Protecting Group Cleavage (Silyl Ether / THP)",
+      "smarts": "[OX2][Si]([C])([C])[C]",
+      "scope": "reactant_or_product",
+      "mechanism": "Strong sulfonic acid SCX resin (pH < 1) and acidic HFIP cleave silyl ethers/THP/trityl groups during 1-12+ hr residence."
+    },
+    "COL-10b": {
+      "name": "Base-Labile Protecting Group Cleavage (Fmoc)",
+      "smarts": "O=C(OCC1c2ccccc2-c2ccccc21)N",
+      "scope": "reactant_or_product",
+      "mechanism": "DBU (F001), Cs2CO3/H2O (C001), or TBAF (B021) prematurely cleave Fmoc carbamates."
+    },
+    "COL-11": {
+      "name": "CuAAC Click Competing Internal/Terminal Alkyne or Bidentate Cu-Chelator",
+      "smarts": "[nX2]1ccccc1-c2cccc[nX2]2",
+      "scope": "reactant_or_product",
+      "mechanism": "2,2'-Bipyridine / strong N,N-chelators sequester Cu(I) catalyst; multiple terminal alkynes cause bis-triazole oligomerization."
+    },
+    "COL-12": {
+      "name": "Diazo-Transfer Competing Primary Amine / Safety C:N Ratio Hazard",
+      "smarts": "[NX3H2][#6]",
+      "scope": "reactant",
+      "rule_note": "More than 1 primary amine causes statistical bis-azide formation; low-MW azides with (N_C + N_O) / N_N < 3 pose energetic safety hazards.",
+      "mechanism": "Unselective diazo transfer across multiple 1-amines or unsafe organic azide stoichiometry in A001/A101."
+    },
+    "COL-13": {
+      "name": "bRo5 / PROTAC Aggregation & High-TPSA Frit Clogging",
+      "smarts": "[#6]",
+      "scope": "product",
+      "physchem_or_rule": {"MolWt_gt": 1000.0, "TPSA_gt": 180.0, "NumRotatableBonds_gt": 18},
+      "mechanism": "High-MW/TPSA PROTAC conjugates aggregate in fixed cartridge solvents and suffer poor elution recovery from SCX/scavenger beds."
+    },
+    "COL-14": {
+      "name": "TBAF Base-Sensitive Ester / Michael Acceptor Degradation (B021)",
+      "smarts": "[CX3](=O)[OX2][CH3,CH2]",
+      "scope": "reactant_or_product",
+      "mechanism": "Wet TBAF in B021 silyl deprotection acts as a strong base/nucleophile, hydrolyzing labile esters or eliminating beta-alkoxy carbonyls."
+    },
+    "COL-15": {
+      "name": "Competing Aliphatic Alcohol in N-Protection (B001/B031/B032)",
+      "smarts": "[CX4;H2,H1][OX2H1]",
+      "scope": "reactant",
+      "mechanism": "Unhindered primary alcohols compete for Cbz-Cl (B031) or o-NsCl (B032) / Boc2O+DMAP (B001), yielding O,N-bis-protected byproducts."
+    }
+  },
+  "cartridges": [
+    {
+      "sku": "SYNPLE-A011",
+      "family": "Amide Formation",
+      "reaction_name": "Carbodiimide / Oxyma Amide Coupling",
+      "max_scale_mmol": 0.5,
+      "reaction_smarts": "[C:1](=[O:2])[OH].[N;H2,H1;!$(NC=O);!$(NS=O):3]>>[C:1](=[O:2])[N:3]",
+      "fixed_solvent": "Anhydrous CH2Cl2 / low-viscosity organic blend (DMF-free)",
+      "thermal_and_kinetics": "25-40 C; 2-8 hr automated cycle (setup <=5 min)",
+      "compartment_reagents": {
+        "comp_1_2": "Solid-supported carbodiimide (SiliaBond-EDC type) + Oxyma Pure activator",
+        "comp_3_4": "SCX-2 pass-through scrubber (removes excess amine & basic impurities; neutral amide elutes)"
+      },
+      "spe_mode": "pass_through_scrubber_SCX2",
+      "incompatible_collision_ids": ["COL-01", "COL-01b", "COL-02b", "COL-05", "COL-06b", "COL-10"],
+      "telescoping_outputs": ["SYNPLE-B011", "SYNPLE-B021", "SYNPLE-C001", "SYNPLE-F001"],
+      "citations": ["Sigma-Aldrich SYNPLE-A011 Datasheet", "DOI: 10.1039/D1SC01048D"]
+    },
+    {
+      "sku": "SYNPLE-R001",
+      "family": "Reductive Amination",
+      "reaction_name": "Supported Cyanoborohydride Reductive Amination",
+      "max_scale_mmol": 0.5,
+      "reaction_smarts": "[#6:1][C:2](=[O])[#6,#1:3].[N;H2,H1;!$(NC=O);!$(NS=O):4]>>[#6:1][C:2]([#6,#1:3])[N:4]",
+      "fixed_solvent": "CH2Cl2 / HFIP (4:1 v/v) standard; toluene (40 C) for hindered 2-amine + ketone",
+      "thermal_and_kinetics": "25-40 C; 2-12 hr automated cycle",
+      "compartment_reagents": {
+        "comp_1_2": "Silica-supported cyanoborohydride (Si-BH3CN) + phenylacetic acid activator + supported benzaldehyde amine scavenger",
+        "comp_3_4": "SCX catch-and-release (protonates basic amine product; MeOH wash; NH3/MeOH elution)"
+      },
+      "spe_mode": "catch_and_release_SCX",
+      "incompatible_collision_ids": ["COL-03", "COL-04", "COL-05", "COL-08", "COL-10"],
+      "telescoping_outputs": ["SYNPLE-A011", "SYNPLE-B001", "SYNPLE-B031", "SYNPLE-B032", "SYNPLE-C001"],
+      "citations": ["Sigma-Aldrich SYNPLE-R001 Datasheet", "DOI: 10.1039/D1SC01048D"]
+    },
+    {
+      "sku": "SYNPLE-M001",
+      "family": "Mitsunobu Reaction",
+      "reaction_name": "Supported PPh3 / DTBAD Mitsunobu Coupling",
+      "max_scale_mmol": 0.5,
+      "reaction_smarts": "[C;X4;H2,H1:1][OH].[$([OX2H][c]),$([NX3H][C,S]=O):2]>>[C:1]-[*:2]",
+      "fixed_solvent": "Anhydrous THF",
+      "thermal_and_kinetics": "25-40 C; 3-12 hr automated cycle",
+      "compartment_reagents": {
+        "comp_1_2": "Polymer/silica-supported triphenylphosphine (PS-PPh3) + di-tert-butyl azodicarboxylate (DTBAD)",
+        "comp_3_4": "Inline SCX / silica scavenger beds (traps hydrazine-dicarboxylate & phosphine byproducts)"
+      },
+      "spe_mode": "pass_through_scrubber_SCX_silica",
+      "incompatible_collision_ids": ["COL-01", "COL-02", "COL-02c", "COL-06b", "COL-09"],
+      "telescoping_outputs": ["SYNPLE-B011", "SYNPLE-C001", "SYNPLE-A011"],
+      "citations": ["Sigma-Aldrich SYNPLE-M001 Datasheet", "Synple Chem Catalog"]
+    },
+    {
+      "sku": "SYNPLE-C001",
+      "family": "Suzuki-Miyaura Cross-Coupling",
+      "reaction_name": "Heterogeneous SiliaCat DPP-Pd Suzuki Coupling",
+      "max_scale_mmol": 0.5,
+      "reaction_smarts": "[c:1][Br,I,Cl].[c:2][B]([O])[O]>>[c:1]-[c:2]",
+      "fixed_solvent": "THF / EtOH / H2O fixed mixed-solvent regime",
+      "thermal_and_kinetics": "60-80 C; 4-12+ hr automated cycle",
+      "compartment_reagents": {
+        "comp_1_2": "SiliaCat DPP-Pd (heterogeneous silica-bound diphenylphosphino-Pd) + inorganic base (Cs2CO3 / K2CO3)",
+        "comp_3_4": "Inline filtration, salt & residual Pd scavenging media"
+      },
+      "spe_mode": "pass_through_filtration_scavenger",
+      "incompatible_collision_ids": ["COL-06", "COL-06b", "COL-06c", "COL-06d", "COL-10b"],
+      "telescoping_outputs": ["SYNPLE-B011", "SYNPLE-A011", "SYNPLE-R001", "SYNPLE-F001"],
+      "citations": ["Sigma-Aldrich SYNPLE-C001 Datasheet", "Chemie Brunschwig / SiliaCat DPP-Pd Guide"]
+    },
+    {
+      "sku": "SYNPLE-F001",
+      "family": "Deoxyfluorination",
+      "reaction_name": "SulfoxFluor / DBU Alcohol Deoxyfluorination",
+      "max_scale_mmol": 0.2,
+      "reaction_smarts": "[C;X4;H2,H1;!$(C=O):1][OH]>>[C:1][F]",
+      "fixed_solvent": "Anhydrous toluene",
+      "thermal_and_kinetics": "~40 C; 2-8 hr automated cycle",
+      "compartment_reagents": {
+        "comp_1": "SulfoxFluor (N-tosyl-4-chlorobenzenesulfonimidoyl fluoride)",
+        "comp_2": "DBU supported on Celite",
+        "comp_3_4": "SCX + silica-supported carbonate (Si-CO3) pass-through scrubbers (removes DBU & sulfonamide byproducts)"
+      },
+      "spe_mode": "dual_pass_through_scrubber_SCX_SiCO3",
+      "incompatible_collision_ids": ["COL-01", "COL-01b", "COL-02", "COL-02b", "COL-02c", "COL-05", "COL-06b", "COL-09", "COL-10b"],
+      "telescoping_outputs": ["SYNPLE-B011", "SYNPLE-C001"],
+      "citations": ["Sigma-Aldrich SYNPLE-F001 Datasheet"]
+    },
+    {
+      "sku": "SYNPLE-B001",
+      "family": "Protecting Group Chemistry",
+      "reaction_name": "Boc Protection of 1/2 Amines (also B002 variant)",
+      "max_scale_mmol": 0.5,
+      "reaction_smarts": "[N;H2,H1;!$(NC=O);!$(NS=O):1]>>[N:1]C(=O)OC(C)(C)C",
+      "fixed_solvent": "CH2Cl2 / MeOH or anhydrous THF",
+      "thermal_and_kinetics": "25-40 C; 1-4 hr automated cycle",
+      "compartment_reagents": {
+        "comp_1_2": "Di-tert-butyl dicarbonate (Boc2O) + supported base (Si-Et3N / DMAP)",
+        "comp_3_4": "SCX pass-through scrubber (removes unreacted amine & base; neutral N-Boc elutes)"
+      },
+      "spe_mode": "pass_through_scrubber_SCX",
+      "incompatible_collision_ids": ["COL-05", "COL-06b", "COL-15"],
+      "telescoping_outputs": ["SYNPLE-A011", "SYNPLE-F001", "SYNPLE-M001", "SYNPLE-C001"],
+      "citations": ["Synple Chem Catalog", "Sigma-Aldrich SYNPLE-B001 Datasheet"]
+    },
+    {
+      "sku": "SYNPLE-B011",
+      "family": "Protecting Group Chemistry",
+      "reaction_name": "Acid-Mediated Boc Deprotection",
+      "max_scale_mmol": 0.5,
+      "reaction_smarts": "[N:1]C(=O)OC(C)(C)C>>[N:1]",
+      "fixed_solvent": "CH2Cl2 / protic cleavage blend",
+      "thermal_and_kinetics": "25-40 C; 2-6 hr automated cycle",
+      "compartment_reagents": {
+        "comp_1_2": "Strong acid cleavage medium (TFA / acidic resin)",
+        "comp_3_4": "SCX catch-and-release (traps deprotected free amine; washes tert-butanol/isobutylene; elutes free base with NH3/MeOH)"
+      },
+      "spe_mode": "catch_and_release_SCX",
+      "incompatible_collision_ids": ["COL-03", "COL-04", "COL-05", "COL-10"],
+      "telescoping_outputs": ["SYNPLE-A011", "SYNPLE-R001", "SYNPLE-A001", "SYNPLE-BT022", "SYNPLE-P001", "SYNPLE-P021"],
+      "citations": ["Sigma-Aldrich SYNPLE-B011 Datasheet"]
+    },
+    {
+      "sku": "SYNPLE-B021",
+      "family": "Protecting Group Chemistry",
+      "reaction_name": "Silyl Ether Deprotection (TBDMS/TIPS/TBS -> Alcohol)",
+      "max_scale_mmol": 0.5,
+      "reaction_smarts": "[#6:1][OX2:2][Si]([#6])([#6])[#6]>>[#6:1][OX2H1:2]",
+      "fixed_solvent": "THF",
+      "thermal_and_kinetics": "25-40 C; 1-6 hr automated cycle",
+      "compartment_reagents": {
+        "comp_1_2": "TBAF / supported fluoride reagent",
+        "comp_3_4": "Inline ion-exchange / silica scavenging of TBA+ and fluorosilane byproducts"
+      },
+      "spe_mode": "pass_through_scrubber_ion_exchange",
+      "incompatible_collision_ids": ["COL-01", "COL-10b", "COL-14"],
+      "telescoping_outputs": ["SYNPLE-F001", "SYNPLE-M001"],
+      "citations": ["Sigma-Aldrich SYNPLE-B021 Datasheet"]
+    },
+    {
+      "sku": "SYNPLE-B031",
+      "family": "Protecting Group Chemistry",
+      "reaction_name": "Cbz Protection of 1/2 Amines",
+      "max_scale_mmol": 0.5,
+      "reaction_smarts": "[N;H2,H1;!$(NC=O);!$(NS=O):1]>>[N:1]C(=O)OCc2ccccc2",
+      "fixed_solvent": "Anhydrous CH2Cl2 / THF",
+      "thermal_and_kinetics": "25 C; 1-4 hr automated cycle",
+      "compartment_reagents": {
+        "comp_1_2": "Benzyl chloroformate / Cbz-OSu + supported base (Si-Et3N / Si-CO3)",
+        "comp_3_4": "SCX pass-through scrubber (removes unreacted amine)"
+      },
+      "spe_mode": "pass_through_scrubber_SCX",
+      "incompatible_collision_ids": ["COL-02b", "COL-05", "COL-06b", "COL-15"],
+      "telescoping_outputs": ["SYNPLE-A011", "SYNPLE-F001", "SYNPLE-C001", "SYNPLE-B011"],
+      "citations": ["Synple Chem Catalog", "Sigma-Aldrich SYNPLE-B031"]
+    },
+    {
+      "sku": "SYNPLE-B032",
+      "family": "Protecting Group Chemistry",
+      "reaction_name": "Nosyl (o-Ns) Protection of 1/2 Amines",
+      "max_scale_mmol": 0.5,
+      "reaction_smarts": "[N;H2,H1;!$(NC=O);!$(NS=O):1]>>[N:1]S(=O)(=O)c2ccccc2[N+](=O)[O-]",
+      "fixed_solvent": "Anhydrous CH2Cl2 / THF",
+      "thermal_and_kinetics": "25 C; 1-4 hr automated cycle",
+      "compartment_reagents": {
+        "comp_1_2": "2-Nitrobenzenesulfonyl chloride (o-NsCl) + supported base",
+        "comp_3_4": "SCX pass-through scrubber (removes unreacted amine)"
+      },
+      "spe_mode": "pass_through_scrubber_SCX",
+      "incompatible_collision_ids": ["COL-02b", "COL-05", "COL-06b", "COL-15"],
+      "telescoping_outputs": ["SYNPLE-M001", "SYNPLE-C001", "SYNPLE-B011"],
+      "citations": ["Synple Chem Catalog", "Sigma-Aldrich SYNPLE-B032"]
+    },
+    {
+      "sku": "SYNPLE-H001",
+      "family": "N-Heterocycle Formation (SnAP)",
+      "reaction_name": "SnAP Morpholine Synthesis from Aldehydes",
+      "max_scale_mmol": 0.5,
+      "reaction_smarts": "[#6:1][CH1](=O)>>[#6:1]C1CNCCO1",
+      "fixed_solvent": "CH2Cl2 / HFIP",
+      "thermal_and_kinetics": "25-40 C; 4-12+ hr automated cycle (imine formation + Cu-mediated cyclization + SCX)",
+      "compartment_reagents": {
+        "comp_1": "Immobilized/enclosed SnAP-M (morpholine) organotin reagent",
+        "comp_2": "Cu(OTf)2 + 2,6-lutidinium triflate",
+        "comp_3_4": "SCX + silica (scavenges Cu/Sn residues & catches basic morpholine; elutes via NH3/MeOH)"
+      },
+      "spe_mode": "catch_and_release_SCX_metal_scavenge",
+      "incompatible_collision_ids": ["COL-03", "COL-04", "COL-05", "COL-06b", "COL-06c", "COL-07", "COL-07b", "COL-10"],
+      "telescoping_outputs": ["SYNPLE-A011", "SYNPLE-R001", "SYNPLE-B001", "SYNPLE-B031", "SYNPLE-B032"],
+      "citations": ["DOI: 10.1039/D1SC01048D", "DOI: 10.1038/nchem.1878", "Sigma-Aldrich SYNPLE-H001"]
+    },
+    {
+      "sku": "SYNPLE-H002",
+      "family": "N-Heterocycle Formation (SnAP)",
+      "reaction_name": "SnAP 1,4-Oxazepane Synthesis from Aldehydes",
+      "max_scale_mmol": 0.5,
+      "reaction_smarts": "[#6:1][CH1](=O)>>[#6:1]C1CNCCCO1",
+      "fixed_solvent": "CH2Cl2 / HFIP",
+      "thermal_and_kinetics": "25-40 C; 4-12+ hr automated cycle",
+      "compartment_reagents": {
+        "comp_1": "SnAP-1,4-Oxazepane organotin reagent",
+        "comp_2": "Cu(OTf)2 + 2,6-lutidinium triflate",
+        "comp_3_4": "SCX + silica catch-and-release & Cu/Sn containment"
+      },
+      "spe_mode": "catch_and_release_SCX_metal_scavenge",
+      "incompatible_collision_ids": ["COL-03", "COL-04", "COL-05", "COL-06b", "COL-06c", "COL-07", "COL-07b", "COL-10"],
+      "telescoping_outputs": ["SYNPLE-A011", "SYNPLE-R001", "SYNPLE-B001"],
+      "citations": ["DOI: 10.1039/D1SC01048D", "Sigma-Aldrich SYNPLE-H002"]
+    },
+    {
+      "sku": "SYNPLE-H003",
+      "family": "N-Heterocycle Formation (SnAP)",
+      "reaction_name": "SnAP Benzoxazepane Synthesis from Aldehydes",
+      "max_scale_mmol": 0.5,
+      "reaction_smarts": "[#6:1][CH1](=O)>>[#6:1]C1CNCCc2ccccc2O1",
+      "fixed_solvent": "CH2Cl2 / HFIP",
+      "thermal_and_kinetics": "25-40 C; 4-12+ hr automated cycle",
+      "compartment_reagents": {
+        "comp_1": "SnAP-Benzoxazepane organotin reagent",
+        "comp_2": "Cu(OTf)2 + 2,6-lutidinium triflate",
+        "comp_3_4": "SCX + silica catch-and-release & Cu/Sn containment"
+      },
+      "spe_mode": "catch_and_release_SCX_metal_scavenge",
+      "incompatible_collision_ids": ["COL-03", "COL-04", "COL-05", "COL-06b", "COL-06c", "COL-07", "COL-07b", "COL-10"],
+      "telescoping_outputs": ["SYNPLE-A011", "SYNPLE-R001", "SYNPLE-B001"],
+      "citations": ["DOI: 10.1039/D1SC01048D", "Sigma-Aldrich SYNPLE-H003"]
+    },
+    {
+      "sku": "SYNPLE-H004",
+      "family": "N-Heterocycle Formation (SnAP)",
+      "reaction_name": "SnAP 2-Methylmorpholine Synthesis from Aldehydes",
+      "max_scale_mmol": 0.5,
+      "reaction_smarts": "[#6:1][CH1](=O)>>[#6:1]C1CNCC(C)O1",
+      "fixed_solvent": "CH2Cl2 / HFIP",
+      "thermal_and_kinetics": "25-40 C; 4-12+ hr automated cycle",
+      "compartment_reagents": {
+        "comp_1": "SnAP-2-Me-Morpholine reagent",
+        "comp_2": "Cu(OTf)2 + 2,6-lutidinium triflate",
+        "comp_3_4": "SCX + silica catch-and-release"
+      },
+      "spe_mode": "catch_and_release_SCX_metal_scavenge",
+      "incompatible_collision_ids": ["COL-03", "COL-04", "COL-05", "COL-06b", "COL-06c", "COL-07", "COL-07b", "COL-10"],
+      "telescoping_outputs": ["SYNPLE-A011", "SYNPLE-R001", "SYNPLE-B001"],
+      "citations": ["DOI: 10.1039/D1SC01048D", "Sigma-Aldrich SYNPLE-H004"]
+    },
+    {
+      "sku": "SYNPLE-H005",
+      "family": "N-Heterocycle Formation (SnAP)",
+      "reaction_name": "SnAP Piperazine Synthesis from Aldehydes (N-Boc protected second N)",
+      "max_scale_mmol": 0.5,
+      "reaction_smarts": "[#6:1][CH1](=O)>>[#6:1]C1CNCCN1C(=O)OC(C)(C)C",
+      "fixed_solvent": "CH2Cl2 / HFIP",
+      "thermal_and_kinetics": "25-40 C; 4-12+ hr automated cycle",
+      "compartment_reagents": {
+        "comp_1": "SnAP-Pip (N-Boc piperazine) reagent",
+        "comp_2": "Cu(OTf)2 + 2,6-lutidinium triflate",
+        "comp_3_4": "SCX + silica catch-and-release"
+      },
+      "spe_mode": "catch_and_release_SCX_metal_scavenge",
+      "incompatible_collision_ids": ["COL-03", "COL-04", "COL-05", "COL-06b", "COL-06c", "COL-07", "COL-07b", "COL-10"],
+      "telescoping_outputs": ["SYNPLE-A011", "SYNPLE-R001", "SYNPLE-B011"],
+      "citations": ["DOI: 10.1039/D1SC01048D", "Sigma-Aldrich SYNPLE-H005"]
+    },
+    {
+      "sku": "SYNPLE-H006",
+      "family": "N-Heterocycle Formation (SnAP)",
+      "reaction_name": "SnAP 1,4-Diazepane Synthesis from Aldehydes (N-Boc)",
+      "max_scale_mmol": 0.5,
+      "reaction_smarts": "[#6:1][CH1](=O)>>[#6:1]C1CNCCCN1C(=O)OC(C)(C)C",
+      "fixed_solvent": "CH2Cl2 / HFIP",
+      "thermal_and_kinetics": "25-40 C; 4-12+ hr automated cycle",
+      "compartment_reagents": {
+        "comp_1": "SnAP-Diazepane reagent",
+        "comp_2": "Cu(OTf)2 + 2,6-lutidinium triflate",
+        "comp_3_4": "SCX + silica catch-and-release"
+      },
+      "spe_mode": "catch_and_release_SCX_metal_scavenge",
+      "incompatible_collision_ids": ["COL-03", "COL-04", "COL-05", "COL-06b", "COL-06c", "COL-07", "COL-07b", "COL-10"],
+      "telescoping_outputs": ["SYNPLE-A011", "SYNPLE-R001", "SYNPLE-B011"],
+      "citations": ["DOI: 10.1039/D1SC01048D", "Sigma-Aldrich SYNPLE-H006"]
+    },
+    {
+      "sku": "SYNPLE-H007",
+      "family": "N-Heterocycle Formation (SnAP)",
+      "reaction_name": "SnAP 3-Methylmorpholine Synthesis from Aldehydes",
+      "max_scale_mmol": 0.5,
+      "reaction_smarts": "[#6:1][CH1](=O)>>[#6:1]C1C(C)NCCO1",
+      "fixed_solvent": "CH2Cl2 / HFIP",
+      "thermal_and_kinetics": "25-40 C; 4-12+ hr automated cycle",
+      "compartment_reagents": {
+        "comp_1": "SnAP-3-Me-Morpholine reagent",
+        "comp_2": "Cu(OTf)2 + 2,6-lutidinium triflate",
+        "comp_3_4": "SCX + silica catch-and-release"
+      },
+      "spe_mode": "catch_and_release_SCX_metal_scavenge",
+      "incompatible_collision_ids": ["COL-03", "COL-04", "COL-05", "COL-06b", "COL-06c", "COL-07", "COL-07b", "COL-10"],
+      "telescoping_outputs": ["SYNPLE-A011", "SYNPLE-R001", "SYNPLE-B001"],
+      "citations": ["Sigma-Aldrich SYNPLE-H007 Datasheet", "DOI: 10.1039/D1SC01048D"]
+    },
+    {
+      "sku": "SYNPLE-H010",
+      "family": "N-Heterocycle Formation (SnAP Spirocycle)",
+      "reaction_name": "SnAP Morpholine-2-spiro-(2-Pyrrolidine) Synthesis",
+      "max_scale_mmol": 0.5,
+      "reaction_smarts": "[#6:1][CH1](=O)>>[#6:1]C1CNC2(CCCN2C(=O)OC(C)(C)C)CO1",
+      "fixed_solvent": "CH2Cl2 / HFIP",
+      "thermal_and_kinetics": "25-40 C; 4-12+ hr automated cycle",
+      "compartment_reagents": {
+        "comp_1": "SnAP-Morpholine-2-spiro-(2-Pyr) reagent",
+        "comp_2": "Cu(OTf)2 + 2,6-lutidinium triflate",
+        "comp_3_4": "SCX + silica catch-and-release"
+      },
+      "spe_mode": "catch_and_release_SCX_metal_scavenge",
+      "incompatible_collision_ids": ["COL-03", "COL-04", "COL-05", "COL-06b", "COL-06c", "COL-07", "COL-07b", "COL-10"],
+      "telescoping_outputs": ["SYNPLE-A011", "SYNPLE-R001", "SYNPLE-B011"],
+      "citations": ["Sigma-Aldrich SYNPLE-H010 Datasheet", "DOI: 10.1021/ja511232b"]
+    },
+    {
+      "sku": "SYNPLE-H011",
+      "family": "N-Heterocycle Formation (SnAP Spirocycle)",
+      "reaction_name": "SnAP Morpholine-2-spiro-(4-Piperidine) Synthesis",
+      "max_scale_mmol": 0.5,
+      "reaction_smarts": "[#6:1][CH1](=O)>>[#6:1]C1CNC2(CCN(C(=O)OC(C)(C)C)CC2)CO1",
+      "fixed_solvent": "CH2Cl2 / HFIP",
+      "thermal_and_kinetics": "25-40 C; 4-12+ hr automated cycle",
+      "compartment_reagents": {
+        "comp_1": "SnAP-Morpholine-2-spiro-(4-Pip) reagent",
+        "comp_2": "Cu(OTf)2 + 2,6-lutidinium triflate",
+        "comp_3_4": "SCX + silica catch-and-release"
+      },
+      "spe_mode": "catch_and_release_SCX_metal_scavenge",
+      "incompatible_collision_ids": ["COL-03", "COL-04", "COL-05", "COL-06b", "COL-06c", "COL-07", "COL-07b", "COL-10"],
+      "telescoping_outputs": ["SYNPLE-A011", "SYNPLE-R001", "SYNPLE-B011"],
+      "citations": ["Sigma-Aldrich SYNPLE-H011 Datasheet", "DOI: 10.1021/ja511232b"]
+    },
+    {
+      "sku": "SYNPLE-H090",
+      "family": "N-Heterocycle Formation (SnAP)",
+      "reaction_name": "SnAP 9-OMe-Benzoxazepane Synthesis (also H009 series)",
+      "max_scale_mmol": 0.5,
+      "reaction_smarts": "[#6:1][CH1](=O)>>[#6:1]C1CNCCc2cccc(OC)c2O1",
+      "fixed_solvent": "CH2Cl2 / HFIP",
+      "thermal_and_kinetics": "25-40 C; 4-12+ hr automated cycle",
+      "compartment_reagents": {
+        "comp_1": "SnAP-9-OMe-Benzoxazepane reagent",
+        "comp_2": "Cu(OTf)2 + 2,6-lutidinium triflate",
+        "comp_3_4": "SCX + silica catch-and-release"
+      },
+      "spe_mode": "catch_and_release_SCX_metal_scavenge",
+      "incompatible_collision_ids": ["COL-03", "COL-04", "COL-05", "COL-06b", "COL-06c", "COL-07", "COL-07b", "COL-10"],
+      "telescoping_outputs": ["SYNPLE-A011", "SYNPLE-R001", "SYNPLE-B001"],
+      "citations": ["Sigma-Aldrich SYNPLE-H090 Datasheet"]
+    },
+    {
+      "sku": "SYNPLE-H091",
+      "family": "N-Heterocycle Formation (SnAP)",
+      "reaction_name": "SnAP 7-Br-9-OMe-Benzoxazepane Synthesis (Cross-Coupling Handle)",
+      "max_scale_mmol": 0.5,
+      "reaction_smarts": "[#6:1][CH1](=O)>>[#6:1]C1CNCCc2cc(Br)cc(OC)c2O1",
+      "fixed_solvent": "CH2Cl2 / HFIP",
+      "thermal_and_kinetics": "25-40 C; 4-12+ hr automated cycle",
+      "compartment_reagents": {
+        "comp_1": "SnAP-7-Br-9-OMe-Benzoxazepane reagent",
+        "comp_2": "Cu(OTf)2 + 2,6-lutidinium triflate",
+        "comp_3_4": "SCX + silica catch-and-release"
+      },
+      "spe_mode": "catch_and_release_SCX_metal_scavenge",
+      "incompatible_collision_ids": ["COL-03", "COL-04", "COL-05", "COL-06b", "COL-06c", "COL-07", "COL-07b", "COL-10"],
+      "telescoping_outputs": ["SYNPLE-B001", "SYNPLE-C001", "SYNPLE-A011"],
+      "citations": ["Sigma-Aldrich SYNPLE-H091 Datasheet"]
+    },
+    {
+      "sku": "SYNPLE-P001_P005",
+      "family": "PROTAC Formation (CRBN-PEG1..5)",
+      "reaction_name": "CRBN-PEG1..5 Partial Degrader Conjugation (Amide / Reductive Amination)",
+      "max_scale_mmol": 0.1,
+      "reaction_smarts": "[C:1](=[O:2])[OH]>>[C:1](=[O:2])NCCOCCNc3cccc4C(=O)N(C5CCC(=O)NC5=O)C(=O)c34",
+      "fixed_solvent": "DMF / CH2Cl2-HFIP optimized bRo5 blend",
+      "thermal_and_kinetics": "25-40 C; 4-12+ hr automated cycle",
+      "compartment_reagents": {
+        "comp_1_2": "Pre-loaded CRBN-PEG(1..5)-NH2 salt + free-basing resin + coupling/reductive-amination reagents",
+        "comp_3_4": "Inline SCX / scavenger isolation"
+      },
+      "spe_mode": "catch_or_pass_SCX_bRo5",
+      "incompatible_collision_ids": ["COL-01", "COL-04", "COL-05", "COL-10", "COL-13"],
+      "telescoping_outputs": ["SYNPLE-B011"],
+      "citations": ["DOI: 10.1039/D3DD00027C", "Sigma-Aldrich SYNPLE-P001 Datasheet"]
+    },
+    {
+      "sku": "SYNPLE-P021_P025",
+      "family": "PROTAC Formation (VHL-PEG1..5)",
+      "reaction_name": "VHL-PEG1..5 Partial Degrader Conjugation",
+      "max_scale_mmol": 0.1,
+      "reaction_smarts": "[C:1](=[O:2])[OH]>>[C:1](=[O:2])NCCOCCNC(=O)C(C(C)(C)C)NC(=O)C3CC(O)CN3C(=O)C(NC(=O)c4ccc(-c5scnc5C)cc4)",
+      "fixed_solvent": "DMF / CH2Cl2-HFIP optimized bRo5 blend",
+      "thermal_and_kinetics": "25-40 C; 4-12+ hr automated cycle",
+      "compartment_reagents": {
+        "comp_1_2": "Pre-loaded VHL-PEG(1..5)-NH2 salt + free-basing resin + coupling/reductive-amination reagents",
+        "comp_3_4": "Inline SCX / scavenger isolation"
+      },
+      "spe_mode": "catch_or_pass_SCX_bRo5",
+      "incompatible_collision_ids": ["COL-01", "COL-04", "COL-05", "COL-10", "COL-13"],
+      "telescoping_outputs": ["SYNPLE-B011"],
+      "citations": ["DOI: 10.1039/D3DD00027C", "Sigma-Aldrich SYNPLE-P021 Datasheet"]
+    },
+    {
+      "sku": "SYNPLE-A001_A101",
+      "family": "Azide Formation (Diazo Transfer)",
+      "reaction_name": "Cu-Catalyzed Diazo-Transfer from 1-Alkyl Amines to Organic Azides",
+      "max_scale_mmol": 0.5,
+      "reaction_smarts": "[C;X4:1][NX3H2]>>[C:1][N-]=[N+]=[N]",
+      "fixed_solvent": "MeCN / H2O reaction mixture; MeOH post-reaction wash",
+      "thermal_and_kinetics": "25 C; 2-8 hr automated cycle (eliminates manual handling of triflyl azide)",
+      "compartment_reagents": {
+        "comp_1_2": "1H-imidazole-1-sulfonyl azide hydrogen tetrafluoroborate + CuSO4.5H2O + KHCO3 + silica-supported Et3N",
+        "comp_3_4": "SCX pass-through scrubber (retains unreacted amine & Cu salts; neutral organic azide elutes)"
+      },
+      "spe_mode": "pass_through_scrubber_SCX_metal_scavenge",
+      "incompatible_collision_ids": ["COL-01", "COL-05", "COL-06b", "COL-12"],
+      "telescoping_outputs": ["SYNPLE-CLICK"],
+      "citations": ["Synple Chem Azide Cartridge A001/A101 Application Note"]
+    },
+    {
+      "sku": "SYNPLE-CLICK",
+      "family": "CuAAC Click Chemistry",
+      "reaction_name": "Copper-Catalyzed Azide-Alkyne Cycloaddition (1,4-Disubstituted 1,2,3-Triazole)",
+      "max_scale_mmol": 0.5,
+      "sku_status": "Workflow documented by Synple Chem (telescoped from A001); distributor SKU code varies",
+      "reaction_smarts": "[#6:1][N-]=[N+]=[N].[#6:2][CX2]#[CX2H1]>>[#6:1]n1cc([#6:2])nn1",
+      "fixed_solvent": "MeCN / H2O or THF / H2O / MeOH",
+      "thermal_and_kinetics": "25-50 C; 2-8 hr automated cycle",
+      "compartment_reagents": {
+        "comp_1_2": "Cu(I) / CuSO4 + ascorbate (or supported Cu catalyst)",
+        "comp_3_4": "Inline metal-scavenger / SCX bed to remove Cu ions"
+      },
+      "spe_mode": "pass_through_metal_scavenge",
+      "incompatible_collision_ids": ["COL-06b", "COL-11"],
+      "telescoping_outputs": ["SYNPLE-B011", "SYNPLE-A011", "SYNPLE-C001"],
+      "citations": ["Synple Chem Click Chemistry Workflow Documentation"]
+    },
+    {
+      "sku": "SYNPLE-BT022_BT024",
+      "family": "Biotin Tagging (Active Ester)",
+      "reaction_name": "Biotin-PEG2..4-Tfp Active Ester Acylation of 1/2 Amines",
+      "max_scale_mmol": 0.1,
+      "reaction_smarts": "[N;H2,H1;!$(NC=O);!$(NS=O):1]>>[N:1]C(=O)CCOCCNC(=O)CCCCC2SCC3NC(=O)NC23",
+      "fixed_solvent": "DMF / cartridge-optimized organic-aqueous blend",
+      "thermal_and_kinetics": "25-40 C; 2-6 hr automated cycle",
+      "compartment_reagents": {
+        "comp_1_2": "Biotin-PEG(2..4)-alpha-COOTfp active ester + silica-supported Et3N",
+        "comp_3_4": "Silica-supported carbonate (Si-CO3) & scavenger (removes tetrafluorophenol byproduct)"
+      },
+      "spe_mode": "pass_through_scrubber_SiCO3",
+      "incompatible_collision_ids": ["COL-02", "COL-02b", "COL-05", "COL-06b", "COL-13"],
+      "telescoping_outputs": ["SYNPLE-B011"],
+      "citations": ["Sigma-Aldrich SYNPLE-BT022/BT023/BT024 Datasheets"]
+    },
+    {
+      "sku": "SYNPLE-BT002_BT004",
+      "family": "Biotin Tagging (Reductive Amination)",
+      "reaction_name": "Biotin-PEG2..4-NH2 Reductive Amination of Aldehydes/Ketones",
+      "max_scale_mmol": 0.1,
+      "reaction_smarts": "[#6:1][C:2](=O)[#6,#1:3]>>[#6:1][C:2]([#6,#1:3])NCCOCCNC(=O)CCCCC4SCC5NC(=O)NC45",
+      "fixed_solvent": "CH2Cl2 / HFIP or DMF/MeOH blend",
+      "thermal_and_kinetics": "25-40 C; 4-12 hr automated cycle",
+      "compartment_reagents": {
+        "comp_1_2": "Biotin-PEG(2..4)-NH2 + supported cyanoborohydride (Si-BH3CN) + acid activator",
+        "comp_3_4": "SCX catch-and-release purification"
+      },
+      "spe_mode": "catch_and_release_SCX",
+      "incompatible_collision_ids": ["COL-03", "COL-04", "COL-05", "COL-10", "COL-13"],
+      "telescoping_outputs": ["SYNPLE-A011", "SYNPLE-B001"],
+      "citations": ["Sigma-Aldrich SYNPLE-BT002/BT004 Datasheets"]
+    }
+  ],
+  "multistep_telescoping_rules": [
+    {
+      "rule_id": "TELE-01",
+      "name": "SCX Pass-Through Trap Rescue via Boc Protection/Deprotection",
+      "sequence": ["SYNPLE-B001", "SYNPLE-A011 or SYNPLE-F001 or SYNPLE-M001", "SYNPLE-B011"],
+      "trigger_collision": "COL-01",
+      "mechanism": "Temporarily neutralizes spectator aliphatic basic amine as N-Boc so intermediate elutes cleanly through pass-through SCX/SCX-2 scrubbers, then regenerates free base via B011 SCX catch-and-release.",
+      "empirical_wave3_validation": "78.6% rescue on A011 (88/112) and 33.3% on F001 (4/12) in exp01_capsule_collisions."
+    },
+    {
+      "rule_id": "TELE-02",
+      "name": "One-Flow Azide Generation to CuAAC 1,2,3-Triazole Click",
+      "sequence": ["SYNPLE-A001_A101", "SYNPLE-CLICK"],
+      "trigger_collision": "Avoids isolating hazardous organic azide intermediates",
+      "mechanism": "A001 converts 1-alkyl amine to neutral azide in MeCN/H2O passing SCX; eluate feeds directly into CuAAC click cartridge with terminal alkyne."
+    },
+    {
+      "rule_id": "TELE-03",
+      "name": "SnAP Heterocycle Diversity-Oriented Elaboration",
+      "sequence": ["SYNPLE-H001..H011 or H090", "SYNPLE-A011 or SYNPLE-R001"],
+      "trigger_collision": "None (high-synergy native sequence)",
+      "mechanism": "SnAP cartridges deliver free secondary NH heterocycles (morpholines, oxazepanes, benzoxazepanes) via SCX NH3/MeOH elution; after solvent swap, secondary NH reacts directly in A011 (amide) or R001 (reductive amination)."
+    },
+    {
+      "rule_id": "TELE-04",
+      "name": "SnAP Bromo-Benzoxazepane Cross-Coupling Telescoping",
+      "sequence": ["SYNPLE-H091", "SYNPLE-B001", "SYNPLE-C001", "SYNPLE-B011"],
+      "trigger_collision": "COL-06 / free secondary amine coordination on SiliaCat DPP-Pd",
+      "mechanism": "H091 installs an aryl-Br handle on the benzoxazepane; B001 protects the secondary NH before C001 Suzuki coupling to prevent Pd coordination; B011 restores free NH."
+    },
+    {
+      "rule_id": "TELE-05",
+      "name": "Orthogonal Silyl Deprotection into Deoxyfluorination / Mitsunobu",
+      "sequence": ["SYNPLE-B021", "SYNPLE-F001 or SYNPLE-M001"],
+      "trigger_collision": "COL-10 / COL-15 (alcohol protection during prior amine/acid steps)",
+      "mechanism": "B021 cleanly unmasks a TBDMS/TIPS-protected primary/secondary alcohol in THF, ready for anhydrous toluene F001 deoxyfluorination or THF M001 Mitsunobu."
+    },
+    {
+      "rule_id": "TELE-06",
+      "name": "Orthogonal Boc/Cbz/Nosyl Selective Diamine Functionalization",
+      "sequence": ["SYNPLE-H005 or H006 (N-Boc piperazine/diazepane)", "SYNPLE-A011 or B031/B032", "SYNPLE-B011", "SYNPLE-R001 or P001/P021"],
+      "trigger_collision": "COL-08 (bis-amine scavenger collision / statistical bis-acylation)",
+      "mechanism": "Exploits built-in N-Boc on SnAP piperazine/diazepane/spirocycles to functionalize N1 via A011/B031/B032, then cleave N4-Boc via B011 for second-site R001 or PROTAC (P001/P021) conjugation."
+    }
+  ]
+}

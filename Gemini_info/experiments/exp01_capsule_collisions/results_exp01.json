@@ -1,0 +1,210 @@
+{
+  "experiment": "exp01_capsule_collisions",
+  "data_source": "eMolecules Free Dump (emolecules_sample.smi)",
+  "runtime_sec": 7.72,
+  "smarts_and_rescue_audit": {
+    "n_building_blocks": 6000,
+    "collision_prevalence_on_bbs": {
+      "COL-01_scx_passthrough_trap_basic_amine": {
+        "count": 482,
+        "rate": 0.0803
+      },
+      "COL-01b_scx_passthrough_trap_4aminopyridine": {
+        "count": 1,
+        "rate": 0.0002
+      },
+      "COL-02_sico3_acidic_trap_cooh": {
+        "count": 598,
+        "rate": 0.0997
+      },
+      "COL-02b_sico3_acidic_trap_phenol": {
+        "count": 1743,
+        "rate": 0.2905
+      },
+      "COL-02c_sico3_acidic_trap_sulfonamide": {
+        "count": 23,
+        "rate": 0.0038
+      },
+      "COL-03_scx_weak_base_ewg_aniline": {
+        "count": 1,
+        "rate": 0.0002
+      },
+      "COL-04_polybasic_guanidine": {
+        "count": 5,
+        "rate": 0.0008
+      },
+      "COL-06_dpp_pd_poison_2aminopyridine": {
+        "count": 0,
+        "rate": 0.0
+      },
+      "COL-06b_dpp_pd_poison_thiol": {
+        "count": 51,
+        "rate": 0.0085
+      },
+      "COL-06c_dpp_pd_poison_azole": {
+        "count": 8,
+        "rate": 0.0013
+      },
+      "COL-06d_protodeboronation_2pyridyl_boronic": {
+        "count": 0,
+        "rate": 0.0
+      },
+      "COL-07_snap_cu_chelator_2pyridyl_aldehyde": {
+        "count": 0,
+        "rate": 0.0
+      },
+      "COL-07b_snap_hindered_ketone": {
+        "count": 477,
+        "rate": 0.0795
+      },
+      "COL-08_r001_benzaldehyde_scavenger_collision_primary_amine": {
+        "count": 159,
+        "rate": 0.0265
+      },
+      "COL-09_tertiary_alcohol_elimination": {
+        "count": 14,
+        "rate": 0.0023
+      },
+      "COL-10_acid_labile_silyl_ether": {
+        "count": 2,
+        "rate": 0.0003
+      },
+      "COL-10b_base_labile_fmoc": {
+        "count": 0,
+        "rate": 0.0
+      }
+    },
+    "physicochemical_prevalence_on_bbs": {
+      "COL-04_hydrophobic_over_retention": {
+        "count": 296,
+        "rate": 0.0493
+      },
+      "COL-09_fixed_solvent_insolubility": {
+        "count": 253,
+        "rate": 0.0422
+      },
+      "zwitterion_trap": {
+        "count": 35,
+        "rate": 0.0058
+      },
+      "any_collision_flag": {
+        "count": 3360,
+        "rate": 0.56
+      }
+    },
+    "handle_pool_sizes": {
+      "acid": 598,
+      "amine": 1043,
+      "aldehyde": 95,
+      "carbonyl": 477,
+      "aryl_halide": 602,
+      "boronic": 0,
+      "alcohol": 163,
+      "phenol_or_acidic_nh": 2145
+    },
+    "cartridge_product_audits": {
+      "SYNPLE-A011_amide": {
+        "evaluated_products": 800,
+        "COL-01_scx_passthrough_trap_rate": 0.14,
+        "COL-02_sico3_acidic_trap_rate": 0.4475,
+        "zwitterion_trap_rate": 0.0475,
+        "COL-09_insolubility_rate": 0.4762
+      },
+      "SYNPLE-F001_deoxyfluorination": {
+        "evaluated_products": 163,
+        "COL-01_scx_passthrough_trap_rate": 0.0736,
+        "COL-02_sico3_acidic_trap_rate": 0.1534,
+        "COL-09_insolubility_rate": 0.0184
+      },
+      "SYNPLE-R001_reductive_amination": {
+        "evaluated_products": 800,
+        "COL-03_weak_base_breakthrough_rate": 0.0025,
+        "COL-04_hydrophobic_over_retention_rate": 0.5225,
+        "zwitterion_trap_rate": 0.0862
+      },
+      "SYNPLE-C001_suzuki": {
+        "evaluated_pairs": 602,
+        "aryl_halide_pool_size": 602,
+        "boronic_pool_size": 0,
+        "COL-06_dpp_pd_poisoning_rate": 0.005
+      },
+      "SYNPLE-M001_mitsunobu": {
+        "evaluated_products": 600,
+        "COL-01_scx_passthrough_trap_rate": 0.1,
+        "COL-04_hydrophobic_over_retention_rate": 0.4767
+      },
+      "SYNPLE-H001_snap_morpholine": {
+        "evaluated_aldehydes": 95,
+        "COL-07_cu_chelator_or_thiol_poisoning_rate": 0.0
+      }
+    },
+    "protecting_group_rescue_B001_B011": {
+      "F001_col01_failing_substrates": 12,
+      "F001_rescued_count": 4,
+      "F001_rescue_rate": 0.3333,
+      "A011_col01_failing_pairs": 112,
+      "A011_rescued_count": 88,
+      "A011_rescue_rate": 0.7857,
+      "note": "Unrescued COL-01 failures are primarily tertiary aliphatic amines (R3N) and 4-aminopyridines which cannot be Boc-protected by B001."
+    },
+    "lgbm_collision_classifier_5fold_roc_auc": 0.9987,
+    "lgbm_insolubility_classifier_5fold_roc_auc": 0.9989
+  },
+  "mondrian_cqr_suzuki_hte": {
+    "dataset": "Perera et al. (Science 2018) Suzuki-Miyaura HTE (aap9112_Data_File_S1.xlsx (rxn4chemistry/rxn_yields))",
+    "url": "https://raw.githubusercontent.com/rxn4chemistry/rxn_yields/master/data/Suzuki-Miyaura/aap9112_Data_File_S1.xlsx",
+    "n_total_reactions": 4620,
+    "n_train": 2772,
+    "n_cal": 924,
+    "n_test": 924,
+    "alpha": 0.1,
+    "target_coverage": 0.9,
+    "uncalibrated_quantile_coverage": 0.7911,
+    "uncalibrated_mean_width_pct": 37.67,
+    "global_cqr_coverage": 0.9123,
+    "global_cqr_mean_width_pct": 41.57,
+    "mondrian_cqr_coverage": 0.9123,
+    "mondrian_cqr_mean_width_pct": 41.82,
+    "per_group_mondrian": {
+      "Aryl_Bromide": {
+        "n_test": 185,
+        "raw_coverage": 0.8757,
+        "mondrian_cqr_coverage": 0.9297,
+        "mondrian_mean_width_pct": 45.03
+      },
+      "Aryl_Chloride": {
+        "n_test": 185,
+        "raw_coverage": 0.7946,
+        "mondrian_cqr_coverage": 0.9297,
+        "mondrian_mean_width_pct": 34.34
+      },
+      "Aryl_Iodide": {
+        "n_test": 185,
+        "raw_coverage": 0.7838,
+        "mondrian_cqr_coverage": 0.9297,
+        "mondrian_mean_width_pct": 34.91
+      },
+      "Aryl_Triflate": {
+        "n_test": 185,
+        "raw_coverage": 0.7784,
+        "mondrian_cqr_coverage": 0.9081,
+        "mondrian_mean_width_pct": 47.58
+      },
+      "Other_Electrophile": {
+        "n_test": 184,
+        "raw_coverage": 0.7228,
+        "mondrian_cqr_coverage": 0.8641,
+        "mondrian_mean_width_pct": 47.28
+      }
+    },
+    "cartridge_gating_simulation_yield_ge_25": {
+      "point_pred_accepted": 611,
+      "point_pred_wasted_runs": 89,
+      "point_pred_failure_rate": 0.1457,
+      "cqr_lower_bound_accepted": 305,
+      "cqr_lower_bound_wasted_runs": 4,
+      "cqr_lower_bound_failure_rate": 0.0131,
+      "wasted_cartridge_reduction_pct": 95.51
+    }
+  }
+}

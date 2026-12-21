@@ -1,0 +1,29 @@
+{
+  "experiment": "exp10_spectral_qc_isomer_trap",
+  "data_source": "15,000 real eMolecules Free Dump structures (emolecules_sample.smi)",
+  "spectral_proxy_disclosure": "Isomer blind-spot rates are 100% real from eMolecules structures; MS2 & 13C-NMR vectors are noisy RDKit in-silico proxies (15% peak dropout + 2.5 ppm shift jitter) evaluated on completely held-out molecular formula clusters.",
+  "ms1_blindspot_audit": {
+    "n_structures_parsed": 14879,
+    "n_unique_connectivity_structures": 14808,
+    "n_structures_with_exact_mass_isomer": 9846,
+    "ms1_blindspot_rate": 0.6649,
+    "n_exact_mass_isomer_clusters": 2760,
+    "max_isomer_cluster_size": 23
+  },
+  "held_out_formula_isomer_disambiguation": {
+    "n_test_formula_clusters": 690,
+    "n_test_isomers_evaluated": 2370,
+    "ms1_only_chance_top1_acc": 0.2911,
+    "ms2_only_proxy_top1_acc": 0.4523,
+    "nmr_only_proxy_top1_acc": 0.4177,
+    "joint_ms2_plus_nmr_top1_acc": 0.5241,
+    "pairwise_k2_subset": {
+      "n_queries": 698,
+      "ms1_only_chance": 0.5,
+      "ms2_only_top1": 0.6132,
+      "nmr_only_top1": 0.6017,
+      "joint_ms2_plus_nmr_top1": 0.6576
+    }
+  },
+  "runtime_sec": 74.77
+}

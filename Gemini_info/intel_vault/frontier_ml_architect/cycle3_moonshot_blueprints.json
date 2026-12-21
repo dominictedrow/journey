@@ -1,0 +1,284 @@
+{
+  "metadata": {
+    "agent": "frontier_ml_architect",
+    "cycle": 3,
+    "blueprint_numbers": "17 through 22 (FRN-ML-07 through FRN-ML-12)",
+    "target": "eMolecules, Inc. (San Diego HQ, Frontier Newark DE/Logan UT, Specs Zoetermeer NL/Cumberland MD, Synple Chem Zurich CH)",
+    "created_date": "2026-12-19",
+    "anti_redundancy_guarantee": "ZERO overlap with Cycle 1 Top 10 or Cycle 2 FRN-ML-01..06. Strictly obeys K1-K7: zero LLM wrappers, zero PDF-OCR, zero generic docking/VS, zero static compliance lookups; modular open-standards sidecars aligned with CTO Craig A. James."
+  },
+  "cycle3_moonshot_blueprints": [
+    {
+      "blueprint_id": "FRN-ML-07",
+      "global_index": 17,
+      "name": "GreenCapsule-ML",
+      "domain": "EPA DCM & EU REACH DMF Solvent-Replacement ML for Synple 2 / Unity",
+      "target_assets": [
+        "Synple 2 external solvent bottles (DCM, DMF, MeOH, THF)",
+        "Synple Unity central solvent supply & silica/SCX cartridges"
+      ],
+      "problem_statement": "EPA's April 2024 TSCA Methylene Chloride rule (2 ppm ECEL WCPP, Nov 2026-May 2027 lab deadlines) and EU REACH Annex XVII Entry 76 (DMF restriction) directly threaten Synple 2's external DCM/DMF reservoirs; naive swaps to green solvents (Cyrene, 2-MeTHF, EtOAc, MeCN, DMSO) trigger frit-clogging precipitation, high syringe-pump backpressure, and inline silica/SCX elution failure.",
+      "why_incumbents_lack_it": "Green-solvent tables (ACS GCI/GSK) are static lookup charts blind to substrate solubility and SPE polarity; retrosynthesis tools predict USPTO legacy solvents (DCM/DMF) with zero Synple fluidic/viscosity awareness.",
+      "mathematical_formulation": {
+        "inputs": "Solute graph G_solute + candidate green solvent graph G_solv in {Cyrene, 2-MeTHF, EtOAc, MeCN, DMSO, EtOH, CPME} + cosolvent fraction phi + solvent physics [Hansen delta_D/P/H, epsilon_r, viscosity eta(T), T_bp, EHS_score]",
+        "architecture": "Dual-Graph Solvation-Transfer D-MPNN with cross-attention predicting Delta_logS_swap(T in 25-80C), SPE elution polarity shift Delta_Rf_SPE, and viscosity constraint eta(s, phi, T) <= eta_max",
+        "optimization_objective": "argmax_{s, phi, T} [ EHS_Green(s) - lambda_1 * max(0, log C_req - S_hat(G,s,phi,T)) - lambda_2 * |Delta_Rf_SPE| - lambda_3 * max(0, eta(s,phi,T) - eta_max) ]"
+      },
+      "public_datasets": [
+        {
+          "name": "BigSolDB 2.0 (Krasnov et al., Scientific Data 2025)",
+          "doi_or_url": "https://doi.org/10.1038/s41597-025-05559-8 | Zenodo: https://doi.org/10.5281/zenodo.15094979",
+          "role": "Multi-solvent organic solubility across DCM, DMF, EtOAc, MeCN, EtOH, THF, DMSO at variable temperatures."
+        },
+        {
+          "name": "SolProp (Vermeire, Chung & Green, JACS 2022)",
+          "doi_or_url": "https://doi.org/10.1021/jacs.2c01768 | Zenodo: https://doi.org/10.5281/zenodo.5947385",
+          "role": "Solvation free energies across 100+ solvents."
+        },
+        {
+          "name": "Open Reaction Database (ORD, Kearnes et al., JACS 2021)",
+          "doi_or_url": "https://doi.org/10.1021/jacs.1c09820",
+          "role": "Green vs. legacy solvent yield comparisons."
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "1x Consumer GPU (RTX 3060/4070, 12-16 GB VRAM), 32 GB RAM",
+        "training_time_hours": "2.0 - 3.0 hours",
+        "inference_throughput": ">3,000 substrate-solvent pairs/sec"
+      },
+      "rdkit_experimenter_test_spec": {
+        "objective": "Quantify DCM/DMF vs. green-solvent (EtOAc, MeCN, 2-MeTHF, EtOH) solubility/polarity loss on Synple substrates using BigSolDB 2.0 + Hansen parameters and measure recovery via ML-selected optimal green solvent swaps.",
+        "required_metrics": [
+          "Fraction of Synple substrates suffering >1.0 logS loss under naive single-solvent DCM/DMF swap",
+          "Solubility & polarity preservation rate under optimal green solvent/cosolvent selection"
+        ]
+      },
+      "live_demo_3min": {
+        "target_audience": "Dr. Lester Marrison (SVP Ops/AI)",
+        "concept": "EPA DCM-Ban Ready Synple 2 Protocol Converter: paste reaction substrates, toggle 'Ban DCM & DMF', and receive an optimal green cosolvent + temperature protocol preserving solubility, pump viscosity, and SPE elution."
+      }
+    },
+    {
+      "blueprint_id": "FRN-ML-08",
+      "global_index": 18,
+      "name": "SolidState-MPNN",
+      "domain": "Pre-Weigh-Out Oil/Gum vs. Crystalline Solid & Powder-Flow Predictor (Frontier Newark DE)",
+      "target_assets": [
+        "Frontier Scientific (Newark, DE — 15M+ compounds, glove-box gravimetric weigh-out, 24-48h SLA)",
+        "Automated solid-powder dispensers (Quantos / Chronect)"
+      ],
+      "problem_statement": "Unpredicted oils/viscous gums (Tm < 25C) and sticky low-melting solids jam automated solid-powder dispensers and stall Frontier Newark DE glove-box weigh-out SLAs because vendor SDFs rarely report physical state or experimental melting points.",
+      "why_incumbents_lack_it": "LIMS systems only discover a compound is a sticky oil after thawing and opening the bottle in the glove box; no compound-management hub runs pre-weigh-out conformal Tm & ordinal physical-state gating.",
+      "mathematical_formulation": {
+        "inputs": "Molecular graph G + crystal-packing descriptors [HBD, HBA, RotB, Fsp3, SymmetryNumber, PMI1/PMI3, BertzCT, MW, SaltFlag]",
+        "architecture": "D-MPNN encoder feeding (1) Split Conformalized Quantile Regression (CQR) Tm regressor [Tm_10, Tm_50, Tm_90] and (2) 3-class CORAL ordinal physical-state classifier {Oil/Gum <25C, Sticky 25-80C, Crystalline >=80C}",
+        "routing_policy": "Pre-route predicted Oil/Gum (P > 0.35 or Tm_90 < 35C) directly to liquid-handling/DMSO-solubilization queues before glove-box scheduling."
+      },
+      "public_datasets": [
+        {
+          "name": "Jean-Claude Bradley Open Melting Point Dataset (Figshare 2014)",
+          "doi_or_url": "https://doi.org/10.6084/m9.figshare.1031637.v2",
+          "role": "~28,645 experimental melting point measurements (+ ~3,041 highly curated Double Plus Good subset)."
+        },
+        {
+          "name": "eMolecules Free Monthly Dump (version.smi.gz)",
+          "doi_or_url": "https://downloads.emolecules.com/free/",
+          "role": "Prospective catalog screening for Frontier Newark DE weigh-out oil/gum prevalence."
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "1x Consumer GPU or 8-core CPU, 16-32 GB RAM",
+        "training_time_hours": "1.0 - 2.0 hours",
+        "inference_throughput": ">10,000 compounds/sec"
+      },
+      "rdkit_experimenter_test_spec": {
+        "objective": "Train a leak-free Bemis-Murcko scaffold-split LightGBM/MLP on the Bradley Open Melting Point Dataset predicting Tm < 25C (oil/gum) vs. Tm >= 80C (crystal) + CQR intervals, and prospectively screen 5,000 real eMolecules BBs.",
+        "required_metrics": [
+          "Held-out Murcko-split MAE (C), R^2, and ROC-AUC for Tm < 25C oil/gum detection",
+          "Split CQR empirical coverage (target >=90%)",
+          "Prospective % of 5,000 real eMolecules BBs flagged as oil/gum or sticky low-melt"
+        ]
+      },
+      "live_demo_3min": {
+        "target_audience": "Dr. Lester Marrison (SVP Ops/AI)",
+        "concept": "Frontier Newark DE Weigh-Out Triage Board: upload a 96-compound worklist -> instant Green (Automated Powder Dispenser), Amber (Glove-Box Caution), Red (Predicted Oil/Gum — Pre-Route to Liquid Handling)."
+      }
+    },
+    {
+      "blueprint_id": "FRN-ML-09",
+      "global_index": 19,
+      "name": "HazGuard-GNN",
+      "domain": "Pre-Ingestion Thermal-Instability, Energetic, Peroxide & IATA Hazmat Risk GNN",
+      "target_assets": [
+        "ePLUS Monthly Vendor SDF Ingestion Pipeline (210-350+ suppliers, 50M+ structures)",
+        "Newark DE / Logan UT / Zoetermeer NL Warehouses & IATA/IMDG Shipping Compliance"
+      ],
+      "problem_statement": "Over 95% of novel building blocks in vendor SDFs lack experimental DSC/SDS safety data; unflagged azides, peroxides, high-oxygen-balance energetics, and water-reactive acid chlorides create acute warehouse safety hazards and late-stage IATA/WMS shipping deadlocks.",
+      "why_incumbents_lack_it": "Scitegrity CS2/ExpediChem handles legal controlled-substance schedules and HS tariff codes, not quantitative DSC decomposition temperature (Td), shock sensitivity (Yoshida), or moisture-reactivity prediction for uncharacterized BBs.",
+      "mathematical_formulation": {
+        "inputs": "Molecular graph G + thermodynamic safety invariants [Oxygen Balance OB_100, N/C ratio, Rule-of-6, Bretherick/Yoshida energetic group counts]",
+        "architecture": "Differential-Learning D-MPNN trained on pairwise relative DSC onset differences (Td_i - Td_j) to cancel inter-lab bias, feeding absolute calibrated (Td_hat, -Delta_Hd_hat), Yoshida Shock-Sensitivity/Explosive-Propagation criteria, and multi-label IATA/warehouse hazard flags.",
+        "yoshida_criterion": "SS = log10(-Delta_Hd) - 0.72 * log10(Td - 25) - 0.98 > 0"
+      },
+      "public_datasets": [
+        {
+          "name": "Energetic Materials DSC Thermal Stability Dataset (Zenodo 2024)",
+          "doi_or_url": "https://doi.org/10.5281/zenodo.13335552 | https://doi.org/10.48550/arXiv.2608.23874",
+          "role": "931 energetic-like CHNO molecules with curated DSC onset temperatures (Td)."
+        },
+        {
+          "name": "Multi-Source Thermal Sensitivity Benchmark (JCAMD 2026)",
+          "doi_or_url": "https://doi.org/10.1007/s00894-026-06996-x",
+          "role": "Multi-source topological + QM thermal sensitivity benchmark."
+        },
+        {
+          "name": "eMolecules Free Monthly Dump (version.smi.gz) + PubChem GHS",
+          "doi_or_url": "https://downloads.emolecules.com/free/ | https://pubchem.ncbi.nlm.nih.gov/",
+          "role": "Prospective 15,000-structure warehouse/IATA hazard exposure audit."
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "1x Consumer GPU (RTX 3060/4070), 16-32 GB RAM",
+        "training_time_hours": "1.0 - 1.5 hours",
+        "inference_throughput": ">8,000 structures/sec (full 5M BB catalog screened in ~10 min)"
+      },
+      "rdkit_experimenter_test_spec": {
+        "objective": "Screen all 15,000 real eMolecules structures for high-energy/explosive/peroxide/azide/moisture-sensitive structural alerts (Yoshida oxygen balance, Rule-of-6, Bretherick SMARTS) to quantify hidden warehouse/IATA exposure.",
+        "required_metrics": [
+          "Exact prevalence (%) of explosive/energetic, azide, peroxide-former, and moisture-reactive alerts across 15,000 real eMolecules structures",
+          "Oxygen-balance and Rule-of-6 distribution of flagged high-risk BBs"
+        ]
+      },
+      "live_demo_3min": {
+        "target_audience": "Dr. Lester Marrison & VP IT/Security Gorden Cheng",
+        "concept": "HazGuard SDF Ingestion Gate: drop a 1,000-compound vendor SDF -> instant flagging of hidden azide/peroxide shock risks and moisture-reactive acid chlorides before NetSuite/WMS or IATA shipping."
+      }
+    },
+    {
+      "blueprint_id": "FRN-ML-10",
+      "global_index": 20,
+      "name": "MacroCov-EGNN",
+      "domain": "Oral Macrocycle Ring-Closing Synthesizability & Covalent Warhead Reactivity Predictor",
+      "target_assets": [
+        "eMolecules Emerging Modality Catalogs (Covalent Warhead BBs & Cyclic Peptide / Macrocycle Precursors)"
+      ],
+      "problem_statement": "Pharma demand is surging for oral macrocycles and targeted covalent inhibitors (TCIs), yet chemists lack fast predictors for (a) macrocycle ring-closing vs. oligomerization feasibility and (b) intrinsic covalent warhead reactivity (GSH t_1/2, k_inact/K_I) across eMolecules BBs.",
+      "why_incumbents_lack_it": "Generic SA scores penalize macrocycles blindly without 3D conformational pre-organization; DFT thiol-addition transition-state calculations take hours per warhead and cannot power interactive catalog search.",
+      "mathematical_formulation": {
+        "head_1_macrocycle": "3D EGNN over M=12 ETKDGv3 conformers of linear precursor + cyclized ring computing P(d_NC < 4.5A), IMHB pre-organization, and ring strain -> P(Clean_Cyclization) + PAMPA permeability.",
+        "head_2_covalent": "3-hop electrophilic-center subgraph attention GNN predicting log(GSH t_1/2) and distilled DFT activation barrier Delta_G_ddagger -> Tunable Window (1h <= t_1/2 <= 48h) vs. Hyper-Reactive vs. Inert."
+      },
+      "public_datasets": [
+        {
+          "name": "CovalentInDB 2.0 (Du et al., Nucleic Acids Research 2024)",
+          "doi_or_url": "https://doi.org/10.1093/nar/gkad948",
+          "role": "Curated covalent inhibitors, warhead classes, and target residues."
+        },
+        {
+          "name": "CycPeptMPDB (Li et al., JCIM 2023)",
+          "doi_or_url": "https://doi.org/10.1021/acs.jcim.2c01573",
+          "role": "7,334 cyclic peptide/macrocycle structures with experimental PAMPA/Caco-2 permeability."
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "1x Consumer GPU (RTX 3060/4070), 32 GB RAM",
+        "training_time_hours": "2.5 - 3.5 hours",
+        "inference_throughput": "<50 ms/warhead BB; ~0.8s/macrocycle precursor"
+      },
+      "rdkit_experimenter_test_spec": {
+        "objective": "Screen 15,000 real eMolecules BBs with covalent warhead SMARTS (acrylamides, chloroacetamides, sulfonyl fluorides, epoxides, nitriles, propiolamides) and stratify electrophilic reactivity via Gasteiger charge & local steric proxies.",
+        "required_metrics": [
+          "Exact count and class breakdown of covalent warhead BBs in 15,000 real eMolecules structures",
+          "Distribution of electrophilic center partial charge & steric accessibility across warhead classes"
+        ]
+      },
+      "live_demo_3min": {
+        "target_audience": "Dr. Niko Gubernator (CEO)",
+        "concept": "Covalent Warhead & Macrocycle Tuner on search.emolecules.com: filter 5M BBs by 'Tunable Cysteine Warhead (GSH t_1/2 2-24h)' or paste a linear peptide to score ring-closing feasibility and optimal cyclization linkers."
+      }
+    },
+    {
+      "blueprint_id": "FRN-ML-11",
+      "global_index": 21,
+      "name": "MakeTestLoop-BO",
+      "domain": "Asynchronous Multi-Fidelity Cost- & Lead-Time-Aware DMTA Orchestrator",
+      "target_assets": [
+        "eMolecules Tier 1 (1-5d), Zurich Synple Unity (7-14d) & Tier 3-4 CRO (4-12wk) Fulfillment Tiers",
+        "Pharma AI DMTA Integration Layer"
+      ],
+      "problem_statement": "Standard AI drug-discovery active-learning loops assume synchronous, uniform-cost, 100%-reliable synthesis, stalling for 12 weeks on failed Tier 4 CRO orders or trapping exploration in trivial Tier 1 space.",
+      "why_incumbents_lack_it": "Schrodinger AL-FEP+, OpenEye ROCS X, and BioSolveIT optimize virtual binding acquisition functions with zero conditioning on asynchronous pending-order queues, supplier lead-time variance, or synthesis survival probability.",
+      "mathematical_formulation": {
+        "surrogate": "BoTorch SingleTaskMultiFidelityGP (Tanimoto/RBF kernel) over low-fidelity in-silico (s=0), HTS (s=0.5), and full IC50 wet-lab (s=1.0) fidelities.",
+        "acquisition": "argmax_{x, f} [ p_surv(x, f) * alpha_qMFKG(x, f | D, Q_pending) / (Cost(x, f)^gamma * E[LeadTime(x, f)]^(1-gamma)) ] with fantasy conditioning on pending in-flight orders Q_pending."
+      },
+      "public_datasets": [
+        {
+          "name": "BoTorch / Ax Framework (Balandat et al., NeurIPS 2020) + ChEMBL / TDC Activity Benchmarks",
+          "doi_or_url": "https://botorch.org/ | https://www.ebi.ac.uk/chembl/ | https://tdcommons.ai/",
+          "role": "Real ground-truth pIC50 landscapes paired with transparently labeled SIMULATED Tier 1 / Synple / Tier 4 latency-cost queues."
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "CPU-only (8 cores) or 1x Consumer GPU, 16 GB RAM",
+        "training_time_hours": "0.5 - 1.0 hours",
+        "inference_throughput": "<2 seconds per asynchronous batch selection"
+      },
+      "rdkit_experimenter_test_spec": {
+        "objective": "Benchmark synchronous greedy BO vs. asynchronous cost/lead-time-aware MakeTestLoop-BO on a real ChEMBL pIC50 target mapped to Tier 1, Synple, and Tier 4 cost/latency profiles.",
+        "required_metrics": [
+          "Calendar days and total USD spent to reach first <100 nM hit (synchronous vs. MakeTestLoop-BO)",
+          "Wall-clock efficiency gain (%) under 15-25% simulated synthesis attrition"
+        ]
+      },
+      "live_demo_3min": {
+        "target_audience": "Dr. Niko Gubernator & Dr. Lester Marrison",
+        "concept": "Animated DMTA Race Simulator: watch Standard Synchronous AI stall on a 12-week Tier 4 CRO failure while MakeTestLoop-BO blends 3-day Tier 1 BBs + 10-day Zurich Synple runs to hit a sub-100 nM lead in half the time and 40% lower cost."
+      }
+    },
+    {
+      "blueprint_id": "FRN-ML-12",
+      "global_index": 22,
+      "name": "PunchOutShield-ML",
+      "domain": "Pure-ML cXML PunchOut & 3-Way Invoice Freeze Anomaly Detector",
+      "target_assets": [
+        "SAP Ariba, Coupa, JAGGAER & Oracle cXML/OCI PunchOut Gateways",
+        "NetSuite ERP & Multi-Vendor ASN / Invoice Reconciliation"
+      ],
+      "problem_statement": "Syntactically valid cXML transactions routinely pass XML/DTD checks yet trigger weeks-long 3-way invoice freezes and 3PL/WMS deadlocks due to 1,000x chemical UOM typos (g vs. mg), split-shipment ASN ItemOut mismatches, inter-monthly stockout/price drift, and missing hazmat/UNSPSC codes.",
+      "why_incumbents_lack_it": "Ariba, Coupa, and NetSuite only run deterministic DTD schema validation; zero pure-ML behavioral/price-per-mg/sequence anomaly detection exists on chemical PunchOut streams.",
+      "mathematical_formulation": {
+        "inputs": "cXML lifecycle sequence e_1..e_L (PunchOutSetup -> OrderRequest -> ShipNoticeRequest -> Invoice) with line-item features [supplier_id, buyer_org_id, erp_type, price_usd, mass_mg_norm, uom_code, log_price_per_mg_zscore, unspsc, hazmat_flag_vs_HazGuard, delta_t_checkout_to_PO, partial_asn_ratio]",
+        "architecture": "Dual Pure-ML detector: (1) Intra-line Isolation Forest + LightGBM Conformal Price-per-mg Residual flagging UOM/hazmat discrepancies, and (2) Cross-event Sequence Transformer predicting P(3Way_Invoice_Freeze | e_{1:t}) before cXML transmission."
+      },
+      "public_datasets": [
+        {
+          "name": "BPI Challenge 2019 Enterprise Purchase-to-Pay (P2P) 3-Way Match Event Log (4TU.ResearchData)",
+          "doi_or_url": "https://doi.org/10.4121/uuid:d06aff4b-79f0-45e6-8ec8-e19730c248f1",
+          "role": "Real 251,734-case SAP Purchase-to-Pay 3-way invoice matching event log."
+        },
+        {
+          "name": "cXML 1.2.x Official Specification & DTD Schemas",
+          "doi_or_url": "https://cxml.org/",
+          "role": "Exact cXML OrderRequest / ShipNoticeRequest / InvoiceDetailRequest payload schema (paired with transparently labeled SIMULATED chemical UOM/hazmat perturbations)."
+        }
+      ],
+      "single_pc_training_specs": {
+        "hardware": "CPU-only (8 cores, 16 GB RAM)",
+        "training_time_hours": "0.5 - 1.0 hours",
+        "inference_throughput": ">500 cXML payloads/sec (<2 ms inline proxy latency)"
+      },
+      "rdkit_experimenter_test_spec": {
+        "objective": "Benchmark Isolation Forest + LightGBM conformal anomaly detector on simulated chemical cXML UOM/price/ASN/hazmat injections grounded in BPI-2019 P2P event statistics.",
+        "required_metrics": [
+          "ROC-AUC & Precision@5% detecting 10x/1000x UOM typos, missing hazmat flags, and partial-ASN mismatches",
+          "Estimated reduction in frozen 3-way invoices at <1% false-positive alert rate"
+        ]
+      },
+      "live_demo_3min": {
+        "target_audience": "VP IT/Security Gorden Cheng & Dr. Lester Marrison",
+        "concept": "Live cXML Pre-Flight Firewall: replay 500 Ariba/Coupa cXML orders -> watch PunchOutShield-ML intercept a '100 g vs. 100 mg' UOM typo, a missing UN hazmat code on an acyl chloride, and a split-ASN drift in <2 ms before it freezes a $45k pharma PO."
+      }
+    }
+  ]
+}
