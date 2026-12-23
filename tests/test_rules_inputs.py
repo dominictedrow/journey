@@ -137,3 +137,122 @@ def test_px_ffill_stops_after_max_staleness():
     days = pd.date_range("2024-01-01", periods=30)
     px = pd.Series([1.0] + [np.nan] * 29, index=days).ffill(limit=lim)
     assert px.notna().sum() == lim + 1 and np.isnan(px.iloc[lim + 1])
+
+
+def _synthetic_input_builder(
+    cfg,
+    session: date,
+    *,
+    n_equities: int,
+    n_equities_with_features: int,
+    n_crypto_with_features: int = 0,
+) -> inputs.InputBuilder:
+    b = inputs.InputBuilder.__new__(inputs.InputBuilder)
+    b.cfg = cfg
+    b.rc = cfg.rules
+    b.run_et = cfg.features.build.run_et
+    b.cal = inputs.TradingCalendar(cfg.calendar)
+    b._conn = None
+    b._lo = session
+    b._start = session
+    b._end = session
+    b._live = True
+    b._cap = None
+    b._news_loaded = True
+    b._news_shock = pd.DataFrame(dtype=float)
+    b._news_shock_pct = pd.DataFrame(dtype=float)
+    b._votes_loaded = True
+    b._votes = inputs.summarize_votes(pd.DataFrame())
+    b.sessions = [session]
+    b._first_week = {session}
+
+    eq_ids = list(range(1, n_equities + 1))
+    cr_ids = [10_001, 10_002, 10_003]
+    all_ids = eq_ids + cr_ids
+    b.assets = pd.DataFrame(
+        {
+            "ticker": [f"EQ{i}" for i in eq_ids] + ["BTC/USD", "ETH/USD", "SOL/USD"],
+            "asset_class": ["equity"] * n_equities + ["crypto"] * 3,
+            "gics_sector": ["Information Technology"] * n_equities + [None] * 3,
+            "tradable": [True] * len(all_ids),
+        },
+        index=pd.Index(all_ids, name="asset_id"),
+    )
+
+    snap = pd.Timestamp("2026-01-01", tz="UTC")
+    b._mem = pd.DataFrame(
+        [
+            {"snapshot_at": snap, "ticker": f"EQ{i}", "source": "w", "asset_id": i,
+             "released_at": snap}
+            for i in eq_ids
+        ]
+    )
+    b._mem_rel = [snap] if eq_ids else []
+    b._mem_cache = {}
+    b._fund = {}
+
+    d = pd.Timestamp(session)
+    covered_ids = eq_ids[:n_equities_with_features] + cr_ids[:n_crypto_with_features]
+    b.feat = {}
+    for fname in inputs.FEATURE_NAMES:
+        if covered_ids:
+            b.feat[fname] = pd.DataFrame(
+                [[0.02] * len(covered_ids)],
+                index=pd.DatetimeIndex([d]),
+                columns=pd.Index(covered_ids, name="asset_id"),
+            )
+        else:
+            b.feat[fname] = pd.DataFrame(dtype=float)
+
+    b.reg = {
+        "quad_goldilocks": pd.Series([1.0], index=pd.DatetimeIndex([d])),
+        "quad_reflation": pd.Series([0.0], index=pd.DatetimeIndex([d])),
+        "quad_stagflation": pd.Series([0.0], index=pd.DatetimeIndex([d])),
+        "quad_deflation": pd.Series([0.0], index=pd.DatetimeIndex([d])),
+        "hmm_p_stress": pd.Series([0.1], index=pd.DatetimeIndex([d])),
+        "stress_score": pd.Series([0.0], index=pd.DatetimeIndex([d])),
+    }
+    b.px = pd.DataFrame(
+        [[100.0] * len(all_ids)], index=pd.DatetimeIndex([d]), columns=pd.Index(all_ids)
+    )
+    b.adv = pd.DataFrame(
+        [[1e8] * len(all_ids)], index=pd.DatetimeIndex([d]), columns=pd.Index(all_ids)
+    )
+    b.rets = pd.DataFrame(
+        [[0.001] * len(all_ids)], index=pd.DatetimeIndex([d]), columns=pd.Index(all_ids)
+    )
+    b.high_n = pd.DataFrame(
+        [[False] * len(all_ids)], index=pd.DatetimeIndex([d]), columns=pd.Index(all_ids)
+    )
+    b.sessions_idx = pd.DatetimeIndex([d])
+    return b
+
+
+def test_input_builder_marks_features_stale_when_500_equity_universe_missing_rows(settings):
+    cfg = settings.config
+    sess = date(2026, 12, 21)
+    empty_scores = pd.DataFrame(index=pd.Index([], name="asset_id"))
+
+    # 1. 2026-12-21 scenario: 500 tradable equities, 0 raw feature rows -> stale=("features",).
+    b_zero = _synthetic_input_builder(cfg, sess, n_equities=500, n_equities_with_features=0)
+    inp_zero = b_zero.build(sess, Book(cash=1e5), EngineState(), frozenset(), empty_scores)
+    assert inp_zero.stale_feeds == ("features",)
+
+    # 2. 2026-12-15 scenario: 500 tradable equities, 3 crypto rows & 0 equity rows -> stale.
+    b_crypto_only = _synthetic_input_builder(
+        cfg, sess, n_equities=500, n_equities_with_features=0, n_crypto_with_features=3
+    )
+    inp_crypto_only = b_crypto_only.build(
+        sess, Book(cash=1e5), EngineState(), frozenset(), empty_scores
+    )
+    assert inp_crypto_only.stale_feeds == ("features",)
+
+    # 3. Healthy 500-equity session (480 / 500 = 96% >= 50% covered) -> stale_feeds == ().
+    b_healthy = _synthetic_input_builder(cfg, sess, n_equities=500, n_equities_with_features=480)
+    inp_healthy = b_healthy.build(sess, Book(cash=1e5), EngineState(), frozenset(), empty_scores)
+    assert inp_healthy.stale_feeds == ()
+
+    # 4. Tiny 4-equity synthetic test fixture (< 50 equities) -> never false-triggers stale.
+    b_tiny = _synthetic_input_builder(cfg, sess, n_equities=4, n_equities_with_features=0)
+    inp_tiny = b_tiny.build(sess, Book(cash=1e5), EngineState(), frozenset(), empty_scores)
+    assert inp_tiny.stale_feeds == ()

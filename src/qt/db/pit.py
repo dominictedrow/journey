@@ -105,11 +105,14 @@ def frame_asof(
     where_gte: Mapping[str, Any] | None = None,
     columns: Sequence[str] | None = None,
     order_by: Sequence[str] = ("released_at",),
+    chunk_size: int = 50_000,
 ) -> pd.DataFrame:
     """Bulk form of :func:`latest_rows` as a DataFrame, with ``IN`` and ``>=`` filters.
 
     Same rule: only rows with ``released_at <= asof``. Phase 3 loads a whole history once with the
     run's last decision time, then cuts each earlier decision time in memory on ``released_at``.
+    Fetches rows in chunks into per-column lists so pandas never allocates a monolithic 2D
+    ``(N, K)`` ``object`` array.
     """
     if table not in PIT_TABLES:
         raise ValueError(f"{table!r} is not a point-in-time table")
@@ -133,4 +136,17 @@ def frame_asof(
     )
     cur = conn.execute(q, params)
     names = [d.name for d in cur.description or []]
-    return pd.DataFrame(cur.fetchall(), columns=names)
+    if not names:
+        return pd.DataFrame()
+    cols_data: list[list[Any]] = [[] for _ in names]
+    step = max(1, int(chunk_size))
+    while batch := cur.fetchmany(step):
+        for col_list, col_vals in zip(cols_data, zip(*batch, strict=True), strict=True):
+            col_list.extend(col_vals)
+    if not cols_data[0]:
+        return pd.DataFrame(columns=names)
+    if len(set(names)) == len(names):
+        return pd.DataFrame(dict(zip(names, cols_data, strict=True)))
+    df = pd.DataFrame({i: col for i, col in enumerate(cols_data)})
+    df.columns = pd.Index(names)
+    return df

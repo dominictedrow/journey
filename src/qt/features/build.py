@@ -169,6 +169,22 @@ def lookback_since(since: date, cfg: FeaturesCfg, sessions: np.ndarray) -> date 
     return min(by_sess, by_split)
 
 
+_FUNDAMENTALS_LOOKBACK_YEARS = 4
+
+
+def fundamentals_lookback_since(bar_since: date | None) -> datetime | None:
+    """Safe PIT ``released_at`` lower bound for EDGAR facts when ``bar_since`` is bounded.
+
+    Gives 4 full years before ``bar_since`` (>6 years before ``since``) so 8-quarter GM
+    stability, 4-quarter FCF, TTM, YoY 5-quarter comparisons, and late 10-K/10-Q filings
+    are 100% lossless while skipping ancient history on daily runs.
+    """
+    if bar_since is None:
+        return None
+    d = (pd.Timestamp(bar_since) - pd.Timedelta(days=365 * _FUNDAMENTALS_LOOKBACK_YEARS)).date()
+    return datetime(d.year, d.month, d.day, tzinfo=UTC)
+
+
 def _context_and_market_tickers(cfg: FeaturesCfg) -> set[str]:
     tks = set(cfg.market.tickers.values()) | {t for pair in cfg.market.ratios for t in pair}
     tks.update(cfg.price.bench.values())
@@ -270,9 +286,14 @@ def load_inputs(
 
     actions = inputs.mapped_corp_actions(conn, until, bars, f.adjust.manual)
     earnings = inputs.load_earnings(conn, until, bars)
+    fund_since = fundamentals_lookback_since(bar_since_date)
     facts = (
         inputs.load_fundamentals(
-            conn, until, fundamentals.tags_used(f.fundamentals), asset_ids=eq_ids
+            conn,
+            until,
+            fundamentals.tags_used(f.fundamentals),
+            asset_ids=eq_ids,
+            since=fund_since,
         )
         if eq_ids
         else inputs_empty_facts()

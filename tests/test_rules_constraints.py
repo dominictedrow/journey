@@ -84,8 +84,8 @@ def test_sector_cap_trims_lowest_c_first_and_exempts_etf(cfg):
     }))  # fmt: skip
     tiers = {1: "standards", 2: "satellites", 3: "leaders", 4: "supports"}
     t, b = run({1: 0.08, 2: 0.08, 3: 0.08, 4: 0.08}, tiers, inp, cfg)
-    # cap = 0.30 * 0.595 = 0.1785; equities 0.24 -> excess 0.0615 cut from lowest c (id 2)
-    assert t[2] == pytest.approx(0.08 - 0.0615)
+    # cap = 0.30 * 0.735 = 0.2205; equities 0.24 -> excess 0.0195 cut from lowest c (id 2)
+    assert t[2] == pytest.approx(0.08 - 0.0195)
     assert (t[1], t[3], t[4]) == (0.08, 0.08, 0.08)
     assert codes(b) == [(2, Reason.BLOCK_SECTOR)]
 
@@ -94,8 +94,8 @@ def test_sector_trim_spills_to_next_lowest_c(cfg):
     inp = make_input(cands({1: {"c": 0.70}, 2: {"c": 0.60}, 3: {"c": 0.65}, 4: {"c": 0.68}}))
     tiers = dict.fromkeys(range(1, 5), "standards")
     t, b = run({a: 0.08 for a in range(1, 5)}, tiers, inp, cfg)
-    # 0.32 - 0.1785 = 0.1415: id 2 loses 0.08 (to 0), id 3 loses the remaining 0.0615
-    assert t[2] == pytest.approx(0.0) and t[3] == pytest.approx(0.08 - 0.0615)
+    # 0.32 - 0.2205 = 0.0995: id 2 loses 0.08 (to 0), id 3 loses the remaining 0.0195
+    assert t[2] == pytest.approx(0.0) and t[3] == pytest.approx(0.08 - 0.0195)
     assert t[1] == 0.08 and t[4] == 0.08
     assert codes(b) == [(2, Reason.BLOCK_SECTOR), (3, Reason.BLOCK_SECTOR)]
 
@@ -103,8 +103,8 @@ def test_sector_trim_spills_to_next_lowest_c(cfg):
 def test_sector_never_trims_protected(cfg):
     inp = make_input(cands({1: {"c": 0.1}, 2: {"c": 0.9}, 3: {"c": 0.8}}))
     t, b = run({1: 0.08, 2: 0.08, 3: 0.08}, {1: "anchors", 2: "standards", 3: "leaders"}, inp, cfg)
-    # excess 0.0615; the lowest-c name is an Anchor (protected) so id 3 (c 0.8) is trimmed
-    assert t[1] == 0.08 and t[2] == 0.08 and t[3] == pytest.approx(0.08 - 0.0615)
+    # excess 0.0195; the lowest-c name is an Anchor (protected) so id 3 (c 0.8) is trimmed
+    assert t[1] == 0.08 and t[2] == 0.08 and t[3] == pytest.approx(0.08 - 0.0195)
     assert codes(b) == [(3, Reason.BLOCK_SECTOR)]
 
 
@@ -160,12 +160,12 @@ def test_liquidity_clips_a_sale_and_crypto_fraction(cfg):
     # 50 shares at 100 = 5000, cash 5000, NAV 10000 -> current weight 0.5
     inp = make_input(
         cands({1: {"adv_usd": 20000.0}, 2: {"asset_class": "crypto", "ticker": "BTC/USD",
-                                              "adv_usd": 10000.0}}),
+                                              "adv_usd": 200.0}}),
         {1: held(1, "standards", 50.0)},
         cash=5000.0,
     )  # fmt: skip
     t, b = run({1: 0.0, 2: 0.05}, {1: "standards", 2: "crypto_risk"}, inp, cfg)
-    # sale clipped to 0.02 of NAV: 0.5 -> 0.48; crypto 0.5% of 10000 = $50 = 0.005
+    # sale clipped to 0.02 of NAV: 0.5 -> 0.48; crypto 25% of $200 = $50 = 0.005
     assert t[1] == pytest.approx(0.48) and t[2] == pytest.approx(0.005)
     assert {(1, Reason.BLOCK_LIQUIDITY), (2, Reason.BLOCK_LIQUIDITY)} == set(codes(b))
 
@@ -175,23 +175,23 @@ def test_core_exempt_from_liquidity_and_redundancy(cfg):
     cc = cfg.constraints
     assert cc.protected_exempt_liquidity and cc.protected_exempt_redundancy
     inp = make_input(
-        cands({10: {"asset_class": "crypto", "ticker": "BTC/USD", "adv_usd": 10000.0},
-               11: {"asset_class": "crypto", "ticker": "ETH/USD", "adv_usd": 10000.0}}),
+        cands({10: {"asset_class": "crypto", "ticker": "BTC/USD", "adv_usd": 200.0},
+               11: {"asset_class": "crypto", "ticker": "ETH/USD", "adv_usd": 200.0}}),
         returns=returns_frame(),
     )  # fmt: skip
-    t, b = run({10: 0.102, 11: 0.051}, {10: "crypto_core", 11: "crypto_core"}, inp, cfg)
-    assert t[10] == pytest.approx(0.102) and t[11] == pytest.approx(0.051) and b == []
+    t, b = run({10: 0.045, 11: 0.020}, {10: "crypto_core", 11: "crypto_core"}, inp, cfg)
+    assert t[10] == pytest.approx(0.045) and t[11] == pytest.approx(0.020) and b == []
 
 
 def test_core_exemption_switches_off(cfg):
     c2 = cfg.model_copy(update={"constraints": cfg.constraints.model_copy(
         update={"protected_exempt_liquidity": False, "protected_exempt_redundancy": False})})
     inp = make_input(
-        cands({10: {"asset_class": "crypto", "ticker": "BTC/USD", "adv_usd": 10000.0},
+        cands({10: {"asset_class": "crypto", "ticker": "BTC/USD", "adv_usd": 200.0},
                11: {"asset_class": "crypto", "ticker": "ETH/USD", "c": 0.6}}),
         returns=returns_frame(),
     )  # fmt: skip
-    t, b = run({10: 0.102, 11: 0.051}, {10: "crypto_core", 11: "crypto_core"}, inp, c2)
+    t, b = run({10: 0.045, 11: 0.020}, {10: "crypto_core", 11: "crypto_core"}, inp, c2)
     assert t[10] == pytest.approx(0.005) and t[11] == 0.0
     assert {(10, Reason.BLOCK_LIQUIDITY), (11, Reason.BLOCK_REDUNDANT)} == set(codes(b))
 
@@ -244,11 +244,11 @@ def test_switching_free_slot_takes_highest_c(cfg):
 
 
 def test_switching_full_tier_exactly_at_hurdle_passes_below_fails(cfg):
-    held_c = pd.Series({1: 0.70, 2: 0.80, 3: 0.90})
-    # 0.78 - 0.70 = 0.08 >= 0.08 -> replaces the worst holding (id 1)
-    assert switching_hurdle(pd.Series({7: 0.78}), held_c, 3, cfg) == ([], [(7, 1)])
-    # 0.77 - 0.70 = 0.07 < 0.08 -> no switch
-    assert switching_hurdle(pd.Series({7: 0.77}), held_c, 3, cfg) == ([], [])
+    held_c = pd.Series({1: 0.486, 2: 0.490, 3: 0.495})
+    # 0.494 - 0.486 = 0.008 >= 0.008 -> replaces the worst holding (id 1)
+    assert switching_hurdle(pd.Series({7: 0.494}), held_c, 3, cfg) == ([], [(7, 1)])
+    # 0.493 - 0.486 = 0.007 < 0.008 -> no switch
+    assert switching_hurdle(pd.Series({7: 0.493}), held_c, 3, cfg) == ([], [])
 
 
 def test_switching_repeats_while_hurdle_holds(cfg):
@@ -259,12 +259,12 @@ def test_switching_repeats_while_hurdle_holds(cfg):
 
 
 # ---- hysteresis ------------------------------------------------------------------------------
-def test_hysteresis_needs_low_c_on_two_runs(cfg):
+def test_hysteresis_needs_low_c_on_configured_runs(cfg):
     bar = cfg.constraints.hysteresis_exit_c
     lo = round(bar - 0.01, 4)
     c = pd.Series({1: lo, 2: lo, 3: round(bar + 0.05, 4), 4: bar, 5: round(bar - 0.10, 4)})
-    runs = pd.Series({1: 2, 2: 1, 3: 5, 4: 9, 5: 1})
+    runs = pd.Series({1: 1, 2: 0, 3: 5, 4: 9, 5: 1})
     keep = hysteresis_keep(c, runs, cfg)
-    # 1: c<bar on 2 runs -> out; 2: only 1 run -> kept; 3: c above -> kept;
-    # 4: c == bar is not below -> kept; 5: one run only -> kept
-    assert keep.to_dict() == {1: False, 2: True, 3: True, 4: True, 5: True}
+    # 1: c<bar on 1 run -> out (hysteresis_exit_runs=1); 2: 0 runs -> kept; 3: c above -> kept;
+    # 4: c == bar is not below -> kept; 5: c<bar on 1 run -> out
+    assert keep.to_dict() == {1: False, 2: True, 3: True, 4: True, 5: False}

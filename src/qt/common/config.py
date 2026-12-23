@@ -1147,6 +1147,7 @@ class RiskOffModeCfg(_Strict):
     exit_days: PositiveInt
     active_equity_scale: Frac
     crypto_risk_scale: Frac
+    crypto_core_scale: Frac = 1.0
 
 
 class ModesCfg(_Strict):
@@ -1340,6 +1341,7 @@ class RulesCfg(_Strict):
     opportunity: OpportunityPaybackCfg
     tiers: dict[TierName, TierCfg]
     crypto_core_weights: dict[str, Frac]
+    crypto_core_below_sma200_scale: Frac = 1.0
     eligibility: EligibilityCfg
     supports: SupportsCfg
     sizing: SizingCfg

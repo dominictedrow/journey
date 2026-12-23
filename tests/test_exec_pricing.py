@@ -132,3 +132,157 @@ def test_anchor_ref_price_and_gap_handling():
     assert isinstance(gap_sell, PricedOrder)
     assert gap_sell.limit_price == D("98.50")  # 98 + 0.25*2
     assert gap_sell.decision_price == D("100")
+
+
+def test_stop_bearing_subshare_equity_buy_rounding_and_rejection():
+    # INTU-like case: $272.37 limit on $9,600 NAV (10% cap = $960), notional = $258
+    # raw_qty = 258 / 272.37 = 0.947240885 in [0.5, 1) -> rounds UP to 1 whole share
+    intu = run(
+        po("buy", notional=258.0),
+        symbol="INTU",
+        asset_class="equity",
+        prior_close=D("273.37"),
+        atr=D("4.00"),
+        bid=D("272.90"),
+        ask=D("273.10"),
+        last=D("273.00"),
+        nav=D("9600"),
+        tier="standards",
+    )
+    assert isinstance(intu, PricedOrder)
+    assert intu.limit_price == D("272.37")
+    assert intu.qty == D("1")
+
+    # Exact 0.5 boundary on stop-bearing leader rounds UP to 1 whole share when within NAV cap
+    half = run(
+        po("buy", notional=150.0),
+        symbol="LDR",
+        asset_class="equity",
+        prior_close=D("300"),
+        atr=D("0"),
+        bid=D("299.9"),
+        ask=D("300.1"),
+        last=D("300"),
+        nav=D("10000"),
+        tier="leaders",
+    )
+    assert isinstance(half, PricedOrder) and half.qty == D("1")
+
+    # 0.5 <= raw_qty < 1 BUT 1 * limit ($300) exceeds max_order_nav_frac * nav ($250) -> Reject
+    over_cap = run(
+        po("buy", notional=200.0),
+        symbol="EXP",
+        asset_class="equity",
+        prior_close=D("300"),
+        atr=D("0"),
+        bid=D("299.9"),
+        ask=D("300.1"),
+        last=D("300"),
+        nav=D("2500"),
+        tier="leaders",
+    )
+    assert isinstance(over_cap, Reject)
+    assert over_cap.reason is Reason.BLOCK_MIN_TRADE
+    assert over_cap.detail == "stop-bearing equity < 1 whole share"
+
+    # raw_qty < 0.5 (e.g. $120 / $300 = 0.40) on stop-bearing equity -> Reject BLOCK_MIN_TRADE
+    under_half = run(
+        po("buy", notional=120.0),
+        symbol="BKNG",
+        asset_class="equity",
+        prior_close=D("300"),
+        atr=D("0"),
+        bid=D("299.9"),
+        ask=D("300.1"),
+        last=D("300"),
+        nav=D("10000"),
+        tier="satellites",
+    )
+    assert isinstance(under_half, Reject)
+    assert under_half.reason is Reason.BLOCK_MIN_TRADE
+    assert under_half.detail == "stop-bearing equity < 1 whole share"
+
+    # Protected non-crypto tiers (anchors, supports) do not carry broker stops:
+    # < 1 share stays fractional, >= 1 share still floors to whole shares.
+    for prot_tier, cls in (("supports", "etf"), ("anchors", "equity")):
+        sub = run(
+            po("buy", notional=120.0),
+            symbol="VTI",
+            asset_class=cls,
+            prior_close=D("300"),
+            atr=D("0"),
+            bid=D("299.9"),
+            ask=D("300.1"),
+            last=D("300"),
+            nav=D("10000"),
+            tier=prot_tier,
+        )
+        assert isinstance(sub, PricedOrder)
+        assert sub.qty == D("0.400000000")
+
+        multi = run(
+            po("buy", notional=720.0),
+            symbol="VTI",
+            asset_class=cls,
+            prior_close=D("300"),
+            atr=D("0"),
+            bid=D("299.9"),
+            ask=D("300.1"),
+            last=D("300"),
+            nav=D("10000"),
+            tier=prot_tier,
+        )
+        assert isinstance(multi, PricedOrder)
+        assert multi.qty == D("2")
+
+
+def test_fractional_sell_exits_full_held_qty_on_all_tiers():
+    # Existing fractional holdings (VTI 1.183097 or sub-share INTU 0.947226825) always exit 100%
+    vti_exit = run(
+        po("sell", notional=295.0, tw=0.0),
+        symbol="VTI",
+        asset_class="etf",
+        prior_close=D("250"),
+        atr=D("2"),
+        bid=D("249.9"),
+        ask=D("250.1"),
+        last=D("250"),
+        nav=D("9600"),
+        held_qty=D("1.183097"),
+        tier="supports",
+    )
+    assert isinstance(vti_exit, PricedOrder)
+    assert vti_exit.qty == D("1.183097")
+
+    intu_exit = run(
+        po("sell", notional=250.0, tw=0.0),
+        symbol="INTU",
+        asset_class="equity",
+        prior_close=D("272"),
+        atr=D("4"),
+        bid=D("271.9"),
+        ask=D("272.1"),
+        last=D("272"),
+        nav=D("9600"),
+        held_qty=D("0.947226825"),
+        tier="standards",
+    )
+    assert isinstance(intu_exit, PricedOrder)
+    assert intu_exit.qty == D("0.947226825")
+
+    # Even a partial trim whose computed raw_qty >= fractional held_qty caps cleanly to held_qty
+    intu_cap = run(
+        po("sell", notional=400.0, tw=0.01),
+        symbol="INTU",
+        asset_class="equity",
+        prior_close=D("272"),
+        atr=D("4"),
+        bid=D("271.9"),
+        ask=D("272.1"),
+        last=D("272"),
+        nav=D("9600"),
+        held_qty=D("1.183097"),
+        tier="standards",
+    )
+    assert isinstance(intu_cap, PricedOrder)
+    assert intu_cap.qty == D("1.183097")

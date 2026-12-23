@@ -535,3 +535,170 @@ def test_tiny_end_to_end_cpu_train_save_load_and_infer(tmp_path: Path):
 
     assert pred_buy is not None and 0.5 * ref_px <= pred_buy <= 1.5 * ref_px
     assert pred_sell is not None and 0.5 * ref_px <= pred_sell <= 1.5 * ref_px
+
+
+# ---------------------------------------------------------------- 7. Untrained Context Mask & q80
+def test_untrained_quote_and_l2_context_columns_masked_in_live_inference(tmp_path: Path):
+    """Wide live IEX spreads (e.g. 620 bps on INTU) and L2 snapshots must not multiply into
+    untrained ctx_proj weights when quote/L2 columns were constant-zero during training."""
+    from qt.models.market_transformer.job import clear_artifact_cache
+    from qt.models.train.scaler import Scaler
+
+    clear_artifact_cache()
+    settings = load_settings(profile="dev")
+    assert settings.config.models.market_transformer.target_quantile == pytest.approx(0.8)
+
+    mt_cfg = MarketTransformerCfg(
+        layers=2,
+        heads=4,
+        d=32,
+        activation="relu",
+        quantiles=DEFAULT_QUANTILES,
+        target_quantile=0.7,  # saved checkpoint had 0.7; live settings override to 0.8
+        target_mode="favorable",
+        aux_side_weight=0.0,
+        min_paper_fills=300,
+        fill_rate_tol=0.05,
+        lookback_bars=8,
+        micro_batch=16,
+    )
+    torch.manual_seed(19)
+    model = MarketTransformer(bar_dim=BAR_DIM, ctx_dim=CTX_DIM, cfg=mt_cfg, dropout=0.0)
+    # Deliberately set huge random weights on untrained context cols (col 2 and cols 5..13)
+    # so any unmasked OOD input like q_sp=620 bps would wildly distort the predicted limit.
+    with torch.no_grad():
+        model.ctx_proj.weight[:, 2] = 25.0
+        model.ctx_proj.weight[:, 5:14] = -50.0
+
+    # Scaler trained on daily OHLCV only: cols 0,1,3,4 have real stats; col 2 and cols 5..13
+    # were identically 0.0 -> mean=0.0, std=1.0.
+    ctx_mean = np.zeros(CTX_DIM, dtype=np.float64)
+    ctx_std = np.ones(CTX_DIM, dtype=np.float64)
+    ctx_mean[0], ctx_std[0] = 0.02, 0.01  # atr_pct
+    ctx_mean[1], ctx_std[1] = 0.015, 0.008  # rvol_20
+    ctx_mean[3], ctx_std[3] = 0.20, 0.40  # is_crypto
+    ctx_mean[4], ctx_std[4] = 0.10, 0.30  # is_etf
+    scaler = BarContextScaler(
+        bar_scaler=Scaler(
+            mean=np.zeros(BAR_DIM, dtype=np.float64),
+            std=np.ones(BAR_DIM, dtype=np.float64),
+        ),
+        ctx_scaler=Scaler(mean=ctx_mean, std=ctx_std),
+    )
+
+    expected_mask = np.array(
+        [False, False, True, False, False, True, True, True, True, True, True, True, True, True]
+    )
+    np.testing.assert_array_equal(scaler.untrained_ctx_mask, expected_mask)
+
+    art_dir = tmp_path / "market_transformer" / "1"
+    save_artifacts(art_dir, model.state_dict(), scaler, mt_cfg)
+
+    bars_df = _synthetic_bars(n_days=15, start="2024-01-02", asset_ids=(1,))
+    ref_px = 276.93
+    # 620 bps spread around 276.93: ask - bid = 0.062 * 276.93 = 17.16966
+    half_sp = 0.5 * 0.062 * ref_px
+    wide_quote = {
+        "bid": ref_px - half_sp,
+        "ask": ref_px + half_sp,
+        "bid_size": 1,
+        "ask_size": 500,
+    }
+    sp_bps, _, _ = extract_quote_features(
+        wide_quote["bid"], wide_quote["ask"], wide_quote["bid_size"], wide_quote["ask_size"]
+    )
+    assert sp_bps == pytest.approx(620.0, rel=1e-3)
+
+    wide_l2 = {
+        "bids": [{"p": ref_px - half_sp, "s": 10.0}],
+        "asks": [{"p": ref_px + half_sp, "s": 250.0}],
+    }
+
+    with patch(
+        "qt.models.market_transformer.job.registry.active",
+        return_value=("market_transformer", 1),
+    ):
+        clean_px = limit_price_for_order(
+            object(),
+            settings,
+            asset_id=1,
+            side="buy",
+            ref_price=ref_px,
+            asof=datetime(2024, 3, 15, 20, 0, tzinfo=UTC),
+            notional=0.0,
+            quote=None,
+            l2=None,
+            bars=bars_df,
+            root=tmp_path,
+        )
+        ood_px = limit_price_for_order(
+            object(),
+            settings,
+            asset_id=1,
+            side="buy",
+            ref_price=ref_px,
+            asof=datetime(2024, 3, 15, 20, 0, tzinfo=UTC),
+            notional=258.0,
+            quote=wide_quote,
+            l2=wide_l2,
+            bars=bars_df,
+            root=tmp_path,
+        )
+        q70_px = limit_price_for_order(
+            object(),
+            settings,
+            asset_id=1,
+            side="buy",
+            ref_price=ref_px,
+            asof=datetime(2024, 3, 15, 20, 0, tzinfo=UTC),
+            quote=None,
+            bars=bars_df,
+            target_quantile=0.7,
+            root=tmp_path,
+        )
+
+    assert clean_px is not None and ood_px is not None and q70_px is not None
+    assert ood_px == pytest.approx(clean_px, abs=1e-9)
+    # Live settings default target_quantile=0.8 bids >= q70 on favorable buy distribution
+    assert clean_px >= q70_px - 1e-9
+    clear_artifact_cache()
+
+
+def test_retrained_quote_and_l2_columns_remain_active_automatically():
+    """If a future retrained scaler has real non-zero mean or non-1.0 std on quote/L2 columns,
+    BarContextScaler leaves them active in both numpy transform and torch batch scaling."""
+    from qt.models.train.scaler import Scaler
+
+    ctx_mean = np.zeros(CTX_DIM, dtype=np.float64)
+    ctx_std = np.ones(CTX_DIM, dtype=np.float64)
+    # Simulate quote columns trained (col 5 mean>0, col 6 mean==0 but std!=1, col 7 binary)
+    ctx_mean[5], ctx_std[5] = 8.0, 4.0  # spread_bps
+    ctx_mean[6], ctx_std[6] = 0.0, 0.45  # quote_imbalance (zero mean, non-unit std!)
+    ctx_mean[7], ctx_std[7] = 0.75, 0.433  # quote_available
+    # L2 cols 8..13 remain untrained (mean=0, std=1)
+
+    scaler = BarContextScaler(
+        bar_scaler=Scaler(np.zeros(BAR_DIM), np.ones(BAR_DIM)),
+        ctx_scaler=Scaler(ctx_mean, ctx_std),
+    )
+    assert not scaler.untrained_ctx_mask[5]
+    assert not scaler.untrained_ctx_mask[6]
+    assert not scaler.untrained_ctx_mask[7]
+    assert np.all(scaler.untrained_ctx_mask[8:14])
+
+    bars = np.zeros((1, 4, BAR_DIM), dtype=np.float32)
+    ctx = np.zeros((1, CTX_DIM), dtype=np.float32)
+    ctx[0, 5] = 16.0  # -> (16 - 8) / 4 = +2.0 (active!)
+    ctx[0, 6] = 0.90  # -> (0.90 - 0) / 0.45 = +2.0 (active!)
+    ctx[0, 8] = 500.0  # -> untrained L2 spread -> masked to 0.0!
+
+    _, c_z = scaler.transform(bars, ctx)
+    assert c_z[0, 5] == pytest.approx(2.0, abs=1e-6)
+    assert c_z[0, 6] == pytest.approx(2.0, abs=1e-6)
+    assert c_z[0, 8] == pytest.approx(0.0, abs=1e-9)
+
+    bm, bs, cm, cs = scaler.to_torch_params("cpu")
+    _, c_t = BarContextScaler.scale_batch_torch(
+        torch.from_numpy(bars), torch.from_numpy(ctx), bm, bs, cm, cs
+    )
+    np.testing.assert_allclose(c_t.numpy(), c_z, atol=1e-6)

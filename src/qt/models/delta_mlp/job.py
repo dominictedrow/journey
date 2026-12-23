@@ -50,6 +50,7 @@ from qt.models.llm.infer import (
     aggregate_day_deltas,
     apply_delta_to_panel,
     fresh_catalyst_flag,
+    mutable_delta_feature_mask,
     standardize_panel,
     write_adjusted_features,
     write_risk_events,
@@ -583,7 +584,13 @@ def _predict_day_article_deltas(
         a_chunks.append(pred_a.detach().float().cpu().numpy())
         m_chunks.append(pred_m.detach().float().cpu().numpy())
 
-    return art_ids, np.concatenate(a_chunks, axis=0), np.concatenate(m_chunks, axis=0)
+    out_a = np.concatenate(a_chunks, axis=0)
+    out_m = np.concatenate(m_chunks, axis=0)
+    asset_mut = mutable_delta_feature_mask([k[0] for k in loaded.asset_feature_keys])
+    market_mut = mutable_delta_feature_mask([k[0] for k in loaded.market_feature_keys])
+    out_a[:, :, ~asset_mut] = 0.0
+    out_m[:, ~market_mut] = 0.0
+    return art_ids, out_a, out_m
 
 
 # ---------------------------------------------------------------- backfill_vote_panel_deltas
@@ -626,6 +633,8 @@ def backfill_vote_panel_deltas(
         out_adj_m = np.array(panel.adj_market, dtype=np.float32, copy=True)
         out_news_meta = np.array(panel.news_meta, dtype=np.float32, copy=True)
 
+        asset_fnames = [k[0] for k in loaded.asset_feature_keys]
+        market_fnames = [k[0] for k in loaded.market_feature_keys]
         cat_history: deque[np.ndarray] = deque(maxlen=max(0, cfg.catalyst_days - 1))
         days_scored = 0
         days_with_news = 0
@@ -653,10 +662,16 @@ def backfill_vote_panel_deltas(
                     risk_article_share=cfg.risk_article_share,
                 )
                 out_adj_a[t] = apply_delta_to_panel(
-                    raw_a, res.asset_delta, feature_std=loaded.asset_std
+                    raw_a,
+                    res.asset_delta,
+                    feature_std=loaded.asset_std,
+                    feature_names=asset_fnames,
                 ).astype(np.float32)
                 out_adj_m[t] = apply_delta_to_panel(
-                    raw_m, res.market_delta, feature_std=loaded.market_std
+                    raw_m,
+                    res.market_delta,
+                    feature_std=loaded.market_std,
+                    feature_names=market_fnames,
                 ).astype(np.float32)
                 cat_flags = fresh_catalyst_flag(
                     list(cat_history), res.catalyst_today, catalyst_days=cfg.catalyst_days
@@ -829,11 +844,19 @@ def score_day(
         prev_cat_mask = np.array([aid in prev_cat_ids for aid in loaded.asset_ids], dtype=bool)
         catalyst_flags = prev_cat_mask | result.catalyst_today
 
+        asset_fnames = [k[0] for k in loaded.asset_feature_keys]
+        market_fnames = [k[0] for k in loaded.market_feature_keys]
         adj_assets = apply_delta_to_panel(
-            raw_assets, result.asset_delta, feature_std=loaded.asset_std
+            raw_assets,
+            result.asset_delta,
+            feature_std=loaded.asset_std,
+            feature_names=asset_fnames,
         )
         adj_market = apply_delta_to_panel(
-            raw_market, result.market_delta, feature_std=loaded.market_std
+            raw_market,
+            result.market_delta,
+            feature_std=loaded.market_std,
+            feature_names=market_fnames,
         )
 
         write_adjusted_features(

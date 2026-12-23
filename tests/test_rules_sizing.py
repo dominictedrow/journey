@@ -13,7 +13,7 @@ CFG = load().config.rules
 
 
 def test_core_weights_with_missing_crypto_core_ticker():
-    # anchors 0.113/2 = 0.0565 each; supports 0.173/3 each; BTC 0.102, ETH 0.051; no SOL
+    # anchors 0.113/2 = 0.0565 each; supports 0.173/3 each; BTC 0.045, ETH 0.020; no SOL
     w = core_weights(
         (1, 2),
         {"bond": 3, "commodity": 4, "broad": 5},
@@ -22,8 +22,8 @@ def test_core_weights_with_missing_crypto_core_ticker():
     )
     assert w[1] == w[2] == pytest.approx(0.0565)
     assert w[3] == w[4] == w[5] == pytest.approx(0.173 / 3)
-    assert w[10] == pytest.approx(0.102)
-    assert w[11] == pytest.approx(0.051)
+    assert w[10] == pytest.approx(0.045)
+    assert w[11] == pytest.approx(0.020)
     assert len(w) == 7  # no SOL
 
 
@@ -34,40 +34,70 @@ def test_core_weights_empty_slots_stay_cash():
 
 
 def test_active_weights_formula_three_names_by_hand():
-    # leaders, budget_scale 0.5 -> B = 0.0715; cap = 1.5 * 0.143/4 = 0.053625 (inactive)
-    # e = [0.6, 0.4, 0.2]; sigma = [0.3, 0.2, 0.4]; e/sigma = [2, 2, 0.5]; sum 4.5
-    # w = 0.0715 * [2, 2, 0.5] / 4.5 = [0.031778, 0.031778, 0.007944]
-    c = pd.Series([0.8, 0.7, 0.6], index=[1, 2, 3])
+    # leaders: budget 0.200, min_c 0.490 -> baseline 0.485; scale 0.5 -> B = 0.100
+    # cap = 1.5 * 0.200/4 = 0.075 (inactive here)
+    # e = [0.30, 0.20, 0.10]; sigma = [0.3, 0.2, 0.4]; e/sigma = [1.0, 1.0, 0.25]; sum 2.25
+    c = pd.Series([0.785, 0.685, 0.585], index=[1, 2, 3])
     sigma = pd.Series([0.3, 0.2, 0.4], index=[1, 2, 3])
     w = active_weights("leaders", c, sigma, CFG, budget_scale=0.5)
-    assert w.tolist() == pytest.approx([0.0715 * 2 / 4.5, 0.0715 * 2 / 4.5, 0.0715 * 0.5 / 4.5])
-    assert w.sum() == pytest.approx(0.0715)
+    expected = [0.100 * 1.0 / 2.25, 0.100 * 1.0 / 2.25, 0.100 * 0.25 / 2.25]
+    assert w.tolist() == pytest.approx(expected)
+    assert w.sum() == pytest.approx(0.100)
 
 
 def test_active_weights_cap_excess_goes_to_cash():
-    # same inputs, scale 1: raw = 0.143 * [2/4.5, 2/4.5, 0.5/4.5] = [0.063556, 0.063556, 0.015889]
-    # cap = 0.053625 -> [0.053625, 0.053625, 0.015889]; sum 0.123139 < budget 0.143 (excess is cash)
-    c = pd.Series([0.8, 0.7, 0.6], index=[1, 2, 3])
+    # scale 1: raw = 0.200 * [1/2.25, 1/2.25, 0.25/2.25] = [0.088889, 0.088889, 0.022222]
+    # cap = 0.075 -> [0.075, 0.075, 0.022222]; sum 0.172222 < budget 0.200 (excess is cash)
+    c = pd.Series([0.785, 0.685, 0.585], index=[1, 2, 3])
     sigma = pd.Series([0.3, 0.2, 0.4], index=[1, 2, 3])
     w = active_weights("leaders", c, sigma, CFG)
-    assert w.tolist() == pytest.approx([0.053625, 0.053625, 0.143 * 0.5 / 4.5])
-    assert w.sum() < 0.143
+    assert w.tolist() == pytest.approx([0.075, 0.075, 0.200 * 0.25 / 2.25])
+    assert w.sum() < 0.200
 
 
 def test_active_weights_zero_edge_and_bad_sigma_get_zero():
-    # c=0.5 -> e=0; c=0.4 -> e=0 (clipped); sigma 0 and NaN -> 0; only id 5 is live and gets all
-    # of B = 0.112 capped at 1.5 * 0.112/5 = 0.0336
-    c = pd.Series([0.5, 0.4, 0.9, 0.9, 0.9], index=[1, 2, 3, 4, 5])
+    # standards min_c=0.486 -> baseline=0.481: c=0.481 -> e=0; c=0.4 -> e=0; sigma 0/NaN -> 0;
+    # only id 5 is live and gets all of B = 0.165 capped at 1.5 * 0.165/5 = 0.0495
+    c = pd.Series([0.481, 0.4, 0.9, 0.9, 0.9], index=[1, 2, 3, 4, 5])
     sigma = pd.Series([0.2, 0.2, 0.0, np.nan, 0.25], index=[1, 2, 3, 4, 5])
     w = active_weights("standards", c, sigma, CFG)
     assert w[[1, 2, 3, 4]].tolist() == [0.0, 0.0, 0.0, 0.0]
-    assert w[5] == pytest.approx(0.0336)
+    assert w[5] == pytest.approx(0.0495)
 
 
 def test_active_weights_all_zero():
-    c = pd.Series([0.5, 0.3], index=[1, 2])
+    c = pd.Series([0.481, 0.3], index=[1, 2])
     sigma = pd.Series([0.2, 0.2], index=[1, 2])
     assert active_weights("standards", c, sigma, CFG).tolist() == [0.0, 0.0]
+
+
+def test_active_weights_sub_half_min_c_eliminates_dead_zone():
+    # satellites min_c=0.483 -> baseline=0.478; 0.483 <= c <= 0.50 gets positive weight
+    c = pd.Series([0.485, 0.492, 0.478], index=[1, 2, 3])
+    sigma = pd.Series([0.20, 0.20, 0.20], index=[1, 2, 3])
+    w = active_weights("satellites", c, sigma, CFG)
+    # e = [0.007, 0.014, 0.0] -> 1:2 on B=0.084 -> raw [0.028, 0.056, 0.0], cap=0.042
+    assert w[1] == pytest.approx(0.028)
+    assert w[2] == pytest.approx(0.042)
+    assert w[3] == 0.0
+    # crypto_risk min_c=0.448 -> baseline=0.443
+    wc = active_weights(
+        "crypto_risk", pd.Series([0.448], index=[10]), pd.Series([0.5], index=[10]), CFG
+    )
+    assert wc[10] == pytest.approx(1.5 * CFG.tiers["crypto_risk"].slot_weight)
+
+
+def test_active_weights_legacy_min_c_above_0505_matches_2c_minus_1():
+    # when min_c >= 0.505, baseline == 0.5, identical to normalized (2c - 1)
+    elig = CFG.eligibility.model_copy(
+        update={"leaders": CFG.eligibility.leaders.model_copy(update={"min_c": 0.51})}
+    )
+    legacy_cfg = CFG.model_copy(update={"eligibility": elig})
+    c = pd.Series([0.8, 0.7, 0.6], index=[1, 2, 3])
+    sigma = pd.Series([0.3, 0.2, 0.4], index=[1, 2, 3])
+    w = active_weights("leaders", c, sigma, legacy_cfg, budget_scale=0.5)
+    b = 0.5 * legacy_cfg.tiers["leaders"].budget
+    assert w.tolist() == pytest.approx([b * 2 / 4.5, b * 2 / 4.5, b * 0.5 / 4.5])
 
 
 def _alt_returns(amp: float, n: int = 100) -> pd.DataFrame:

@@ -296,7 +296,7 @@ market_transformer:
   d: 512
   activation: relu
   quantiles: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
-  target_quantile: 0.7
+  target_quantile: 0.8
   target_mode: favorable       # Wave 4: non-negative favorable excursion y_fav >= 0
   aux_side_weight: 0.0         # Wave 4: disabled side_head input-copying leakage
   warmup_frac: 0.1

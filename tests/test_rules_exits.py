@@ -60,14 +60,14 @@ def test_update_protected_tier_only_peak(cfg):
 # ---- leaders ---------------------------------------------------------------------------------
 def test_leaders_trailing_stop(cfg):
     p = pos("leaders", peak_price=120.0)
-    # 120 * (1 - 0.25) = 90: 90 fires, 90.5 does not
-    assert reason(p, 90.0, cfg) is Reason.STOP_TRAIL
-    assert reason(p, 90.5, cfg) is None
+    # 120 * (1 - 0.12) = 105.6: 105.6 fires, 106.0 does not
+    assert reason(p, 105.6, cfg) is Reason.STOP_TRAIL
+    assert reason(p, 106.0, cfg) is None
 
 
-def test_leaders_signal_exit_after_five_runs(cfg):
-    assert reason(pos("leaders", low_c_runs=4), 100.0, cfg) is None
-    assert reason(pos("leaders", low_c_runs=5), 100.0, cfg) is Reason.EXIT_SIGNAL
+def test_leaders_signal_exit_after_two_runs(cfg):
+    assert reason(pos("leaders", low_c_runs=1), 100.0, cfg) is None
+    assert reason(pos("leaders", low_c_runs=2), 100.0, cfg) is Reason.EXIT_SIGNAL
 
 
 # ---- standards -------------------------------------------------------------------------------
@@ -79,23 +79,23 @@ def test_standards_hard_stop(cfg):
 
 
 def test_standards_trail_only_after_one_atr_gain(cfg):
-    # peak 102 = entry + 1*2 arms the trail: 102 - 2.5*2 = 97
-    assert reason(pos(peak_price=102.0), 97.0, cfg) is Reason.STOP_TRAIL
-    assert reason(pos(peak_price=102.0), 97.5, cfg) is None
-    # peak 101.9 is below the arming level, so 97 is above the hard stop of 95 -> no exit
-    assert reason(pos(peak_price=101.9), 97.0, cfg) is None
+    # peak 102 = entry + 1*2 arms the trail: 102 - 2.0*2 = 98
+    assert reason(pos(peak_price=102.0), 98.0, cfg) is Reason.STOP_TRAIL
+    assert reason(pos(peak_price=102.0), 98.5, cfg) is None
+    # peak 101.9 is below the arming level, so 98 is above the hard stop of 95 -> no exit
+    assert reason(pos(peak_price=101.9), 98.0, cfg) is None
 
 
-def test_standards_time_limit_63_sessions(cfg):
-    assert reason(pos(sessions_held=62), 100.0, cfg) is None
-    assert reason(pos(sessions_held=63), 100.0, cfg) is Reason.EXIT_TIME
+def test_standards_time_limit_15_sessions(cfg):
+    assert reason(pos(sessions_held=14), 100.0, cfg) is None
+    assert reason(pos(sessions_held=15), 100.0, cfg) is Reason.EXIT_TIME
 
 
 def test_standards_no_signal_exit_before_min_hold(cfg):
-    # signal_exit_runs 2, min_hold_sessions 10
-    assert reason(pos(low_c_runs=2, sessions_held=9), 100.0, cfg) is None
-    assert reason(pos(low_c_runs=1, sessions_held=10), 100.0, cfg) is None
-    assert reason(pos(low_c_runs=2, sessions_held=10), 100.0, cfg) is Reason.EXIT_SIGNAL
+    # signal_exit_runs 1, min_hold_sessions 2
+    assert reason(pos(low_c_runs=1, sessions_held=1), 100.0, cfg) is None
+    assert reason(pos(low_c_runs=0, sessions_held=2), 100.0, cfg) is None
+    assert reason(pos(low_c_runs=1, sessions_held=2), 100.0, cfg) is Reason.EXIT_SIGNAL
 
 
 # ---- satellites ------------------------------------------------------------------------------
@@ -106,8 +106,8 @@ def test_satellites_hard_stop(cfg):
 
 
 def test_satellites_partial_once_then_trail(cfg):
-    # partial level 100 + 3*2 = 106; half (0.5) sold
-    s = check_exit(pos("satellites", peak_price=106.0), 106.0, cfg)
+    # partial level 100 + 2.5*2 = 105; half (0.5) sold
+    s = check_exit(pos("satellites", peak_price=105.0), 105.0, cfg)
     assert s == ExitSignal(1, Reason.STOP_PARTIAL, 0.5)
     # after the partial: no second partial; trail at peak 110 - 1.5*2 = 107
     p = pos("satellites", peak_price=110.0, partial_taken=True)
@@ -117,9 +117,9 @@ def test_satellites_partial_once_then_trail(cfg):
     assert reason(pos("satellites", peak_price=110.0), 107.0, cfg) is Reason.STOP_PARTIAL
 
 
-def test_satellites_time_limit_21_sessions(cfg):
-    assert reason(pos("satellites", sessions_held=20), 100.0, cfg) is None
-    assert reason(pos("satellites", sessions_held=21), 100.0, cfg) is Reason.EXIT_TIME
+def test_satellites_time_limit_10_sessions(cfg):
+    assert reason(pos("satellites", sessions_held=9), 100.0, cfg) is None
+    assert reason(pos("satellites", sessions_held=10), 100.0, cfg) is Reason.EXIT_TIME
 
 
 # ---- asymmetric ------------------------------------------------------------------------------
@@ -144,11 +144,12 @@ def test_asymmetric_partial_and_hard_stop(cfg):
 # ---- crypto risk -----------------------------------------------------------------------------
 def test_crypto_risk_stop_and_time(cfg):
     p = pos("crypto_risk", asset_class="crypto", entry_atr=10.0)
-    # 100 - 3*10 = 70
-    assert reason(p, 70.0, cfg) is Reason.STOP_HARD
-    assert reason(p, 71.0, cfg) is None
-    assert reason(replace(p, days_held=13), 100.0, cfg) is None
-    assert reason(replace(p, days_held=14), 100.0, cfg) is Reason.EXIT_TIME
+    # 100 - 2.5*10 = 75
+    assert reason(p, 75.0, cfg) is Reason.STOP_HARD
+    assert reason(p, 76.0, cfg) is None
+    assert reason(replace(p, days_held=9), 100.0, cfg) is None
+    assert reason(replace(p, days_held=10), 100.0, cfg) is Reason.EXIT_TIME
+    assert reason(replace(p, low_c_runs=1), 100.0, cfg) is Reason.EXIT_SIGNAL
 
 
 # ---- protected, priority ---------------------------------------------------------------------
@@ -159,16 +160,16 @@ def test_protected_tiers_never_exit(cfg, tier):
 
 
 def test_priority_stop_over_time_over_signal(cfg):
-    # standards at 90: hard stop (95) and time (63) and signal (runs 2) all true -> hard stop
-    p = pos("standards", sessions_held=63, low_c_runs=2)
+    # standards at 90: hard stop (95) and time (15) and signal (runs 1) all true -> hard stop
+    p = pos("standards", sessions_held=15, low_c_runs=1)
     assert reason(p, 90.0, cfg) is Reason.STOP_HARD
     # no stop: time beats signal
     assert reason(p, 100.0, cfg) is Reason.EXIT_TIME
-    # hard stop beats trail when both fire (price 90 is below 95 and below the trail 97)
+    # hard stop beats trail when both fire (price 90 is below 95 and below the trail 106)
     assert reason(replace(p, peak_price=110.0), 90.0, cfg) is Reason.STOP_HARD
     # satellites: partial beats time
-    s = pos("satellites", sessions_held=21, peak_price=106.0)
-    assert reason(s, 106.0, cfg) is Reason.STOP_PARTIAL
+    s = pos("satellites", sessions_held=10, peak_price=105.0)
+    assert reason(s, 105.0, cfg) is Reason.STOP_PARTIAL
 
 
 # ---- exits() ---------------------------------------------------------------------------------
@@ -182,18 +183,18 @@ def make_input(positions: dict[int, Position], cand: pd.DataFrame) -> EngineInpu
 
 
 def test_exits_updates_state_and_signals(cfg):
-    cand = pd.DataFrame({"price": [106.0, 100.0], "c": [0.9, 0.3]}, index=[1, 2])
+    cand = pd.DataFrame({"price": [105.0, 100.0], "c": [0.9, 0.3]}, index=[1, 2])
     positions = {
-        1: pos("satellites", asset_id=1),  # price 106 = partial level -> STOP_PARTIAL
-        2: pos("leaders", asset_id=2, low_c_runs=4),  # c 0.3 < 0.40 -> runs 5 -> EXIT_SIGNAL
+        1: pos("satellites", asset_id=1),  # price 105 = partial level -> STOP_PARTIAL
+        2: pos("leaders", asset_id=2, low_c_runs=1),  # c 0.3 < 0.478 -> runs 2 -> EXIT_SIGNAL
         3: pos("standards", asset_id=3, low_c_runs=1),  # not in candidates: state kept, no signal
     }
-    new, sigs = exits(make_input(positions, cand.assign(price=[106.0, 100.0])), cfg)
+    new, sigs = exits(make_input(positions, cand), cfg)
     assert {(s.asset_id, s.reason) for s in sigs} == {
         (1, Reason.STOP_PARTIAL),
         (2, Reason.EXIT_SIGNAL),
     }
-    assert new[1].partial_taken and new[1].peak_price == 106.0
-    assert new[2].low_c_runs == 5
+    assert new[1].partial_taken and new[1].peak_price == 105.0
+    assert new[2].low_c_runs == 2
     assert new[3] is positions[3]
     assert not positions[1].partial_taken  # input untouched

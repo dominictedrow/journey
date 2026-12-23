@@ -60,14 +60,14 @@ def _min_history(df: pd.DataFrame, cfg: RulesCfg) -> pd.Series:
 
 
 def select_anchors(inp: EngineInput, cfg: RulesCfg) -> tuple[tuple[int, ...], EngineState]:
-    """Monday cycles only (else return inp.state.anchors unchanged): update anchor_fail_weeks for
+    """Monday cycles (or non-Monday backfill when st.anchors is empty): update anchor_fail_weeks for
     the
     incumbents (inp.state.anchors), drop an incumbent once it has failed replace_after_fail_weeks
     weeks
     running, then fill free slots with the top eligible names by quality_rank + low_vol_rank. Fewer
     eligible names than slots leaves slots empty (cash). Returns (anchors, updated state)."""
     st = inp.state
-    if not inp.is_monday_cycle:
+    if not inp.is_monday_cycle and len(st.anchors) > 0:
         return st.anchors, st
     cand = inp.candidates
     elig = anchor_eligible(cand, cfg)

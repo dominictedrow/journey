@@ -22,6 +22,8 @@ URGENT: frozenset[Reason] = frozenset({
     Reason.RISK_BREAKER_DD20, Reason.RISK_OFF, Reason.RISK_VOL_TARGET,
 })
 
+PROTECTED_TIERS: frozenset[str] = frozenset({"anchors", "supports", "crypto_core"})
+
 _ROUNDING = {
     "buy_limit": ROUND_DOWN,
     "stop_limit_limit": ROUND_DOWN,
@@ -122,6 +124,7 @@ class Reject:
 def price_order(o: ProposedOrder, *, symbol: str, asset_class: str, prior_close: Decimal,
                 atr: Decimal, bid: Decimal, ask: Decimal, last: Decimal, nav: Decimal,
                 held_qty: Decimal | None, cfg: ExecutionCfg,
+                tier: str | None = None,
                 price_increment: Decimal | None = None,
                 min_trade_increment: Decimal | None = None,
                 limit_price_override: Decimal | float | None = None,
@@ -130,7 +133,8 @@ def price_order(o: ProposedOrder, *, symbol: str, asset_class: str, prior_close:
     notional = _d(o.notional)
     if notional < _d(cfg.min_notional_usd):
         return Reject(Reason.BLOCK_MIN_TRADE, f"notional {notional} below minimum")
-    if notional > _d(cfg.max_order_nav_frac) * nav:
+    max_order_notional = _d(cfg.max_order_nav_frac) * nav
+    if notional > max_order_notional:
         return Reject(Reason.BLOCK_SANITY, f"notional {notional} above NAV cap")
     urgent = o.reason in URGENT
     if urgent:
@@ -150,10 +154,25 @@ def price_order(o: ProposedOrder, *, symbol: str, asset_class: str, prior_close:
     if limit <= 0 or abs(limit - last) / last > _d(cfg.max_limit_dev_from_last):
         return Reject(Reason.BLOCK_SANITY, f"limit {limit} too far from last {last}")
     step = min_trade_increment if asset_class == "crypto" else None
-    qty = qty_for(notional, limit, cfg.qty_decimals, step)
-    if asset_class != "crypto" and qty >= 1:
-        qty = qty.to_integral_value(rounding=ROUND_DOWN)
-    if o.side == "sell" and held_qty is not None and (o.target_weight <= 1e-12 or qty >= held_qty):
+    raw_qty = qty_for(notional, limit, cfg.qty_decimals, step)
+    qty = raw_qty
+    resolved_tier = tier if tier is not None else getattr(o, "tier", None)
+    if resolved_tier is None and isinstance(getattr(o, "rule_checks", None), dict):
+        resolved_tier = o.rule_checks.get("tier")
+    if asset_class != "crypto":
+        if qty >= 1:
+            qty = qty.to_integral_value(rounding=ROUND_DOWN)
+        elif o.side == "buy" and resolved_tier not in PROTECTED_TIERS:
+            if qty >= Decimal("0.5") and Decimal(1) * limit <= max_order_notional:
+                qty = Decimal(1)
+            else:
+                qty = Decimal(0)
+                return Reject(Reason.BLOCK_MIN_TRADE, "stop-bearing equity < 1 whole share")
+    if (
+        o.side == "sell"
+        and held_qty is not None
+        and (o.target_weight <= 1e-12 or raw_qty >= held_qty or qty >= held_qty)
+    ):
         qty = held_qty
     if qty <= 0:
         return Reject(Reason.BLOCK_MIN_TRADE, "quantity rounds to zero")

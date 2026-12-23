@@ -50,6 +50,8 @@ FEATURE_COLUMNS = {
 FEATURE_NAMES = (*FEATURE_COLUMNS.values(), "atr_14_pct", "ret_1d")
 REGIME_NAMES = (*(f"quad_{q}" for q in QUADS), "hmm_p_stress", "stress_score")
 NEWS_SHOCK_FEATURE = "news_shock"
+_MIN_EQUITIES_FOR_FRESHNESS_CHECK = 50
+_MIN_FRESH_EQUITY_FEATURE_COVERAGE = 0.5
 
 
 # ---------------------------------------------------------------- pure transforms
@@ -205,6 +207,32 @@ def label_barriers(asset_class: pd.Series, sigma_63d: pd.Series, cfg: Config) ->
         )
     ).astype(float)
     return sigma_63d.astype(float) * scale
+
+
+def check_equity_feature_freshness(
+    assets: pd.DataFrame,
+    members: set[int],
+    row: dict[str, pd.Series],
+) -> tuple[str, ...]:
+    """Return ``('features',)`` when a >=50-equity universe has <50% core feature coverage on T."""
+    if "asset_class" not in assets.columns:
+        return ()
+    cls = assets["asset_class"]
+    if "tradable" in assets.columns:
+        trad = assets["tradable"].fillna(False).astype(bool)
+    else:
+        trad = pd.Series(True, index=assets.index, dtype=bool)
+    tradable_eq = assets.index[(cls == "equity") & trad]
+    if len(tradable_eq) < _MIN_EQUITIES_FOR_FRESHNESS_CHECK:
+        return ()
+    mem_eq = tradable_eq.intersection(pd.Index(list(members))) if members else pd.Index([])
+    ref_eq = mem_eq if len(mem_eq) >= _MIN_EQUITIES_FOR_FRESHNESS_CHECK else tradable_eq
+    atr_ok = row.get("atr_14_pct", pd.Series(dtype=float)).reindex(ref_eq).notna()
+    vol_key = "rvol_63d" if "rvol_63d" in row else ("vol_21d" if "vol_21d" in row else None)
+    core_ok = (atr_ok & row[vol_key].reindex(ref_eq).notna()) if vol_key is not None else atr_ok
+    if float(core_ok.mean()) < _MIN_FRESH_EQUITY_FEATURE_COVERAGE:
+        return ("features",)
+    return ()
 
 
 # ---------------------------------------------------------------- the builder
@@ -536,10 +564,11 @@ class InputBuilder:
         pos = self.sessions_idx.searchsorted(d, side="right")
         rets = self.rets.iloc[max(0, pos - n) : pos].reindex(columns=ids)
         rets.index = rets.index.date
+        stale = check_equity_feature_freshness(self.assets, mem, row)
         return EngineInput(
             asof=t.to_pydatetime().astimezone(UTC), session=session,
             is_monday_cycle=session in self._first_week, book=book, candidates=c,
-            regime=regime, returns=rets, state=state, stale_feeds=(),
+            regime=regime, returns=rets, state=state, stale_feeds=stale,
             bought_this_session=bought)  # fmt: skip
 
     def fills(self, sessions) -> pd.DataFrame:

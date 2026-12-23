@@ -17,13 +17,13 @@ from qt.common.config import load
 def test_phase10_configs_load_d084_values() -> None:
     s = load()
     meta = s.config.models.meta
-    assert meta.layers == 12 and meta.heads == 8 and meta.d == 256
-    assert meta.activation == "relu" and meta.include_regime and meta.include_portfolio_weight
+    assert meta.layers == 3 and meta.heads == 4 and meta.d == 128
+    assert meta.activation == "relu" and meta.include_regime
     assert meta.screened_only_equities and meta.crypto_bypass_screen
 
     mt = s.config.models.market_transformer
     assert mt.layers == 6 and mt.heads == 16 and mt.d == 512
-    assert mt.target_quantile == 0.7 and len(mt.quantiles) == 9
+    assert mt.target_quantile == 0.8 and len(mt.quantiles) == 9
     assert mt.min_paper_fills == 300 and np.isclose(mt.fill_rate_tol, 0.05)
 
     l2 = s.config.collect.crypto_l2

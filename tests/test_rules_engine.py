@@ -112,28 +112,40 @@ def test_same_session_sell_blocked_but_stop_allowed():
     assert any(o.asset_id == 5 and o.reason is Reason.STOP_HARD for o in res.orders)
 
 
-def test_risk_off_cuts_active_not_core():
-    first = run_cycle(make_input(), CFG)
-    # hold every first-cycle target, then a stress reading arrives
+def test_risk_off_cuts_active_and_scales_crypto_core_not_equity_core():
     cands = universe()
+    for aid in (910, 911, 912):
+        cands.loc[aid, "p_sma200"] = 1.1  # above SMA200 so normal target is full weight
+    big_cfg = CFG.model_copy(update={"order_cap": 30})
+    first = run_cycle(make_input(cands), big_cfg)
+    # hold every first-cycle target, then a stress reading arrives
     positions = {}
     for o in first.orders:
-        qty = o.notional / float(cands.loc[o.asset_id, "price"])
+        px = float(cands.loc[o.asset_id, "price"])
+        qty = o.notional / px
         tier = (
             "supports"
             if o.asset_id in (900, 901, 902)
             else ("crypto_core" if o.asset_id >= 910 else first.log["tiers"][o.asset_id])
-        )  # the tier the engine really gave it: a mislabelled tier would make c, not risk, cut it
+        )
         positions[o.asset_id] = Position(o.asset_id, o.ticker, "x", tier, qty, date(2020, 12, 1),
-                                         100.0, 2.0, 100.0, sessions_held=30)  # fmt: skip
+                                         px, 2.0, px, sessions_held=5)  # fmt: skip
     cash = 10_000.0 - sum(o.notional for o in first.orders)
     book = Book(cash=cash, positions=positions, peak_nav=10_000.0, prev_nav=10_000.0)
-    res = run_cycle(make_input(cands, book, regime=Regime("goldilocks", 0.7, 0.0)), CFG)
+    res = run_cycle(make_input(cands, book, regime=Regime("goldilocks", 0.7, 0.0)), big_cfg)
     assert res.mode is Mode.RISK_OFF
     sold = {o.asset_id: o.reason for o in res.orders if o.side == "sell"}
-    assert not any(a in sold for a in (900, 901, 902, 910, 911, 912))  # core untouched
+    assert not any(a in sold for a in (900, 901, 902))  # equity core untouched
+    assert sold.get(910) is Reason.RISK_OFF and sold.get(911) is Reason.RISK_OFF
     active = {a: r for a, r in sold.items() if positions[a].tier in ("leaders", "standards")}
     assert active and all(r is Reason.RISK_OFF for r in active.values())
+    # When crypto_core_scale == 1.0, crypto_core is also untouched
+    ro_no_core = big_cfg.modes.risk_off.model_copy(update={"crypto_core_scale": 1.0})
+    modes_no_core = big_cfg.modes.model_copy(update={"risk_off": ro_no_core})
+    cfg_no_core = big_cfg.model_copy(update={"modes": modes_no_core})
+    res2 = run_cycle(make_input(cands, book, regime=Regime("goldilocks", 0.7, 0.0)), cfg_no_core)
+    sold2 = {o.asset_id: o.reason for o in res2.orders if o.side == "sell"}
+    assert not any(a in sold2 for a in (900, 901, 902, 910, 911, 912))
 
 
 def test_daily_loss_next_cycle_exits_only():
@@ -156,9 +168,13 @@ def _book(*ps, nav=10_000.0, peak=10_000.0):
 
 
 def test_f1_buy_clipped_to_max_order_and_big_stop_never_clipped():
-    res = run_cycle(make_input(), CFG.model_copy(update={"order_cap": 30}))
-    btc = next(o for o in res.orders if o.ticker == "BTC/USD")  # core target 10.2% > 10%
-    assert btc.notional == pytest.approx(CFG.breakers.max_order * 10_000.0)
+    cands = universe()
+    cands.loc[910, "p_sma200"] = 1.1  # BTC/USD full core target 4.5% > 4.0% test max_order
+    tight_br = CFG.breakers.model_copy(update={"max_order": 0.04})
+    tight_cfg = CFG.model_copy(update={"order_cap": 30, "breakers": tight_br})
+    res = run_cycle(make_input(cands), tight_cfg)
+    btc = next(o for o in res.orders if o.ticker == "BTC/USD")
+    assert btc.notional == pytest.approx(0.04 * 10_000.0)
     assert any(b.reason is Reason.BLOCK_SANITY for b in res.blocked)
     cands = universe()
     cands.loc[5, "price"] = 90.0  # stop fires on an 18% position
@@ -173,7 +189,8 @@ def test_f1_buy_clipped_to_max_order_and_big_stop_never_clipped():
 def test_f2_held_active_with_low_or_nan_c_is_held_not_sold(c):
     cands = universe()
     cands.loc[5, "c"] = c
-    res = run_cycle(make_input(cands, _book(_held(5, "satellites", 2.0))), CFG)
+    # sessions_held=1 < standards.min_hold_sessions (2), so exits.py does not signal-exit yet
+    res = run_cycle(make_input(cands, _book(_held(5, "standards", 2.0, sessions_held=1))), CFG)
     assert not any(o.asset_id == 5 for o in res.orders)  # exits.py (min hold, runs) owns the exit
 
 
@@ -259,7 +276,8 @@ def test_f7_payback_holdback_spares_core_entries():
 
 def test_f8_c_driven_cut_is_not_labelled_a_breaker_reduction():
     cands = universe()
-    cands.loc[39, "c"] = 0.51  # held leader: almost no edge, sized far below its 5% weight
+    # held leader: almost no edge above 0.485 baseline, sized far below its 5% weight
+    cands.loc[39, "c"] = 0.486
     book = _book(_held(39, "leaders", 5.0), nav=10_000.0, peak=12_000.0)  # DD 16.7%: scale 0.5
     res = run_cycle(make_input(cands, book), CFG)
     cut = [o for o in res.orders if o.asset_id == 39]
@@ -268,7 +286,7 @@ def test_f8_c_driven_cut_is_not_labelled_a_breaker_reduction():
 
 def test_f9_held_active_turned_anchor_is_sized_once_by_the_core_rule(monkeypatch):
     monkeypatch.setattr(tiers_mod, "select_anchors", lambda inp, cfg: ((5,), inp.state))
-    book = _book(_held(5, "standards", 2.0))
+    book = _book(_held(5, "standards", 2.0, sessions_held=1))
     res = run_cycle(make_input(universe(), book), CFG)
     assert res.targets[5] == pytest.approx(CFG.tiers["anchors"].slot_weight)
 
@@ -311,3 +329,102 @@ def test_a_reduction_never_carries_an_entry_reason():
     sells = [o for o in res.orders if o.side == "sell"]
     assert any(o.asset_id == 40 for o in sells)
     assert all(o.reason.family != "ENTRY" for o in sells)
+
+
+def test_crypto_core_below_sma200_halves_target_weight():
+    cands = universe()
+    cands.loc[910, "p_sma200"] = 0.92   # BTC below SMA200 -> 0.045 * 0.5 = 0.0225
+    cands.loc[911, "p_sma200"] = 1.05   # ETH above SMA200 -> 0.020
+    cands.loc[912, "p_sma200"] = np.nan # SOL NaN SMA200   -> 0.010 (untouched when non-finite)
+    res = run_cycle(make_input(cands), CFG.model_copy(update={"order_cap": 30}))
+    assert res.targets[910] == pytest.approx(0.0225)
+    assert res.targets[911] == pytest.approx(0.020)
+    assert res.targets[912] == pytest.approx(0.010)
+
+
+def test_non_monday_unallocated_active_does_not_trigger_sleeve_drift_bleed():
+    cands = universe()
+    # Set BTC/ETH/SOL below SMA200 (targets: 0.0225, 0.010, 0.005) and in RISK_OFF (x0.5 ->
+    # targets: 0.01125, 0.005, 0.0025; total crypto target = 0.01875 vs static 0.115 allocation).
+    # Hold BTC/ETH/SOL slightly below target after a 15% crypto drop on Tuesday (non-Monday):
+    # BTC=$80 (0.8%), ETH=$38 (0.38%), SOL=$20 (0.20%) -> total cur = 0.0138 vs target 0.01875
+    # (drift = 0.00495 << 0.04 sleeve_drift). Static 0.115 comparison used to force dip-buys!
+    d0 = date(2020, 12, 1)
+    positions = {
+        910: Position(910, "BTC/USD", "crypto", "crypto_core", 1.60, d0, 50.0, 1.0, 50.0),
+        911: Position(911, "ETH/USD", "crypto", "crypto_core", 0.76, d0, 50.0, 1.0, 50.0),
+        912: Position(912, "SOL/USD", "crypto", "crypto_core", 0.40, d0, 50.0, 1.0, 50.0),
+    }
+    cash = 10_000.0 - (1.6 + 0.76 + 0.40) * 50.0
+    book = Book(cash=cash, positions=positions, peak_nav=10_000.0, prev_nav=10_000.0)
+    inp = replace(
+        make_input(cands, book, regime=Regime("goldilocks", 0.75, 0.0)),
+        is_monday_cycle=False,
+        session=date(2021, 1, 5),
+    )
+    res = run_cycle(inp, CFG.model_copy(update={"order_cap": 30}))
+    assert res.mode is Mode.RISK_OFF
+    crypto_orders = [o for o in res.orders if o.asset_id in (910, 911, 912)]
+    assert crypto_orders == []
+
+    # Conversely, real >4% sleeve drift on a non-Monday DOES trigger REBAL_SLEEVE
+    big_pos = {
+        910: Position(910, "BTC/USD", "crypto", "crypto_core", 16.0, d0, 50.0, 1.0, 50.0),
+        911: Position(911, "ETH/USD", "crypto", "crypto_core", 6.0, d0, 50.0, 1.0, 50.0),
+        912: Position(912, "SOL/USD", "crypto", "crypto_core", 3.0, d0, 50.0, 1.0, 50.0),
+    }  # $1,250 = 12.5% of NAV vs Normal above-SMA target 7.5% -> 5.0% > 4.0% sleeve drift
+    for aid in (910, 911, 912):
+        cands.loc[aid, "p_sma200"] = 1.1
+    book2 = Book(cash=10_000.0 - 1_250.0, positions=big_pos, peak_nav=10_000.0, prev_nav=10_000.0)
+    inp2 = replace(make_input(cands, book2), is_monday_cycle=False, session=date(2021, 1, 5))
+    res2 = run_cycle(inp2, CFG.model_copy(update={"order_cap": 30}))
+    rebal = [o for o in res2.orders if o.asset_id in (910, 911, 912)]
+    assert len(rebal) == 3
+    assert all(o.reason is Reason.REBAL_SLEEVE and o.side == "sell" for o in rebal)
+
+
+def test_non_monday_risk_off_entry_cuts_crypto_core_once_without_followup_dip_buy():
+    cands = universe()
+    for aid in (910, 911, 912):
+        cands.loc[aid, "p_sma200"] = 1.1  # above SMA200: normal weights 4.5%, 2.0%, 1.0%
+    d0 = date(2020, 12, 1)
+    # Full normal weights held entering Tuesday ($450 BTC, $200 ETH, $100 SOL @ $50)
+    positions = {
+        910: Position(910, "BTC/USD", "crypto", "crypto_core", 9.0, d0, 50.0, 1.0, 50.0),
+        911: Position(911, "ETH/USD", "crypto", "crypto_core", 4.0, d0, 50.0, 1.0, 50.0),
+        912: Position(912, "SOL/USD", "crypto", "crypto_core", 2.0, d0, 50.0, 1.0, 50.0),
+    }
+    book = Book(cash=9_250.0, positions=positions, peak_nav=10_000.0, prev_nav=10_000.0)
+    tue = replace(
+        make_input(cands, book, regime=Regime("goldilocks", 0.75, 0.0)),
+        is_monday_cycle=False,
+        session=date(2021, 1, 5),
+    )
+    res_tue = run_cycle(tue, CFG.model_copy(update={"order_cap": 30}))
+    assert res_tue.mode is Mode.RISK_OFF
+    cuts = {o.asset_id: o for o in res_tue.orders if o.asset_id in (910, 911, 912)}
+    # BTC (4.5% -> 2.25%, diff 2.25% > 0.5% band) and ETH (2.0% -> 1.0%, diff 1.0% > 0.5% band)
+    # cut immediately on Tuesday with RISK_OFF; SOL diff is 0.5% (at band boundary, untouched)
+    assert cuts[910].side == "sell" and cuts[910].reason is Reason.RISK_OFF
+    assert cuts[910].target_weight == pytest.approx(0.0225)
+    assert cuts[911].side == "sell" and cuts[911].reason is Reason.RISK_OFF
+    assert cuts[911].target_weight == pytest.approx(0.010)
+
+    # Wednesday: crypto drops 15% after Tuesday's trim -> still RISK_OFF, NO dip-buys!
+    cands_wed = cands.copy()
+    for aid in (910, 911, 912):
+        cands_wed.loc[aid, "price"] = 42.5
+    pos_wed = {
+        910: Position(910, "BTC/USD", "crypto", "crypto_core", 4.5, d0, 50.0, 1.0, 50.0),
+        911: Position(911, "ETH/USD", "crypto", "crypto_core", 2.0, d0, 50.0, 1.0, 50.0),
+        912: Position(912, "SOL/USD", "crypto", "crypto_core", 1.0, d0, 50.0, 1.0, 50.0),
+    }
+    book_wed = Book(cash=9_625.0, positions=pos_wed, peak_nav=10_000.0, prev_nav=10_000.0)
+    reg = Regime("goldilocks", 0.75, 0.0)
+    wed = replace(
+        make_input(cands_wed, book_wed, state=res_tue.state, regime=reg),
+        is_monday_cycle=False,
+        session=date(2021, 1, 6),
+    )
+    res_wed = run_cycle(wed, CFG.model_copy(update={"order_cap": 30}))
+    assert [o for o in res_wed.orders if o.asset_id in (910, 911, 912)] == []

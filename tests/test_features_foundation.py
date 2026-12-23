@@ -360,3 +360,132 @@ def test_load_bars_drops_zero_volume_filler(settings, db):
             )
         out = load_bars(c, datetime(2026, 11, 21, tzinfo=UTC), cfg)
         assert out["date"].tolist() == [date(2026, 11, 19)]
+
+
+# ---------------------------------------------------------------- bounded fundamentals lookback
+def test_load_inputs_passes_bounded_since_to_load_fundamentals(monkeypatch, settings):
+    from qt.features import build as fbuild
+    from qt.features import catalog as fcat
+    from qt.features import fundamentals as ffund
+    from qt.features import inputs as finp
+
+    assert fbuild.fundamentals_lookback_since(None) is None
+    lb_date = date(2024, 11, 15)
+    want_fund_since = datetime(2020, 11, 16, tzinfo=UTC)  # 4 * 365 days before lb_date
+    assert fbuild.fundamentals_lookback_since(lb_date) == want_fund_since
+
+    cat = fcat.register_all(settings.config.features)
+    d_daily = date(2026, 12, 21)
+    t_until = fbuild.decision_time(d_daily, settings.config.features.build.run_et).to_pydatetime()
+
+    assets_df = pd.DataFrame(
+        {
+            "asset_id": [1, 2],
+            "ticker": ["AAPL", "SPY"],
+            "asset_class": ["equity", "etf"],
+            "gics_sector": ["Information Technology", None],
+            "cik": ["0000320193", None],
+        }
+    )
+    mem_df = pd.DataFrame(
+        [
+            {
+                "snapshot_at": pd.Timestamp("2020-01-01", tz="UTC"),
+                "ticker": "AAPL",
+                "source": "w",
+                "asset_id": 1,
+                "released_at": pd.Timestamp("2020-01-01", tz="UTC"),
+            }
+        ]
+    )
+    empty_bars = pd.DataFrame(
+        columns=["asset_id", "date", "open", "high", "low", "close", "volume", "source",
+                 "released_at"]
+    )
+    empty_macro = pd.DataFrame(columns=["series_id", "period", "value", "vintage", "released_at"])
+    empty_metrics = pd.DataFrame(columns=["metric", "subject", "ts", "value", "released_at"])
+    empty_derivs = pd.DataFrame(
+        columns=["venue", "symbol", "ts", "funding_rate", "funding_interval_h", "oi_usd",
+                 "released_at"]
+    )
+    empty_sched = pd.DataFrame(columns=["year", "dates", "released_at"])
+
+    monkeypatch.setattr(finp, "load_assets", lambda conn: assets_df)
+    monkeypatch.setattr(finp, "load_membership", lambda conn, u, code: mem_df)
+    monkeypatch.setattr(finp, "bar_exclusions", lambda conn, ov: [])
+    monkeypatch.setattr(finp, "load_bars", lambda *a, **kw: empty_bars.copy())
+    monkeypatch.setattr(finp, "mapped_corp_actions", lambda *a, **kw: pd.DataFrame())
+    monkeypatch.setattr(
+        finp, "load_earnings", lambda *a, **kw: pd.DataFrame(columns=finp.EARNINGS_COLUMNS)
+    )
+    monkeypatch.setattr(finp, "load_macro", lambda *a, **kw: empty_macro.copy())
+    monkeypatch.setattr(finp, "load_metrics", lambda *a, **kw: empty_metrics.copy())
+    monkeypatch.setattr(finp, "load_derivs", lambda *a, **kw: empty_derivs.copy())
+    monkeypatch.setattr(finp, "load_schedules", lambda *a, **kw: empty_sched.copy())
+
+    captured_since: list[datetime | None] = []
+
+    def _fake_load_fundamentals(conn, asof, metrics, asset_ids=None, *, since=None):
+        captured_since.append(since)
+        return fbuild.inputs_empty_facts()
+
+    monkeypatch.setattr(finp, "load_fundamentals", _fake_load_fundamentals)
+
+    # 1. Daily bounded build: passes 4-year pre-bar_since bound to load_fundamentals.
+    fbuild.load_inputs(None, settings, t_until, cat, since=d_daily)
+    bar_lb = fbuild.lookback_since(d_daily, settings.config.features, fbuild._sessions())
+    assert bar_lb is not None
+    assert captured_since == [fbuild.fundamentals_lookback_since(bar_lb)]
+    assert captured_since[0] is not None
+    assert (d_daily - captured_since[0].date()).days > 365 * 6
+
+    # 2. Unbounded build (since=None): passes since=None for full backfill parity.
+    captured_since.clear()
+    fbuild.load_inputs(None, settings, t_until, cat, since=None)
+    assert captured_since == [None]
+
+    # 3. Verify PIT timeline snapshot at d_daily is lossless when ancient pre-cutoff filings drop.
+    fcfg = settings.config.features.fundamentals
+    rows = []
+    for yr in range(2015, 2027):
+        for q, (s_m, e_m, e_d, r_m) in enumerate(
+            ((1, 3, 31, 4), (4, 6, 30, 7), (7, 9, 30, 10), (10, 12, 31, 2)), start=1
+        ):
+            rel_yr = yr + 1 if q == 4 else yr
+            rel = datetime(rel_yr, r_m, 15, 21, tzinfo=UTC)
+            if rel > t_until:
+                continue
+            fp = f"{yr:04d}-{s_m:02d}-01/{yr:04d}-{e_m:02d}-{e_d:02d}"
+            inst = f"{yr:04d}-{e_m:02d}-{e_d:02d}"
+            acc = f"acc-{yr}-q{q}"
+            rev = 1000.0 + 50.0 * (yr - 2015) + 10.0 * q
+            rows.extend(
+                [
+                    (1, fp, "us-gaap:Revenues", rev, "USD", acc, rel),
+                    (1, fp, "us-gaap:GrossProfit", rev * 0.45, "USD", acc, rel),
+                    (1, fp, "us-gaap:NetIncomeLoss", rev * 0.20, "USD", acc, rel),
+                    (1, fp, "us-gaap:NetCashProvidedByUsedInOperatingActivities", rev * 0.25,
+                     "USD", acc, rel),
+                    (1, fp, "us-gaap:PaymentsToAcquirePropertyPlantAndEquipment", rev * 0.05,
+                     "USD", acc, rel),
+                    (1, fp, "us-gaap:EarningsPerShareDiluted", 1.0 + 0.1 * q, "USD/shares", acc,
+                     rel),
+                    (1, inst, "dei:EntityCommonStockSharesOutstanding", 100.0, "shares", acc, rel),
+                    (1, inst, "us-gaap:StockholdersEquity", 5000.0, "USD", acc, rel),
+                    (1, inst, "us-gaap:CashAndCashEquivalentsAtCarryingValue", 800.0, "USD", acc,
+                     rel),
+                    (1, inst, "us-gaap:LongTermDebt", 1200.0, "USD", acc, rel),
+                ]
+            )
+    full_facts = pd.DataFrame(
+        rows,
+        columns=["asset_id", "fiscal_period", "metric", "value", "unit", "accession",
+                 "released_at"],
+    )
+    cut = fbuild.fundamentals_lookback_since(bar_lb)
+    bounded_facts = full_facts[full_facts["released_at"] >= cut].reset_index(drop=True)
+    assert len(bounded_facts) < len(full_facts)
+
+    tl_full = ffund.timeline(full_facts, fcfg)
+    tl_bounded = ffund.timeline(bounded_facts, fcfg)
+    pd.testing.assert_series_equal(tl_full.iloc[-1], tl_bounded.iloc[-1])

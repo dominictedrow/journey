@@ -439,6 +439,15 @@ class BarContextScaler:
     bar_scaler: Scaler
     ctx_scaler: Scaler
 
+    @property
+    def untrained_ctx_mask(self) -> np.ndarray:
+        """Boolean mask of context columns that were constant-zero during training
+        (``|mean| < 1e-12`` and fallback ``|std - 1.0| < 1e-12``), leaving ``ctx_proj``
+        weights untrained."""
+        mean = np.asarray(self.ctx_scaler.mean, dtype=np.float64)
+        std = np.asarray(self.ctx_scaler.std, dtype=np.float64)
+        return (np.abs(mean) < 1e-12) & (np.abs(std - 1.0) < 1e-12)
+
     @classmethod
     def fit(
         cls,
@@ -458,6 +467,10 @@ class BarContextScaler:
         orig_shape = b.shape
         b_z = self.bar_scaler.transform(b.reshape(-1, orig_shape[-1])).reshape(orig_shape)
         c_z = self.ctx_scaler.transform(np.asarray(context, dtype=np.float64))
+        mask = self.untrained_ctx_mask
+        if np.any(mask):
+            c_z = c_z.copy()
+            c_z[..., mask] = 0.0
         return b_z.astype(np.float32), c_z.astype(np.float32)
 
     def to_torch_params(
@@ -492,6 +505,8 @@ class BarContextScaler:
         b = torch.nan_to_num(b, nan=0.0, posinf=0.0, neginf=0.0)
         c = (context.float() - ctx_mean) / ctx_std
         c = torch.nan_to_num(c, nan=0.0, posinf=0.0, neginf=0.0)
+        untrained = (ctx_mean.abs() < 1e-12) & ((ctx_std - 1.0).abs() < 1e-12)
+        c = torch.where(untrained, torch.zeros_like(c), c)
         return b, c
 
     def save(self, path: Path) -> None:

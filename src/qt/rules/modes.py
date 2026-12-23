@@ -3,6 +3,7 @@ W1."""
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 
 from qt.common.config import RulesCfg
@@ -21,6 +22,7 @@ class ModeDecision:
     crypto_risk_scale: float  # 1.0, or risk_off.crypto_risk_scale
     opportunity_ids: tuple[int, ...]  # candidates that qualify for Opportunity mode's extra cash
     state: EngineState  # updated mode, mode_since, risk_off_calm_days, opportunity_day
+    crypto_core_scale: float = 1.0  # 1.0, or risk_off.crypto_core_scale
 
 
 def opportunity_candidates(inp: EngineInput, cfg: RulesCfg) -> tuple[int, ...]:
@@ -70,8 +72,15 @@ def set_mode(inp: EngineInput, cfg: RulesCfg) -> ModeDecision:
         mode, since, calm, day = new, inp.session, 0, 0
 
     if st.mode is Mode.RISK_OFF:
-        calm = st.risk_off_calm_days + 1 if (hmm < ro.exit_hmm_stress and not enter_stress) else 0
-        if calm >= ro.exit_days:
+        if enter_stress:
+            calm = 0
+        elif math.isnan(hmm):
+            calm = st.risk_off_calm_days
+        elif hmm < ro.exit_hmm_stress:
+            calm = st.risk_off_calm_days + 1
+        else:
+            calm = 0
+        if not math.isnan(hmm) and calm >= ro.exit_days:
             move(Mode.NORMAL)
     elif enter_stress:
         move(Mode.RISK_OFF)
@@ -108,4 +117,5 @@ def set_mode(inp: EngineInput, cfg: RulesCfg) -> ModeDecision:
         state=replace(
             st, mode=mode, mode_since=since, risk_off_calm_days=calm, opportunity_day=day
         ),
+        crypto_core_scale=ro.crypto_core_scale if risk_off else 1.0,
     )

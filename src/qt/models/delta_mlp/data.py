@@ -18,7 +18,12 @@ from torch.utils.data import Dataset
 from qt.common.calendar import ET
 from qt.common.config import Settings
 from qt.models.llm.data import compute_delta_targets
-from qt.models.llm.infer import standardize_panel
+from qt.models.llm.infer import (
+    IMMUTABLE_DELTA_FEATURE_PREFIXES,
+    is_mutable_delta_feature,
+    mutable_delta_feature_mask,
+    standardize_panel,
+)
 from qt.models.votes.data import VotePanel
 
 
@@ -205,8 +210,14 @@ def compute_day_delta_targets(
     market_std: np.ndarray,
     *,
     delta_clip: float = 1.0,
+    asset_mutable_mask: np.ndarray | None = None,
+    market_mutable_mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Compute PIT next-session standardized delta targets for ``day_idx -> day_idx + 1``."""
+    """Compute PIT next-session standardized delta targets for ``day_idx -> day_idx + 1``.
+
+    Static/structural/fundamental features are masked to ``NaN`` so Huber loss ignores them
+    while preserving unchanged ``(A, F_a)`` and ``(F_m,)`` tensor shapes.
+    """
     if day_idx < 0 or day_idx + 1 >= panel.n_days:
         raise IndexError(f"day_idx {day_idx} has no next session in panel of length {panel.n_days}")
     a_t = np.asarray(panel.raw_asset[day_idx], dtype=np.float32)
@@ -215,6 +226,23 @@ def compute_day_delta_targets(
     m_next = np.asarray(panel.raw_market[day_idx + 1], dtype=np.float32)
     target_a = compute_delta_targets(a_t, a_next, asset_std, clip=delta_clip)
     target_m = compute_delta_targets(m_t, m_next, market_std, clip=delta_clip)
+
+    if asset_mutable_mask is None:
+        af = getattr(panel, "asset_features", None)
+        if af is not None and len(af) == target_a.shape[-1]:
+            asset_mutable_mask = mutable_delta_feature_mask(af)
+    if asset_mutable_mask is not None and not np.all(asset_mutable_mask):
+        target_a = target_a.copy()
+        target_a[:, ~asset_mutable_mask] = np.nan
+
+    if market_mutable_mask is None:
+        mf = getattr(panel, "market_features", None)
+        if mf is not None and len(mf) == target_m.shape[-1]:
+            market_mutable_mask = mutable_delta_feature_mask(mf)
+    if market_mutable_mask is not None and not np.all(market_mutable_mask):
+        target_m = target_m.copy()
+        target_m[~market_mutable_mask] = np.nan
+
     return target_a, target_m
 
 
@@ -261,6 +289,18 @@ class DeltaMlpDataset(Dataset):
         self._market_mean = market_mean
         self._market_std = market_std
         self._delta_clip = float(delta_clip)
+        af = getattr(panel, "asset_features", None)
+        mf = getattr(panel, "market_features", None)
+        self._asset_mutable = (
+            mutable_delta_feature_mask(af)
+            if af is not None and len(af) == panel.n_asset_features
+            else None
+        )
+        self._market_mutable = (
+            mutable_delta_feature_mask(mf)
+            if mf is not None and len(mf) == panel.n_market_features
+            else None
+        )
 
     def __len__(self) -> int:
         return len(self._samples)
@@ -280,6 +320,8 @@ class DeltaMlpDataset(Dataset):
             self._asset_std,
             self._market_std,
             delta_clip=self._delta_clip,
+            asset_mutable_mask=self._asset_mutable,
+            market_mutable_mask=self._market_mutable,
         )
         ment = mentioned_mask_for_tickers(rec.tickers, self._asset_tickers)
         dig = encode_digest_record(
@@ -297,3 +339,20 @@ class DeltaMlpDataset(Dataset):
             torch.from_numpy(target_a),
             torch.from_numpy(target_m),
         )
+
+
+__all__ = [
+    "IMMUTABLE_DELTA_FEATURE_PREFIXES",
+    "DeltaMlpDataset",
+    "DigestRow",
+    "compute_day_delta_targets",
+    "digest_vector_dim",
+    "encode_digest_record",
+    "fit_panel_feature_stats",
+    "holdout_cutoff_et",
+    "is_mutable_delta_feature",
+    "load_preholdout_digests_by_day",
+    "mentioned_mask_for_tickers",
+    "mutable_delta_feature_mask",
+    "panel_day_for_released",
+]

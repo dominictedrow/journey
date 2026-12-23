@@ -6,6 +6,7 @@ weight carries the reason of the last step that set it; the final diff becomes o
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 
 import pandas as pd
@@ -103,31 +104,26 @@ def run_cycle(inp: EngineInput, cfg: RulesCfg) -> CycleResult:
         cur = float(current.get(sig.asset_id, 0.0))
         t.set(sig.asset_id, cur * (1.0 - sig.fraction), sig.reason, lock=True)
 
-    # --- step 4a: core by rule
+    # --- step 4a (part 1): core rule weights, new core entries, and dropped core exits
     sup_ids = {slot: by_ticker[tk] for slot, tk in sup.tickers.items() if tk in by_ticker}
     core_ids = {tk: by_ticker[tk] for tk in cfg.crypto_core_weights if tk in by_ticker}
     core = sizing.core_weights(anchors, sup_ids, core_ids, cfg)
-    sleeve_of = {
-        "equity": ("anchors", "supports", *EQUITY_ACTIVE),
-        "crypto": ("crypto_core", "crypto_risk"),
-    }
-    drift = _sleeve_drift(current, held_tier, cfg, sleeve_of)
+    core_eff: dict[int, float] = {}
     for aid, w in core.items():
         aid = int(aid)
         cur = float(current.get(aid, 0.0))
         slot = next((s for s, i in sup_ids.items() if i == aid), None)
         if slot is not None and not sup.buy_allowed.get(slot, True) and w > cur:
             w = cur  # commodity "bought low" gate: the slot's budget waits in cash
-        if cur == 0.0:
-            if w > 0:
-                t.set(aid, w, Reason.ENTRY_CORE)
-            continue
-        sleeve = "crypto" if aid in core_ids.values() else "equity"
-        band = max(cfg.bands.core_rel * w, cfg.bands.core_abs)
-        if abs(cur - w) > band and inp.is_monday_cycle:
-            t.set(aid, w, Reason.REBAL_CORE_BAND)
-        elif drift[sleeve] and abs(cur - w) > 1e-12:
-            t.set(aid, w, Reason.REBAL_SLEEVE)
+        if aid in core_ids.values():
+            if "p_sma200" in cands.columns and aid in cands.index:
+                p_sma = cands.at[aid, "p_sma200"]
+                if pd.notna(p_sma) and math.isfinite(float(p_sma)) and float(p_sma) < 1.0:
+                    w = float(w) * cfg.crypto_core_below_sma200_scale
+            w = float(w) * md.crypto_core_scale
+        core_eff[aid] = float(w)
+        if cur == 0.0 and w > 0:
+            t.set(aid, w, Reason.ENTRY_CORE)
     # held core names that are no longer core (anchor dropped, support switched)
     for aid, p in positions.items():
         if p.tier in CORE_TIERS and aid not in core.index:
@@ -186,6 +182,43 @@ def run_cycle(inp: EngineInput, cfg: RulesCfg) -> CycleResult:
         for aid in md.opportunity_ids:
             t.set(aid, t.w.get(aid, 0.0) + extra, Reason.ENTRY_OPPORTUNITY)
 
+    # --- step 4a (part 2): held core band / effective sleeve drift / risk-off crypto_core cut
+    sleeve_of = {
+        "equity": ("anchors", "supports", *EQUITY_ACTIVE),
+        "crypto": ("crypto_core", "crypto_risk"),
+    }
+    pre_core = t.series()
+    eff_targets = pre_core.copy()
+    for aid, w in core_eff.items():
+        if aid not in t.locked:
+            eff_targets.loc[aid] = w
+    eff_tier_map = pd.concat([tier_of, held_tier[~held_tier.index.isin(tier_of.index)]])
+    for aid in core.index:
+        eff_tier_map.loc[aid] = _core_tier(int(aid), anchors, sup_ids, core_ids)
+    for aid in md.opportunity_ids:
+        if aid not in eff_tier_map.index or pd.isna(eff_tier_map.get(aid)):
+            crypto = cands.loc[aid, "asset_class"] == "crypto"
+            eff_tier_map.loc[aid] = "crypto_risk" if crypto else "standards"
+    drift = _sleeve_drift(pre_core, eff_targets, eff_tier_map, cfg, sleeve_of)
+    for aid, w in core_eff.items():
+        cur = float(current.get(aid, 0.0))
+        if cur == 0.0:
+            continue
+        sleeve = "crypto" if aid in core_ids.values() else "equity"
+        band = max(cfg.bands.core_rel * w, cfg.bands.core_abs)
+        risk_cut = (
+            aid in core_ids.values()
+            and md.mode is Mode.RISK_OFF
+            and md.crypto_core_scale < 1.0
+            and cur - w > band
+        )
+        if risk_cut:
+            t.set(aid, w, Reason.RISK_OFF)
+        elif abs(cur - w) > band and inp.is_monday_cycle:
+            t.set(aid, w, Reason.REBAL_CORE_BAND)
+        elif drift[sleeve] and abs(cur - w) > 1e-12:
+            t.set(aid, w, Reason.REBAL_SLEEVE)
+
     # --- step 5: vol target on active tiers + crypto risk (core never scaled)
     tgt = t.series()
     k, sigma_p = sizing.vol_target_k(tgt[tgt > 0], inp.returns, cfg)
@@ -217,14 +250,7 @@ def run_cycle(inp: EngineInput, cfg: RulesCfg) -> CycleResult:
                 t.why.pop(aid, None)
 
     # --- step 7: hard constraints
-    all_tiers = pd.concat([tier_of, held_tier[~held_tier.index.isin(tier_of.index)]])
-    for aid in core.index:
-        all_tiers.loc[aid] = _core_tier(int(aid), anchors, sup_ids, core_ids)
-    # an Opportunity-only entry (no tier of its own) joins its class's trimmable active tier
-    for aid in md.opportunity_ids:
-        if aid not in all_tiers.index or pd.isna(all_tiers.get(aid)):
-            crypto = cands.loc[aid, "asset_class"] == "crypto"
-            all_tiers.loc[aid] = "crypto_risk" if crypto else "standards"
+    all_tiers = eff_tier_map
     log["tiers"] = {int(a): str(x) for a, x in all_tiers.dropna().items()}  # backtest: new pos tier
     tgt, blk = constraints.apply_constraints(t.series(), all_tiers, inp, cfg)
     blocked += blk
@@ -342,13 +368,21 @@ def _core_tier(aid: int, anchors, sup_ids, core_ids) -> str:
     return "crypto_core"
 
 
-def _sleeve_drift(current: pd.Series, held_tier: pd.Series, cfg: RulesCfg, sleeve_of) -> dict:
-    """True per sleeve when its weight drifted more than bands.sleeve_drift from allocation."""
-    out = {}
+def _sleeve_drift(
+    current_weights: pd.Series,
+    target_weights: pd.Series,
+    tier_map: pd.Series,
+    cfg: RulesCfg,
+    sleeve_of: dict[str, tuple[str, ...]],
+) -> dict[str, bool]:
+    """True per sleeve when its weight drifted more than bands.sleeve_drift from this cycle's
+    effective target sleeve weight (so unallocated active budget in cash is not sleeve drift)."""
+    out: dict[str, bool] = {}
     for sleeve, tier_names in sleeve_of.items():
-        ids = held_tier.index[held_tier.isin(tier_names)]
-        w = float(current.reindex(ids).fillna(0.0).sum())
-        out[sleeve] = abs(w - getattr(cfg.allocation, sleeve)) > cfg.bands.sleeve_drift[sleeve]
+        ids = tier_map.index[tier_map.isin(tier_names)]
+        cur_w = float(current_weights.reindex(ids).fillna(0.0).sum())
+        tgt_w = float(target_weights.reindex(ids).fillna(0.0).sum())
+        out[sleeve] = abs(cur_w - tgt_w) > cfg.bands.sleeve_drift[sleeve]
     return out
 
 

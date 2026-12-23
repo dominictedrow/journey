@@ -118,6 +118,15 @@ def test_select_anchors_non_monday_unchanged():
     assert anchors == (7,) and new is st
 
 
+def test_select_anchors_non_monday_backfills_when_empty():
+    # Monday was skipped / had no anchors -> Tuesday immediately backfills empty anchor slots
+    cand = frame({1: ANCHOR, 2: {**ANCHOR, "quality_rank": 0.9, "low_vol_rank": 0.9},
+                  3: {**ANCHOR, "quality_rank": 0.75, "low_vol_rank": 0.7}})  # fmt: skip
+    inp = make_input(cand, state=EngineState(anchors=()), monday=False)
+    anchors, new = select_anchors(inp, CFG)
+    assert anchors == (2, 3) and new.anchors == (2, 3)
+
+
 def test_select_anchors_fills_top_two_by_quality_plus_low_vol():
     # composites: id1 0.8+0.5=1.3, id2 0.9+0.9=1.8, id3 0.75+0.7=1.45 -> top 2 = ids 2, 3
     cand = frame({1: ANCHOR, 2: {**ANCHOR, "quality_rank": 0.9, "low_vol_rank": 0.9},
@@ -238,14 +247,15 @@ def test_short_history_blocks_new_entry_but_keeps_held():
 
 def _crypto(over: dict | None = None) -> pd.DataFrame:
     rows = {1: {"asset_class": "crypto", "ticker": "DOGE/USD", "c": 0.65, "history_days": 90.0,
-                "adv_usd": 50e6, **(over or {})}}  # fmt: skip
+                "adv_usd": 50_000.0, **(over or {})}}  # fmt: skip
     return frame(rows)
 
 
 def test_crypto_risk_criteria():
+    min_adv = CFG.eligibility.crypto_risk.min_adv_30d_usd
     assert tiers_of(_crypto())[1] == "crypto_risk"
     assert 1 not in tiers_of(_crypto({"c": round(CFG.eligibility.crypto_risk.min_c - 0.01, 4)}))
-    assert 1 not in tiers_of(_crypto({"adv_usd": 49e6}))
+    assert 1 not in tiers_of(_crypto({"adv_usd": min_adv - 1.0}))
     assert 1 not in tiers_of(_crypto({"history_days": 89.0}))
     assert 1 not in tiers_of(_crypto({"tradable": False}))
     # crypto core tickers never get an active tier

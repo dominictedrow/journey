@@ -909,7 +909,9 @@ def limit_price_for_order(
             else float(adv)
         )
 
-        if l2 is None and (asset_class or "").lower() == "crypto":
+        untrained_mask = scaler.untrained_ctx_mask
+        l2_trained = not (len(untrained_mask) >= 14 and bool(np.all(untrained_mask[8:14])))
+        if l2 is None and (asset_class or "").lower() == "crypto" and l2_trained:
             l2 = load_latest_crypto_l2(conn, int(asset_id), now_ts)
 
         ctx = build_context_vector(
@@ -931,7 +933,17 @@ def limit_price_for_order(
                 torch.as_tensor(c_z, dtype=torch.float32),
                 torch.tensor([side_int], dtype=torch.long),
             )
-        use_tq = mt_cfg.target_quantile if target_quantile is None else float(target_quantile)
+        live_mt_cfg = getattr(
+            getattr(getattr(settings, "config", None), "models", None),
+            "market_transformer",
+            None,
+        )
+        default_tq = (
+            float(live_mt_cfg.target_quantile)
+            if live_mt_cfg is not None
+            else float(mt_cfg.target_quantile)
+        )
+        use_tq = default_tq if target_quantile is None else float(target_quantile)
         price = predict_limit_price(
             float(ref_price),
             side_int,

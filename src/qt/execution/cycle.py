@@ -255,6 +255,7 @@ def _decide(conn, settings: Settings, cal: TradingCalendar, session: date, now: 
                     changed = True
         if changed:
             built = replace(built, candidates=cands)
+    stale = tuple(dict.fromkeys((*stale, *built.stale_feeds)))
     inp = replace(built, stale_feeds=stale)
     if stress is not None:
         inp = replace(inp, regime=replace(inp.regime, stress_score=stress))
@@ -698,7 +699,7 @@ def _proposals(conn, cal: TradingCalendar, session: date) -> list[tuple]:
                  "AND created_at < %s", (cutoff,))  # fmt: skip
     return conn.execute(
         """SELECT p.proposed_id, p.asset_id, p.side, p.target_w, p.delta_notional, p.reason_code,
-                  p.rule_checks, a.ticker, a.asset_class
+                  p.rule_checks, a.ticker, a.asset_class, p.tier
            FROM proposed_orders p JOIN assets a USING (asset_id) WHERE p.status = 'proposed'
            ORDER BY p.side <> 'sell', (p.rule_checks->>'priority')::int NULLS LAST,
                     p.proposed_id"""
@@ -727,7 +728,7 @@ def exec_place(settings: Settings, connect, broker, now: datetime | None = None,
         nav, rows = Decimal(str(acct["equity"])), _proposals(conn, cal, session)
         quotes = broker.latest_quotes(sorted({r[7] for r in rows})) if rows else {}
         open_now = broker.open_orders()
-        for pid, aid, side, tw, notional, code, checks, sym, cls in rows:
+        for pid, aid, side, tw, notional, code, checks, sym, cls, prop_tier in rows:
             mk, q = marks.get("px", {}).get(str(aid)), quotes.get(sym)
             if not mk or mk[0] is None or mk[1] is None or q is None:
                 _set_prop(conn, pid, "rejected", "no price/ATR/quote")
@@ -743,6 +744,7 @@ def exec_place(settings: Settings, connect, broker, now: datetime | None = None,
             o = ProposedOrder(aid, sym, side, float(checks.get("current_weight") or 0.0),
                               float(tw or 0.0), float(notional), Reason(code),
                               int(checks.get("priority") or 5))  # fmt: skip
+            eff_tier = prop_tier or (positions[aid].tier if aid in positions else None)
             bid, ask = q["bid"], q["ask"]
             mid_last = (bid + ask) / 2
             prior_close = Decimal(str(mk[0]))
@@ -786,7 +788,7 @@ def exec_place(settings: Settings, connect, broker, now: datetime | None = None,
             priced = price_order(
                 o, symbol=sym, asset_class=cls, prior_close=prior_close,
                 atr=atr_dec, bid=bid, ask=ask, last=mid_last, nav=nav,
-                held_qty=qty.get(aid), cfg=ec,
+                held_qty=qty.get(aid), cfg=ec, tier=eff_tier,
                 price_increment=_dec(info.get("price_increment")),
                 min_trade_increment=_dec(info.get("min_trade_increment")),
                 limit_price_fn=_mt_limit,

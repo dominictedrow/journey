@@ -53,6 +53,55 @@ NEWS_CATALYST_FEATURE = "news_catalyst"
 NEWS_AVAILABLE_FEATURE = "news_available"
 INPUT_STD_EPS = 1e-6
 INPUT_Z_CLIP = 10.0
+DELTA_MAX_ROBUST_SIGMA = 5.0
+_MIN_CS_CLAMP_OBS = 5
+_MIN_CS_ZERO_IQR_OBS = 20
+_NORM_IQR_TO_SIGMA = 1.3489795003921634
+
+# Static, structural, calendar, illiquidity-scale, beta, and fundamental features that a 1-day
+# news delta model must NEVER mutate.
+IMMUTABLE_DELTA_FEATURE_PREFIXES: tuple[str, ...] = (
+    "history_days",
+    "hist_ok_",
+    "amihud_",
+    "ou_halflife_",
+    "hurst_vr_",
+    "earn_",
+    "earnings_",
+    "fcf_",
+    "ebitda_",
+    "eps_",
+    "revenue_",
+    "roic",
+    "gm_stability",
+    "net_debt_",
+    "mcap",
+    "market_cap",
+    "quality_",
+    "value_",
+    "comp_quality",
+    "comp_value",
+    "comp_growth",
+    "comp_low_vol",
+    "beta_",
+    "dsr_",
+    "cpi_days_next",
+    "fomc_days_next",
+    "quad_",
+)
+
+
+def is_mutable_delta_feature(feature_name: str) -> bool:
+    """Return True only for dynamic price/return/momentum/volatility/z-score features."""
+    base = str(feature_name).split("@", 1)[0].strip()
+    if not base:
+        return False
+    return not base.startswith(IMMUTABLE_DELTA_FEATURE_PREFIXES)
+
+
+def mutable_delta_feature_mask(feature_names: Sequence[str]) -> np.ndarray:
+    """Boolean ``(F,)`` mask: True where a 1-day news delta is permitted to mutate."""
+    return np.array([is_mutable_delta_feature(n) for n in feature_names], dtype=bool)
 
 
 def standardize_panel(
@@ -362,13 +411,51 @@ def apply_delta_to_panel(
     delta: np.ndarray,
     *,
     feature_std: np.ndarray | None = None,
+    feature_names: Sequence[str] | None = None,
+    max_robust_sigma: float | None = DELTA_MAX_ROBUST_SIGMA,
 ) -> np.ndarray:
-    """Apply standardized Δ to raw feature values: ``raw + delta * std``, preserving NaNs."""
+    """Apply standardized Δ to raw feature values: ``raw + delta * std``, preserving NaNs.
+
+    When ``feature_names`` is provided, static/structural/fundamental/illiquidity features are
+    zeroed out before application. On 2D ``(A, F)`` asset panels, when ``max_robust_sigma`` is set,
+    each feature's raw mutation is clamped to ``±max_robust_sigma`` times that day's
+    cross-sectional robust std (``IQR / 1.349``) so heavy-tailed global training stds cannot
+    explode individual features.
+    """
     if feature_std is None:
-        scaled = delta.astype(np.float64)
+        scaled = delta.astype(np.float64, copy=True)
     else:
         std = np.where(np.isfinite(feature_std), feature_std, 0.0).astype(np.float64)
         scaled = delta.astype(np.float64) * std
+
+    if feature_names is not None:
+        mut_mask = mutable_delta_feature_mask(feature_names)
+        if mut_mask.shape != (scaled.shape[-1],):
+            raise ValueError(
+                f"feature_names length {len(feature_names)} != panel width {scaled.shape[-1]}"
+            )
+        scaled[..., ~mut_mask] = 0.0
+
+    if max_robust_sigma is not None and raw_panel.ndim == 2 and scaled.ndim == 2:
+        sigma_mult = float(max_robust_sigma)
+        raw_f64 = raw_panel.astype(np.float64, copy=False)
+        for j in range(raw_f64.shape[1]):
+            if not np.any(scaled[:, j]):
+                continue
+            col = raw_f64[:, j]
+            fin = col[np.isfinite(col)]
+            if fin.size < _MIN_CS_CLAMP_OBS:
+                continue
+            q25, q75 = np.percentile(fin, [25.0, 75.0])
+            robust_std = float(q75 - q25) / _NORM_IQR_TO_SIGMA
+            if robust_std > 1e-12:
+                cap = sigma_mult * robust_std
+                scaled[:, j] = np.clip(scaled[:, j], -cap, cap)
+            elif fin.size >= _MIN_CS_ZERO_IQR_OBS:
+                cs_std = float(np.std(fin))
+                cap = sigma_mult * cs_std if cs_std > 1e-12 else 0.0
+                scaled[:, j] = np.clip(scaled[:, j], -cap, cap)
+
     return (raw_panel.astype(np.float64) + scaled).astype(np.float64)
 
 
@@ -962,6 +1049,13 @@ def score_day(
             else np.zeros((0, n_mf), dtype=np.float32)
         )
 
+        asset_fnames = [k[0] for k in loaded.asset_feature_keys]
+        market_fnames = [k[0] for k in loaded.market_feature_keys]
+        if per_a.size:
+            per_a[:, :, ~mutable_delta_feature_mask(asset_fnames)] = 0.0
+        if per_m.size:
+            per_m[:, ~mutable_delta_feature_mask(market_fnames)] = 0.0
+
         result = aggregate_day_deltas(
             used_ids,
             per_a,
@@ -988,10 +1082,16 @@ def score_day(
         catalyst_flags = prev_cat_mask | result.catalyst_today
 
         adj_assets = apply_delta_to_panel(
-            raw_assets, result.asset_delta, feature_std=loaded.asset_std
+            raw_assets,
+            result.asset_delta,
+            feature_std=loaded.asset_std,
+            feature_names=asset_fnames,
         )
         adj_market = apply_delta_to_panel(
-            raw_market, result.market_delta, feature_std=loaded.market_std
+            raw_market,
+            result.market_delta,
+            feature_std=loaded.market_std,
+            feature_names=market_fnames,
         )
 
         write_adjusted_features(

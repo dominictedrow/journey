@@ -47,9 +47,9 @@ def make_inp(*, hmm=0.1, score=0.0, state=None, cash=1500.0, cands=None) -> Engi
 
 def opp_cands(n_good=2, n_total=20) -> pd.DataFrame:
     """n_total tradable equities, asset_id 100.., s = 0..n_total-1. The top n_good by s get
-    c = 0.80, the rest 0.5. cut = 90% quantile of s = 17.1 -> only s = 18, 19 pass the s test."""
+    c = 0.80, the rest 0.45 (< min_c). cut = 90% quantile of s = 17.1 -> only s = 18, 19 pass s."""
     s = list(range(n_total))
-    c = [0.8 if x >= n_total - n_good else 0.5 for x in s]
+    c = [0.8 if x >= n_total - n_good else 0.45 for x in s]
     return pd.DataFrame(
         {
             "ticker": [f"T{i}" for i in s],
@@ -68,8 +68,10 @@ def test_config_values_pinned():
     assert CFG.modes.normal.cash_target == 0.15
     assert CFG.modes.opportunity.cash_floor == 0.10
     assert CFG.modes.opportunity.min_candidates == 2
+    assert CFG.modes.opportunity.min_c == 0.496
     assert CFG.modes.risk_off.cash_target == 0.25
-    assert CFG.modes.risk_off.exit_days == 5
+    assert CFG.modes.risk_off.exit_days == 2
+    assert CFG.modes.risk_off.crypto_core_scale == 0.5
     assert CFG.opportunity.restore_days == 10
 
 
@@ -77,17 +79,17 @@ def test_normal_by_default():
     d = set_mode(make_inp(), CFG)
     assert d.mode is Mode.NORMAL
     assert (d.cash_target, d.cash_floor) == (0.15, 0.15)
-    assert (d.active_equity_scale, d.crypto_risk_scale) == (1.0, 1.0)
+    assert (d.active_equity_scale, d.crypto_risk_scale, d.crypto_core_scale) == (1.0, 1.0, 1.0)
     assert d.opportunity_ids == ()
 
 
 @pytest.mark.parametrize("hmm,score", [(0.61, 0.0), (0.1, 2.1)])
 def test_risk_off_triggers(hmm, score):
-    # P(stress) > 0.6 or score > 2 enters; cash 25%, active equity x0.5, crypto risk x0
+    # P(stress) > 0.6 or score > 2 enters; cash 25%, active equity x0.5, crypto risk x0, core x0.5
     d = set_mode(make_inp(hmm=hmm, score=score), CFG)
     assert d.mode is Mode.RISK_OFF
     assert (d.cash_target, d.cash_floor) == (0.25, 0.25)
-    assert (d.active_equity_scale, d.crypto_risk_scale) == (0.5, 0.0)
+    assert (d.active_equity_scale, d.crypto_risk_scale, d.crypto_core_scale) == (0.5, 0.0, 0.5)
     assert d.state.mode_since == SESSION
 
 
@@ -95,25 +97,36 @@ def test_risk_off_thresholds_are_strict():
     assert set_mode(make_inp(hmm=0.60, score=2.0), CFG).mode is Mode.NORMAL
 
 
-def test_risk_off_exit_after_five_calm_days_and_streak_reset():
+def test_risk_off_exit_after_two_calm_days_and_streak_reset():
     st = EngineState(mode=Mode.RISK_OFF, mode_since=date(2024, 2, 1))
-    # 4 calm cycles (P(stress) 0.3 < 0.4): still risk-off, streak 1..4
-    for k in range(1, 5):
-        d = set_mode(make_inp(hmm=0.3, state=st), CFG)
-        assert d.mode is Mode.RISK_OFF and d.state.risk_off_calm_days == k
-        st = d.state
+    # 1 calm cycle (P(stress) 0.3 < 0.4): still risk-off, streak 1 (< exit_days=2)
+    d = set_mode(make_inp(hmm=0.3, state=st), CFG)
+    assert d.mode is Mode.RISK_OFF and d.state.risk_off_calm_days == 1
+    st = d.state
     # 0.45 is >= 0.4 but below the 0.6 entry bar: stays risk-off, streak resets to 0
     d = set_mode(make_inp(hmm=0.45, state=st), CFG)
     assert d.mode is Mode.RISK_OFF and d.state.risk_off_calm_days == 0
     st = d.state
-    # four calm cycles: streak 1..4, still risk-off; the 5th calm cycle exits to Normal
-    for k in range(1, 5):
-        st = set_mode(make_inp(hmm=0.3, state=st), CFG).state
-        assert st.mode is Mode.RISK_OFF and st.risk_off_calm_days == k
+    # 1st calm cycle: streak 1, still risk-off; 2nd calm cycle exits to Normal
+    st = set_mode(make_inp(hmm=0.3, state=st), CFG).state
+    assert st.mode is Mode.RISK_OFF and st.risk_off_calm_days == 1
     d = set_mode(make_inp(hmm=0.3, state=st), CFG)
     assert d.mode is Mode.NORMAL
     assert d.state.risk_off_calm_days == 0 and d.state.mode_since == SESSION
-    assert d.cash_target == 0.15 and d.active_equity_scale == 1.0
+    assert d.cash_target == 0.15 and d.active_equity_scale == 1.0 and d.crypto_core_scale == 1.0
+
+
+def test_risk_off_nan_hmm_preserves_calm_days():
+    st = EngineState(mode=Mode.RISK_OFF, mode_since=date(2024, 2, 1), risk_off_calm_days=1)
+    # Missing HMM row (NaN) with normal stress_score preserves risk_off_calm_days == 1
+    d = set_mode(make_inp(hmm=float("nan"), score=0.5, state=st), CFG)
+    assert d.mode is Mode.RISK_OFF and d.state.risk_off_calm_days == 1
+    # Next valid calm day advances 1 -> 2 and exits to NORMAL
+    d2 = set_mode(make_inp(hmm=0.3, score=0.5, state=d.state), CFG)
+    assert d2.mode is Mode.NORMAL and d2.state.risk_off_calm_days == 0
+    # NaN HMM with high stress_score (> 2.0) still resets calm_days to 0
+    d3 = set_mode(make_inp(hmm=float("nan"), score=2.5, state=st), CFG)
+    assert d3.mode is Mode.RISK_OFF and d3.state.risk_off_calm_days == 0
 
 
 def test_risk_off_high_score_blocks_calm_streak():
@@ -200,6 +213,6 @@ def test_risk_off_beats_opportunity():
 
 
 def test_leaving_risk_off_does_not_enter_opportunity_same_cycle():
-    st = EngineState(mode=Mode.RISK_OFF, risk_off_calm_days=4)
+    st = EngineState(mode=Mode.RISK_OFF, risk_off_calm_days=CFG.modes.risk_off.exit_days - 1)
     d = set_mode(make_inp(hmm=0.1, cands=opp_cands(2), state=st), CFG)
     assert d.mode is Mode.NORMAL

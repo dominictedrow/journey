@@ -4,7 +4,28 @@
 
 ---
 
-## CURRENT CHECKPOINT: v40 / 2026-12-18 (Session 35 Complete, D-099 / EXP-029 — Fill-Rate Fixes + All 4 Cash/Equity Actions Shipped & `meta_learner@10` Activated)
+## CURRENT CHECKPOINT: v41 / 2026-12-23 (Session 36 Complete, D-100 — Live Profitability Audit, Active Swing Turnover, `crypto_core` Bleed Fix & `market_transformer@3` Quote-Mask / `q80` Upgrade)
+
+| | |
+|---|---|
+| **Phase** | **LIVE PROFITABILITY, TURNOVER & FILL-RATE FIX PACK COMPLETE (D-100):** Ran a 3-agent read-only audit across Dec 1–23 live paper telemetry and shipped fixes for every bottleneck holding back profit, order frequency, and fills: (1) **Execution & `market_transformer@3`:** Masked untrained constant-zero `quote`/`l2` columns (`mean=0, std=1`) in `BarContextScaler` so thin live Alpaca IEX spreads (`~620 bps`) no longer blow out limits (`INTU` `$268.18 → $277.69`), raised live `market_transformer.target_quantile: 0.70 → 0.80` (~97% Dec fill rate at `-18.9 bps` arrival slippage), and rounded `0.5 <= qty < 1.0` stop-bearing equity buys up to `1` whole share so `$250–$450` S&P 500 leaders always receive a broker stop. (2) **Rules, `crypto_core` protection & Active Swing turnover:** Fixed `sizing.py` `2c - 1` dead-zone (which zeroed `satellites`), fixed `_sleeve_drift()` to compare against effective cycle sleeve targets (stopping daily `REBAL_SLEEVE` dip-buys into `crypto_core`), cut `crypto_core` (`17.85% → 7.5%` + `0.5×` `< SMA200` and `risk_off` scaling) while shifting `+14%` NAV to active equities (`leaders 20%`, `standards 16.5%`, `satellites 8.4%`), aligned `min_c` (`0.490 / 0.486 / 0.483`), set Active Swing rotation/exits (`switching_hurdle: 0.008`, `min_hold_sessions: 2`, `time_limit_sessions: 15/10`, `risk_off.exit_days: 2`, `order_cap: 12`), backfilled empty `anchors` Tue–Fri, and preserved `risk_off_calm_days` on `NaN` HMM days. (3) **Daily `features` RAM & `delta_mlp` guard:** Bounded daily `load_fundamentals` lookback (4 yr pre-`bar_since`), chunked `pit.frame_asof` column-wise (`50k`/chunk, killing the `(1.65M, 7)` `MemoryError`), added `<50%` equity-feature coverage `NO TRADE` guard, and masked static/structural features (`history_days`, `amihud_*`, fundamentals) in `delta_mlp` with `±5×` robust-std clamping. Read-only simulation on live `12/22` scores confirmed exit `risk_off → normal`, `$1,355` `< SMA200` crypto trim, and `$3,461` deployed across 9 single-stock equities (`COR`, `CL`, `SNA`, `COF`, `BSX`, `PGR`, `CVX`, `INTU`, `FSLR`). |
+| **Last session** | S36 ([handoff](docs/handoffs/2026-12-23_s36_audit_fixes_and_active_swing.md)) |
+| **DB / Live** | Migrations through **018**. Scheduler restarted (`\quant_trader\scheduler`). **Active paper slots (10 / 10 trained, 0 stubs):** `svm_relevance@1`, `llm_news@2`, `delta_mlp@1`, `vote_mlp@4`, `vote_cnn1@6`, `vote_cnn2@7`, `vote_transformer@4`, `vote_polymarket@4`, `meta_learner@10`, `market_transformer@3`. |
+| **Git** | Committed and pushed to `origin/vibe/quant_trader` (`ruff check .` clean, `253/253` + `14/14` targeted pytest suites green). |
+
+### Next exact task
+1. **Monitor Wednesday `2026-12-23` 18:30 ET `rules_daily` & Thursday `2026-12-24` (early-close) `exec_place`:** Confirm `risk_off → normal` transition, `< SMA200` `crypto_core` trim, multi-tier single-stock equity deployment (`anchors`, `leaders`, `standards`, `satellites`), high `q80` fill rate, and whole-share broker stops armed on every active equity fill.
+2. **Next model quality pass (when ready):** Audit/retrain inverted crypto vote heads (`vote_cnn1@6`, `vote_polymarket@4`, `vote_transformer@4`) while leaning on strong equity leaders (`vote_mlp@4`, `vote_polymarket@4`).
+3. **Operational carry-overs:** Market-hours (`10:00–15:15 ET`) `$1` live smoke test (`QT_LIVE_SMOKE=1 python -m pytest tests/test_live_smoke.py -s`); confirm first `exec_preopen` with single-stock equity holdings (`D-075`).
+
+### Open questions for Dom
+- [ ] Carried: BTC held at 10.0% by the order breaker; a fractional backtest variant; crypto volume source
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v40 / 2026-12-18 (Session 35 Complete, D-099 / EXP-029 — Fill-Rate Fixes + All 4 Cash/Equity Actions Shipped & `meta_learner@10` Activated)
 
 | | |
 |---|---|
