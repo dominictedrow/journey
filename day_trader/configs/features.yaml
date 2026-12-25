@@ -1,0 +1,54 @@
+book_adapter:
+  event_ring_len: 128
+  lob_seq_len: 128
+  lob_levels: 10
+  wall_levels_per_side: 5
+  vcrb_bin_ticks: 1
+  vcrb_decay_halflife_min: 30.0
+  tick_size_es: 0.25
+  slow_stat_dim: 12
+
+stationarity:
+  tffd_d_grid: [0.15, 0.25, 0.35, 0.45, 0.55, 0.65]
+  tffd_adf_pval: 0.05
+  tffd_weight_thresh: 0.001
+  tffd_max_lags: 64
+  diurnal_sessions: 21
+  diurnal_slots: 390
+  diurnal_bipower_clip_sigma: 3.0
+  modwt_wavelet: "db4"
+  modwt_levels: 4
+
+geometry_entropy:
+  fdispen_window: 30
+  fdispen_classes: 6
+  fdispen_emb_dim: 2
+  rsig_window: 15
+  rsig_channels: 4
+  hy_window: 30
+  bures_window: 30
+  bures_sectors: 11
+  bures_ridge: 0.0001
+
+sp_complex:
+  basis_ema_halflife_min: 15
+  vix1d_freeze_hour_et: 15
+  vix1d_stale_identical_bars: 3
+  fcix_window_min: 15
+  letf_leverage_pairs:
+    - [3.0, 1.0]
+    - [-3.0, 1.0]
+    - [2.0, 1.0]
+    - [-2.0, 1.0]
+  macro_release_times_et: ["08:30", "10:00", "14:00"]
+  fredformer_channels: 36
+  fredformer_seq_len: 128
+  candle_feature_dim: 48
+
+labels:
+  horizon_min: 15
+  pt_vol_mult: 1.5
+  sl_vol_mult: 1.0
+  min_barrier_ticks: 3
+  stoikov_levels: 3
+  vol_ewma_span_min: 30

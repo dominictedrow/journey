@@ -1,0 +1,44 @@
+db:
+  host: "127.0.0.1"
+  port: 54320
+  backup_port: 54321
+  name: "quant_trader"
+  schema: "dt"
+  pm_schema: "public"
+  connect_timeout_s: 5
+
+calendar:
+  exchange: "XNYS"
+  tz: "America/New_York"
+  rth_open_et: "09:30"
+  first_decision_et: "09:31"
+  rth_close_et: "16:00"
+  early_close_et: "13:00"
+  flat_by_et: "15:55"
+  early_flat_by_et: "12:55"
+  moc_cutoff_et: "15:50"
+
+tier_b_databento:
+  dataset: "GLBX.MDP3"
+  root_symbols: ["ES", "MES"]
+  mbo_ring_len: 128
+  mbp_levels: 10
+  raw_dir: "data/databento"
+  roll_volume_crossover_sessions: 2
+
+tier_c_free:
+  alpaca:
+    data_url: "https://data.alpaca.markets"
+    ws_iex_url: "wss://stream.data.alpaca.markets/v2/iex"
+    hist_feed: "sip"
+    live_feed: "iex"
+    recent_guard_min: 16
+    start_date: "2016-01-04"
+    etfs: ["SPY", "IVV", "VOO", "RSP", "TLT", "IEF", "HYG", "FXY"]
+    constituent_count: 500
+    page_limit: 10000
+  yahoo:
+    symbols: ["ES=F", "MES=F", "ZN=F", "ZT=F", "6J=F", "^VIX", "^VIX1D", "^VIX9D"]
+    interval: "1m"
+    poll_timeout_s: 10.0
+    basis_ratio_spy_to_es: 10.0

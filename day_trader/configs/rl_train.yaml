@@ -1,0 +1,44 @@
+contracts:
+  MES:
+    point_value_usd: 5.0
+    tick_size: 0.25
+    tick_value_usd: 1.25
+    exchange_fee_per_side_usd: 0.35
+    initial_margin_usd: 1500.0
+  ES:
+    point_value_usd: 50.0
+    tick_size: 0.25
+    tick_value_usd: 12.50
+    exchange_fee_per_side_usd: 1.40
+    initial_margin_usd: 15000.0
+
+sim:
+  default_symbol: "MES"
+  initial_cash_usd: 25000.0
+  wire_latency_bars: 1
+  queue_ahead_fraction: 0.65
+  adverse_selection_ticks: 0.50
+  marketable_slippage_ticks: 0.25
+
+iql:
+  expectile_tau: 0.70
+  beta_advantage: 3.0
+  discount_gamma: 0.99
+  lr: 0.0003
+  batch_size: 64
+  epochs: 10
+
+iqn_cvar_ppo:
+  num_quantiles: 32
+  cvar_alpha: 0.05
+  lambda_cvar: 0.50
+  evt_threshold_quantile: 0.10
+  evt_min_exceedances: 16
+  clip_eps: 0.20
+  gae_lambda: 0.95
+  discount_gamma: 0.99
+  entropy_coef: 0.01
+  value_coef: 0.50
+  lr: 0.0001
+  ppo_epochs: 4
+  max_grad_norm: 1.0

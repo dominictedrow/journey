@@ -24,12 +24,30 @@ logs/*
 !logs/.gitkeep
 reports/*
 !reports/.gitkeep
+portfolio_manager/data/*
+!portfolio_manager/data/.gitkeep
+portfolio_manager/models/*
+!portfolio_manager/models/.gitkeep
+portfolio_manager/logs/*
+!portfolio_manager/logs/.gitkeep
+portfolio_manager/reports/*
+!portfolio_manager/reports/.gitkeep
+day_trader/data/*
+!day_trader/data/.gitkeep
+day_trader/models/*
+!day_trader/models/.gitkeep
+day_trader/logs/*
+!day_trader/logs/.gitkeep
+day_trader/reports/*
+!day_trader/reports/.gitkeep
 *.parquet
 *.dump
 *.sqlite
 *.pt
 *.ckpt
 *.safetensors
+*.dbn
+*.dbn.zst
 
 # notebooks
 .ipynb_checkpoints/
@@ -37,6 +55,8 @@ reports/*
 # dashboard frontend
 dashboard/node_modules/
 dashboard/dist/
+portfolio_manager/dashboard/node_modules/
+portfolio_manager/dashboard/dist/
 *.tsbuildinfo
 
 # os / editor

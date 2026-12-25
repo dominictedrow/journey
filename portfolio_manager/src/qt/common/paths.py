@@ -10,13 +10,28 @@ def _find_root() -> Path:
     override = os.environ.get("QT_HOME")
     if override:
         return Path(override).resolve()
-    # src/qt/common/paths.py -> parents[3] is the repo root
+    # src/qt/common/paths.py -> parents[3] is the package root (portfolio_manager/)
     return Path(__file__).resolve().parents[3]
 
 
+def _find_monorepo_root(repo_root: Path) -> Path:
+    if (repo_root / "docker-compose.yml").exists() or (repo_root / ".env").exists():
+        return repo_root
+    parent = repo_root.parent
+    if (parent / "docker-compose.yml").exists() or (parent / ".env").exists():
+        return parent
+    return repo_root
+
+
 REPO_ROOT: Path = _find_root()
+MONOREPO_ROOT: Path = _find_monorepo_root(REPO_ROOT)
 CONFIG_DIR: Path = REPO_ROOT / "configs"
-ENV_FILE: Path = REPO_ROOT / ".env"
+ENV_FILE: Path = (
+    REPO_ROOT / ".env" if (REPO_ROOT / ".env").exists() else MONOREPO_ROOT / ".env"
+)
+COMPOSE_DIR: Path = (
+    REPO_ROOT if (REPO_ROOT / "docker-compose.yml").exists() else MONOREPO_ROOT
+)
 MIGRATIONS_DIR: Path = REPO_ROOT / "src" / "qt" / "db" / "migrations"
 
 

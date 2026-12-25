@@ -1,0 +1,100 @@
+oof:
+  n_splits: 5
+  purge_minutes: 30
+  embargo_minutes: 60
+  min_train_sessions: 5
+
+mbo_fusion:
+  event_vocab_size: 8
+  event_cont_dim: 5
+  slow_dim: 12
+  d_model: 32
+  n_heads: 4
+  n_layers: 2
+  latent_dim: 32
+  dropout: 0.1
+
+tlob:
+  seq_len: 128
+  feat_dim: 40
+  d_model: 64
+  n_heads: 4
+  n_layers: 2
+  latent_dim: 64
+  dropout: 0.1
+
+deltalag:
+  max_stocks: 500
+  lookback_bars: 24
+  stock_feat_dim: 10
+  max_lag: 8
+  top_k_leaders: 10
+  d_model: 32
+  latent_dim: 32
+  dropout: 0.1
+
+fredformer:
+  seq_len: 128
+  in_channels: 36
+  horizon: 15
+  d_model: 64
+  n_heads: 4
+  n_layers: 2
+  nystrom_landmarks: 16
+  latent_dim: 64
+  dropout: 0.1
+
+sundial_flow:
+  seq_len: 128
+  patch_len: 8
+  in_channels: 16
+  horizon: 15
+  d_model: 64
+  n_heads: 4
+  n_layers: 2
+  num_paths: 100
+  euler_steps: 8
+  bracket_grid_ticks:
+    - [4, 6]
+    - [6, 10]
+    - [8, 14]
+    - [12, 20]
+  latent_dim: 64
+
+cgcma:
+  bar_seq_len: 32
+  bar_feat_dim: 24
+  news_emb_dim: 64
+  max_events: 8
+  dedup_cosine_thresh: 0.92
+  horizon: 15
+  d_model: 32
+  n_heads: 4
+  latent_dim: 32
+
+macro_regime:
+  num_regimes: 6
+  state_dim: 24
+  hidden_dim: 64
+  memory_capacity: 10000
+  memory_key_dim: 32
+  top_k_neighbors: 16
+  latent_dim: 32
+
+graphormer:
+  past_candles: 60
+  wall_nodes_per_side: 5
+  specialist_nodes: 8
+  candle_feat_dim: 48
+  wall_feat_dim: 8
+  portfolio_feat_dim: 7
+  d_model: 128
+  n_heads: 8
+  n_layers: 4
+  max_spatial_dist: 16
+  skip_strides: [5, 15]
+  num_modes: 6
+  max_contracts: 5
+  max_limit_offset_ticks: 4
+  num_brackets: 4
+  dropout: 0.1

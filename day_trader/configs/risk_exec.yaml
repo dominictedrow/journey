@@ -1,0 +1,31 @@
+paper_lock:
+  execution_mode: "PAPER_SIM_ONLY"
+  alpaca_paper_url: "https://paper-api.alpaca.markets"
+  required_key_prefix: "PK"
+  required_account_prefix: "PA"
+  default_contract: "MES"
+  mirror_spy_shadow: false
+
+freshness:
+  max_quote_age_s: 30.0
+  max_bar_age_s: 95.0
+  scod_mahalanobis_max: 6.0
+
+cbf_qp:
+  max_contracts: 5
+  max_daily_loss_usd: 500.0
+  soft_drawdown_start_frac: 0.50
+  cbf_gamma: 0.35
+  no_trade_band_min_edge_usd: 2.50
+  ellipsoid_pos_weight: 1.0
+  ellipsoid_churn_weight: 1.5
+  flat_by_et: "15:55"
+  early_flat_by_et: "12:55"
+
+validation:
+  cpcv_groups: 6
+  cpcv_test_groups: 2
+  purge_minutes: 30
+  embargo_minutes: 60
+  dsr_confidence: 0.95
+  ras_delta: 0.05

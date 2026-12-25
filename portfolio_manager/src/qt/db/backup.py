@@ -30,7 +30,7 @@ from psycopg import sql
 from qt.common import alerts
 from qt.common.calendar import ET
 from qt.common.config import Settings
-from qt.common.paths import REPO_ROOT, repo_path
+from qt.common.paths import COMPOSE_DIR, repo_path
 from qt.db import conn as dbconn
 
 log = logging.getLogger("qt.backup")
@@ -64,7 +64,7 @@ def _compose(
         kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     return subprocess.run(
         args,
-        cwd=REPO_ROOT,
+        cwd=COMPOSE_DIR,
         stdin=stdin,
         stdout=stdout,
         stderr=subprocess.PIPE,

@@ -4,7 +4,28 @@
 
 ---
 
-## CURRENT CHECKPOINT: v41 / 2026-12-23 (Session 36 Complete, D-100 — Live Profitability Audit, Active Swing Turnover, `crypto_core` Bleed Fix & `market_transformer@3` Quote-Mask / `q80` Upgrade)
+## CURRENT CHECKPOINT: v42 / 2026-12-24 (Session 37 Complete, D-101 — Monorepo Encapsulation `portfolio_manager/` & Full S&P 500 `day_trader/` 7-Specialist + 79-Node Graphormer + IQN-CVaR-PPO + CBF-QP Pipeline Built)
+
+| | |
+|---|---|
+| **Phase** | **MONOREPO ENCAPSULATION (`portfolio_manager/`) & FULL S&P 500 `day_trader/` PIPELINE BUILD COMPLETE (D-101):** (1) **Zero-Downtime `portfolio_manager/` Cutover:** Encapsulated the live 10/10 swing/portfolio system into `portfolio_manager/` (`git mv`, root `.env` & `docker-compose.yml` resolution in `paths.py` and `backup.py`, editable reinstall in conda `ai`, `\quant_trader\scheduler` repointed & `Running`, `verify_setup.py` and `67/67` core/path regression tests all green). (2) **Full `day_trader/` S&P 500 `ES`/`MES` 1-Minute Pipeline Built & Verified via 2 Parallel Gemini Neon Subagents:** Built isolated Postgres schema `dt.*` (`001_dt_schema.sql` applied on live TimescaleDB with append-only triggers) + read-only PIT bridge `dt.db.pm_bridge` (`released_at <= T` and `scored_at <= T` into `public.*`); Dual-Tier free data collectors & `book_adapter.py` (`Tier B` Databento `GLBX.MDP3` L3 `MBO`/`MBP-10`/`1m` + causal roll adjuster $\leftrightarrow$ `Tier C` free Alpaca 500-stock `1m` SIP / live IEX L1 ticks + Yahoo `1m` futures/`VIX1D` + decaying intraday `VCRB`/`PoC` liquidity walls); strictly causal feature & label engines (`T-FFD`, prior-session bipower diurnal U-shape, causal `db4` `MODWT`, `FDispEn`, `rSig` Lévy area, `HY`, `Bures-Wasserstein` velocity & Absorption Ratio, `ES-SPY` basis, unfrozen `VIX1D` + `15:00 ET` freeze flag, `FCIX` dispersion, `LETF` EOD demand, Stoikov micro-price, `15:55 ET`-capped Triple-Barrier Labels); all **7 upstream specialists** (`#1 MBOFusion`, `#2 TLOB`, `#3 DeltaLag`, `#6 FredFormer`, `#8 Sundial/TimeFlow` 100-path ODE barrier odds, `#9 CGCMA` lag-gated news + null sink, `#10 MacroHFT` 6-regime FiLM + 10k crash memory) + Purged Walk-Forward OOF engine; **79-node `GrandOrderGenGraphormer`** (61 causal candles with `5m`/`15m` skip edges + 10 asymmetrically masked live Bid/Ask wall nodes + 8 typed specialist/portfolio feedback nodes + Full Order Ticket heads + 32-quantile `IQN` critic); `QueueReactiveFuturesEnv` + Stage 1 Offline `IQL` $\to$ Stage 2 `IQN-CVaR-PPO` (`EVT-GPD` tail critic); Ledoit-Wolf/Mahalanobis `ScodFeedGate` + sub-ms closed-form KKT `CbfQpSafetyShield` + hard paper-locked `PaperOrderExecutor` (`PAPER_SIM_ONLY`, `MES` default); `PanelCpcv(6, 2)`, `autocorrelated_dsr`, `rademacher_anti_serum`, and 1-minute orchestrator `DayTraderEnsemble` (`47/47` `day_trader` pytest green, `ruff` 0 errors, CUDA + `pm_bridge=True` CLI smoke verified). |
+| **Last session** | S37 ([handoff](docs/handoffs/2026-12-24_s37_monorepo_and_day_trader_build.md)) |
+| **DB / Live** | `public` migrations through **018**; `dt` migrations through **001**. Scheduler running (`\quant_trader\scheduler` -> `portfolio_manager/`). **`portfolio_manager` active paper slots (10 / 10 trained, 0 stubs).** **`day_trader` modules:** 7 specialists + 79-node Graphormer + CBF-QP paper engine verified on RTX 5070 CUDA. |
+| **Git** | Committed and pushed to `origin/vibe/quant_trader` (`ruff check day_trader portfolio_manager` clean, `47/47` `day_trader` + `67/67` `portfolio_manager` pytest green). |
+
+### Next exact task
+1. **`day_trader` historical backfill & `EXP-030` training:** Backfill `Tier C` (`AlpacaSipCollector` 500-stock + ETF `1m` SIP & `YahooIntradayPoller` `1m` futures/`VIX1D`) + optional `Tier B` Databento \$125-credit `GLBX.MDP3` `ES`/`MES` archives, generate purged out-of-fold specialist predictions (`dt.models.oof`), train Stage 1 `IQL` $\to$ Stage 2 `IQN-CVaR-PPO`, and evaluate across `Panel CPCV(6, 2)`, `Autocorrelated DSR`, and `RAS`.
+2. **`portfolio_manager` operational monitoring:** Monitor Active Swing single-stock fills and whole-share broker stops (`D-100`).
+
+### Open questions for Dom
+- [ ] Ready to kick off the first `day_trader` historical `1m` backfill + `EXP-030` specialist OOF / `Graphormer` RL training run?
+- [ ] Carried (`portfolio_manager`): BTC held at 10.0% by the order breaker; a fractional backtest variant; crypto volume source
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v41 / 2026-12-23 (Session 36 Complete, D-100 — Live Profitability Audit, Active Swing Turnover, `crypto_core` Bleed Fix & `market_transformer@3` Quote-Mask / `q80` Upgrade)
 
 | | |
 |---|---|
