@@ -24,14 +24,20 @@ logs/*
 !logs/.gitkeep
 reports/*
 !reports/.gitkeep
-portfolio_manager/data/*
-!portfolio_manager/data/.gitkeep
-portfolio_manager/models/*
-!portfolio_manager/models/.gitkeep
-portfolio_manager/logs/*
-!portfolio_manager/logs/.gitkeep
-portfolio_manager/reports/*
-!portfolio_manager/reports/.gitkeep
+portfolio_manager/v1/data/*
+!portfolio_manager/v1/data/.gitkeep
+portfolio_manager/v1/models/*
+!portfolio_manager/v1/models/.gitkeep
+portfolio_manager/v1/logs/*
+!portfolio_manager/v1/logs/.gitkeep
+portfolio_manager/v1/reports/*
+!portfolio_manager/v1/reports/.gitkeep
+portfolio_manager/v2/data/*
+!portfolio_manager/v2/data/.gitkeep
+portfolio_manager/v2/models/*
+!portfolio_manager/v2/models/.gitkeep
+portfolio_manager/v2/logs/*
+!portfolio_manager/v2/logs/.gitkeep
 day_trader/data/*
 !day_trader/data/.gitkeep
 day_trader/models/*
@@ -55,8 +61,8 @@ day_trader/reports/*
 # dashboard frontend
 dashboard/node_modules/
 dashboard/dist/
-portfolio_manager/dashboard/node_modules/
-portfolio_manager/dashboard/dist/
+portfolio_manager/v1/dashboard/node_modules/
+portfolio_manager/v1/dashboard/dist/
 *.tsbuildinfo
 
 # os / editor

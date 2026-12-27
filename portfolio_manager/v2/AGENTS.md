@@ -1,0 +1,14 @@
+# Rules for every agent
+- Read docs/PLAN.md, section "Shared rules for every agent", before starting.
+- Edit only the files your task owns. If you need another file changed, stop and report it.
+- Never change contracts/ after the contracts-v1 tag.
+- Never train on real data unless reports/data_gate.json is signed.
+- Never sign the gate yourself. Only Dom's "OK to train" prompt allows it.
+- Never use the graphics cards before the gate is signed.
+- If you need Dom, log it in reports/waiting-for-dom.md and move to other work.
+- Never open the sealed test period.
+- Never open, print or commit .env. Scripts load keys from it. Use paper trading keys only.
+- Join data on known_time, never on event_time.
+- Commit as the repo owner only. Add no co-author lines.
+- If something is missing or fails, say so plainly. Never invent data or results.
+- Finish with a report in reports/<task-id>.md: what you built, test output, known gaps.

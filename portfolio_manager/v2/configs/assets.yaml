@@ -1,0 +1,107 @@
+# Frozen asset universe and reference symbols for Portfolio Manager v2 (Wave 0)
+
+benchmarks:
+  sp500: SPY
+
+international_etfs:
+  china: MCHI
+  japan: EWJ
+  eu: VGK
+  uk: EWU
+  germany: EWG
+  india: INDA
+  south_korea: EWY
+  canada: EWC
+  taiwan: EWT
+
+sector_etfs:
+  technology: XLK
+  financials: XLF
+  health_care: XLV
+  consumer_discretionary: XLY
+  communication_services: XLC
+  industrials: XLI
+  consumer_staples: XLP
+  energy: XLE
+  utilities: XLU
+  real_estate: XLRE
+  materials: XLB
+
+crypto_core:
+  - BTC/USD
+  - ETH/USD
+  - SOL/USD
+
+crypto_alts_candidates:
+  - AVAX/USD
+  - LINK/USD
+  - UNI/USD
+  - AAVE/USD
+  - LTC/USD
+  - BCH/USD
+  - DOGE/USD
+  - DOT/USD
+  - XRP/USD
+  - ADA/USD
+
+commodities:
+  gold: XAUUSD
+  silver: XAGUSD
+  oil: USOIL
+  copper: COPPER
+  coffee: COFFEE
+  sugar: SUGAR
+
+fat_caps:
+  - NVDA
+  - GOOGL
+  - META
+  - AVGO
+  - AMZN
+  - MSFT
+  - TSLA
+  - AAPL
+  - MU
+  - AMD
+
+dat_stocks:
+  - MSTR
+  - COIN
+  - MARA
+  - RIOT
+  - CLSK
+
+gdp_economies:
+  - CN
+  - JP
+  - EU
+  - UK
+  - DE
+  - IN
+  - KR
+  - CA
+  - US
+  - TW
+
+macro_series_fields:
+  - dxy
+  - move_index
+  - sofr
+  - us_cpi_yoy
+  - us_unemployment
+  - us_gdp_qoq
+  - us_real_estate
+  - us_10y_yield
+  - us_2y_yield
+  - fed_funds_rate
+  - global_liquidity
+  - aaii_bull_bear
+  - fear_greed_index
+  - cftc_sp500_net_pos
+  - cftc_btc_net_pos
+  - crypto_etf_net_flow
+  - foreign_cb_rate
+  - foreign_cb_sentiment
+  - world_industrial_production
+  - consumer_sentiment_umich
+  - fomc_tone

@@ -1,0 +1,62 @@
+# Trading rules and placeholder defaults for Portfolio Manager v2 (Wave 0)
+# Every threshold lives in YAML; agents use these placeholder values until Wave 3+ tuning.
+
+schedule:
+  cadence_days: 2
+  calendar: XNYS
+  timezone_storage: UTC
+  timezone_display: America/New_York
+
+holding:
+  min_calendar_days: 2
+  typical_calendar_days: 6
+  max_calendar_days: 14
+  equity_horizon_trading_days: 5
+  crypto_horizon_calendar_days: 7
+  equity_long_horizon_trading_days: 10
+  crypto_long_horizon_calendar_days: 14
+  cancel_leftover_exits_before_day14_close: true
+
+direction:
+  equities_allow_long: true
+  equities_allow_short: true
+  crypto_allow_long: true
+  crypto_allow_short: false
+
+shorts:
+  min_account_equity_usd: 2000.0
+  require_alpaca_easy_to_borrow: true
+  max_single_short_nav_frac: 0.03
+
+filters:
+  skip_if_already_held: true
+  skip_on_ranker_chart_disagreement: true
+  min_alt_coin_history_years: 3
+
+decider:
+  move_cutoff_vol_units: 0.25
+  on_none_action: no_new_trades_keep_open
+
+alt_coins:
+  unlock_crypto_risk_top_percentile: 0.40  # top 40% (i.e. >= 60th percentile)
+
+starting_exit_levels:
+  take_profit_daily_vol_mult: 2.8
+  stop_loss_daily_vol_mult: 1.4
+
+validation:
+  default_purge_gap_trading_days: 10
+  x1_purge_gap_trading_days: 20
+  sealed_test_min_months: 6
+  direction_accuracy_leak_alarm: 0.60
+
+broker:
+  mode: paper_only
+  alpaca_paper_base_url: "https://paper-api.alpaca.markets"
+  required_key_prefix: "PK"
+  required_account_prefix: "PA"
+  live_trading_enabled: false
+
+storage:
+  max_single_download_gb: 20.0
+  min_free_disk_gb: 50.0

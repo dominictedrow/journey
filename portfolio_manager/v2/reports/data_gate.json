@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "signed_by": null,
+  "signed_date": null,
+  "approved_mode": null,
+  "choices": {
+    "stock_order_books": "PENDING_DOM_DECISION (paid_depth | free_top_of_book)",
+    "earnings_estimates": "PENDING_DOM_DECISION (wait_for_estimates | actuals_only)"
+  },
+  "datasets": {
+    "stock_and_etf_candles": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D1"},
+    "crypto_candles": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D3"},
+    "commodity_candles": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D5"},
+    "news": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D6, D7"},
+    "relevance_labels": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "C7"},
+    "fomc_and_us_macro": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D7, D8"},
+    "foreign_rates_and_gdp": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D9"},
+    "sentiment_positioning_move": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D10"},
+    "etf_positioning": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D10"},
+    "earnings": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D11"},
+    "sp500_membership_and_sectors": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D12"},
+    "order_books": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D2, D4"},
+    "labels": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "C6"}
+  }
+}
