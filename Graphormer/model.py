@@ -3,9 +3,11 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 import torch.nn.functional as F
+import pandas as pd
 import matplotlib as plt
 import matplotlib.pyplot as plt
 from dataclasses import dataclass
+from data_load import preprocess
 
 
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
@@ -43,24 +45,22 @@ class GraphAttention(nn.Module):
         self.space = nn.Embedding(cfg.n_paths, cfg.n_heads)
     
     def SpaceEncode(self, x):
-        b = 0
+        b = self.space(x)
+        b = torch.where(b!=1, b, cfg.connect_val)
         return b
     def CentralDegree(self, x):
         x = x + self.central(x)
         return x
-    def EdgeEncoding(self, x):
-        #Need to get the shortest path connecting one node to another for all nodes paths will be a tensor   
-        
+    def EdgeEncoding(self, x):   
         c = self.edge(x)
-        N = 0
         return c
     def forward(self, x):
-        h = x + self.CentralDegree(x)
+        h = x + self.CentralDegree(x[0][1]) #This indexes into the first matrix which is the node feature and then gets the degree row
         Q = self.qw(h)
         K = self.kw(h)
         V = self.vw(h)
         h = (torch.matmul(Q,torch.transpose(K)))/(torch.sqrt(cfg.n_heads))
-        h = h + self.EdgeEncoding(x) + self.SpaceEncode(x)
+        h = h + self.EdgeEncoding(x) + self.SpaceEncode(x[2])
         h = F.softmax(h, dim=1)
         return torch.matmul(h, torch.transpose(V)), K, V
 
@@ -83,8 +83,10 @@ class GBlock(nn.Module):
 
 
 
-
-
+if cfg.inference:
+    testX, testY = preprocess(cfg)
+else:
+    trainX, trainY, valX, valY = preprocess(cfg)
 
 
 
@@ -95,21 +97,10 @@ class Graphormer(nn.Module):
 
 '''
 TO-DO LIST:
--Create data loading function with rdkit that correctly normalizes graph nodes for the graphormer 
-    - There's a lot of things that go into that
 -Disect Attention down and create custom Graphormer attention block
 -Figure out how to make multi-head
 -Figure out how to manually add dropout rate
 -Complete Encoder
 -Build out decoder that should output 2 smile strings based on the input string
 -Build inference engine
-
 '''
-
-
-
-
-
-
-
-
