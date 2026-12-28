@@ -1,0 +1,13 @@
+.DS_Store
+._*
+.claude/
+.ipynb_checkpoints/
+__pycache__/
+*.pyc
+
+# USPTO-50K and other datasets (downloaded, not tracked)
+Graphormer/data/
+
+# tool caches (.gstack holds a browser profile with cookies)
+.gstack/
+.impeccable/
