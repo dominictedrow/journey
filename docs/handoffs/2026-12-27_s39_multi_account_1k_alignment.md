@@ -2,7 +2,7 @@
 
 **Phase:** Multi-Pipeline Paper Infrastructure (`portfolio_manager/v1`, `portfolio_manager/v2`, `day_trader`), `v2` Data Gate Remediation (`13/13 PASS`), `v1` Historical OOF Simulation (`EXP-031`), and `day_trader` Dual-GPU Training (`EXP-030`) (`D-103`, `D-104`)
 **Session goal:** (1) Isolate `v1`, `v2`, and `day_trader` onto three separate `\$1,000` Alpaca paper accounts and reactivate `v1` unattended for a 1-month benchmark; (2) run a `2021–2025` (`1,233`-session) out-of-fold historical simulation of `portfolio_manager/v1` (`EXP-031`); (3) remediate all 8 failing `portfolio_manager/v2` Data Gate datasets to `13 / 13 PASS` (keeping `data_gate.json` unsigned until Dom says `"OK to train"`); (4) backfill Option B `1m` data and run dual-GPU (`cuda:0` + `cuda:1`) training on `day_trader` (`EXP-030`); and (5) commit and push everything on `vibe/quant_trader`.
-**Outcome:** ✅ `v1` live + `EXP-031` complete; `v2` `13/13 PASS` (`349/349` pytest green, unsigned); `day_trader` `EXP-030` Phases 1–4 complete (`65.96M` `1m` bars + all 7/7 dual-GPU OOF specialists trained; Phases 5–6 ~4 min ready on retry after 60s prompt timeout); committed & pushed to `origin/vibe/quant_trader`.
+**Outcome:** ✅ `v1` live + `EXP-031` complete; `v2` `13/13 PASS` (`349/349` pytest green, unsigned); `day_trader` `EXP-030` Phases 1–6 complete (`65.96M` `1m` bars, all 7 dual-GPU OOF specialists + 2-seed `Graphormer` RL + untouched Q4-2026 OOS evaluation -> `REJECT`, `51/51` pytest green, `ruff` 0 errors); all committed & pushed to `origin/vibe/quant_trader`.
 
 ## What was done
 - **Three Isolated `\$1,000` Alpaca Paper Accounts & `portfolio_manager/v1` Unattended Reactivation (`D-103`):**
@@ -26,7 +26,9 @@
   - Junctioned `day_trader/{data,models}` to `D:\quant_pipeline\day_trader\{data,models}`, pre-registered `experiments/EXP-030_day_trader_hybrid_5y_1y_spy_1k/design.md`, and backfilled **`65,956,640` `1m` bars** (`12,080,449` 5-year `21`-ETF `1m` SIP + `53,843,121` 2026 `529`-stock SPX `1m` SIP + `33,070` Yahoo `1m` futures/`VIX`, plus `4.22M` rows in `dt.raw_*_1m`).
   - Built causal `data/processed_exp030/` tensor cache (`1,250` sessions, `479,270` RTH `1m` bars, `41,307` PIT news/digest events; zero-lookahead future-perturbation test passed, `51/51` `day_trader` pytest green).
   - Completed **Phase 4 Dual-GPU (`cuda:0` RTX 5070 + `cuda:1` RTX 5060) Purged Walk-Forward OOF training for all 7/7 specialists** (`302,890` `is_oof=True` bars + `22,740` frozen-dev OOS bars): `deltalag` OOF IC **`+0.0130` (`t=+7.15`)**, `fredformer` OOF IC **`+0.0070` (`t=+3.83`)** / OOS IC **`+0.0210`**, `mbo_fusion` OOS IC **`+0.0349`**, `macro_regime` OOS IC **`+0.0198`**, `tlob` OOS IC **`+0.0096`**, `sundial_flow` OOF IC `+0.0015`.
-  - Fixed rectified-noise bias in `rl_trainer.py` (`_signed_net_15m_edge_usd` + `20x` RL reward scaling) before `2026-10-01..2026-12-24` OOS was ever touched (`0` OOS touches); paused cleanly before the ~4-minute Phase 5–6 `--skip-specialists` run when an unsandboxed command prompt timed out after 60s.
+  - Completed **Phase 5 Dual-GPU 79-Node `GrandOrderGenGraphormer` (`Stage 1 IQL -> Stage 2 IQN-CVaR-PPO`, `cuda:0` seed `42` + `cuda:1` seed `137`)** on `254,380` OOF bars (`<= 2026-03-31`) + `48,510` purged pre-holdout OOF val bars (`2026-04-01..2026-09-30`), and **Phase 6 Strict Untouched OOS Evaluation (`2026-10-01..2026-12-24`, `60` sessions, `22,740` bars)**:
+    - **OOS (`1x` / `2x` / `3x` costs):** `\$0.00` PnL (`0.00%` return, `0.00%` MDD, `0` fills, `42` candidate entries suppressed by `CbfQpSafetyShield` `\$0.12` flat hurdle, `100.0%` `60/60` flat by `15:55 ET` / `12:55 ET`) vs Q4 2026 intraday `1.50`-sh `SPY` buy-and-hold `-\$84.81` (`-8.48%`, `15.32%` MDD).
+    - **Multiple-Testing:** `Panel CPCV(6, 2)` `PBO = 0.4000` (`< 0.50`), `Autocorrelated DSR = 0.0000`, `RAS = -0.023424` -> **Verdict: `REJECT`** (kept in `day_trader/models/exp030/`, not promoted to `models/active/`). Root causes documented in `experiments/EXP-030_day_trader_hybrid_5y_1y_spy_1k/results.md` (`1m` bar IC `~0.02–0.035` yields `~0.5–1.0 bps` = `\$0.04–\$0.09` < flat `\$0.12` CBF band, and `DeltaLag` saw only 9 months of 2026 500-stock `1m` bars).
 
 ## Files touched
 | File | Change |
@@ -39,7 +41,7 @@
 ## Tests
 - `portfolio_manager/v2`: `ruff check` **0 errors**; CPU-only `pytest` **`349 passed, 0 failed`**; `git diff contracts-v1 -- portfolio_manager/v2/contracts` empty; `is_gate_signed() == False`.
 - `portfolio_manager/v1`: `ruff check` **0 errors**; CPU-only `pytest` **`83 passed, 0 failed`**; `verify_setup.py` **ALL PASS**.
-- `day_trader`: `51 passed, 0 failed` in Phase 3–6 unit + zero-lookahead suite (`test_exp030_dataset_and_trainers.py`).
+- `day_trader`: `ruff check` **0 errors**; `51 passed, 0 failed` (`test_exp030_dataset_and_trainers.py` + full `day_trader/tests` suite).
 
 ## Decisions made (also in DECISIONS.md)
 - `D-103`: Multi-account `\$1,000` paper isolation (`PA3BKC...`, `PA3BRJ...`, `PA3A19...`) and `v1` unattended 1-month reactivation.
@@ -48,14 +50,14 @@
 ## State of the system
 - DB & Live `v1`: `qt_db` (`:54320`) & `qt_db_backup` (`:54321`) **Up**; `\quant_trader\scheduler` **Running** (`portfolio_manager/v1` unattended on `PA3BKC...` `\$1,000`).
 - `v2` Data Gate: **`13 / 13 PASS` — UNSIGNED / LOCKED** (`signed_by: null`; awaiting Dom's `"OK to train"`).
-- `day_trader` `EXP-030`: Phases 1–4 persisted on `D:\quant_pipeline\day_trader\` (`65.96M` `1m` bars + all 7 OOF specialists); Phases 5–6 (`--skip-specialists`, ~4 min) ready to run on Dom's `"retry"`.
-- Git: All code, tests, configs, reports, and docs committed and pushed to `origin/vibe/quant_trader` (zero `.env` secrets or raw data binaries staged).
+- `day_trader` `EXP-030`: Phases 1–6 complete (`REJECT`, kept in `day_trader/models/exp030/`, `models/active/` untouched; `65.96M` `1m` bars + causal cache + all 7 OOF specialists persisted on `D:\quant_pipeline\day_trader\`).
+- Git: All code, tests, configs, reports, `EXP-031`, and `EXP-030` `results.md` committed and pushed to `origin/vibe/quant_trader` (zero `.env` secrets or raw data binaries staged).
 
 ## Next exact task
-1. **Finish `day_trader` `EXP-030` Phases 5–6 (~4–5 min):** When Dom says `"retry"`, resume Carbon Subagent 3 (`train_pipeline.py --real --skip-specialists`) to run the 2-seed dual-GPU `GrandOrderGenGraphormer` `IQL -> IQN-CVaR-PPO` fit and untouched `2026-10-01..2026-12-24` OOS `Panel CPCV(6,2)` / `DSR` / `RAS` evaluation, and write `EXP-030/results.md`.
-2. **Unlock `portfolio_manager/v2` Wave 3 GPU Training (on Dom's `"OK to train"`):** Once Dom reviews `portfolio_manager/v2/reports/data_gate.json` (`13/13 PASS`) and says `"OK to train"`, sign `data_gate.json` and launch Wave 3 dual-GPU real-data training across the 21 `v2` models.
+1. **Unlock `portfolio_manager/v2` Wave 3 GPU Training (on Dom's `"OK to train"`):** Once Dom reviews `portfolio_manager/v2/reports/data_gate.json` (`13/13 PASS`) and says `"OK to train"`, sign `data_gate.json` and launch Wave 3 dual-GPU real-data training across the 21 `v2` models.
+2. **Next `day_trader` Iteration (`EXP-032` — Data & Bps-Hurdle Upgrade):** Backfill `2022–2025` 500-stock `1m` SIP shards onto `D:` (fixing `DeltaLag`'s 9-month 2026 regime overfit), accumulate sub-second `IexL1StreamParser` L1 / Tier B Databento L3 depth, and switch `CbfQpSafetyShield`'s `no_trade_band_min_edge` from flat `\$0.12` USD to basis points of active notional.
 3. **Leave `portfolio_manager/v1` unattended** for its 1-month live paper benchmark on `PA3BKC...` (`\$1,000`).
 
 ## Questions to ask Dom next session
-- Say **`"retry"`** whenever you want to run the final ~4-minute `day_trader` `EXP-030` Phase 5–6 `Graphormer` RL + OOS evaluation (`--skip-specialists`, reusing all 7 cached OOF specialists).
 - After reviewing `portfolio_manager/v2/reports/data_gate.json` (`13 / 13 PASS`), say **`"OK to train"`** whenever you want to sign the `v2` Data Gate and start Wave 3 GPU model training.
+- For `day_trader`'s next upgrade (`EXP-032`), want to backfill `2022–2025` 500-stock `1m` shards + bps-scaled CBF band first, or add Databento `Tier B` L3 depth alongside it?

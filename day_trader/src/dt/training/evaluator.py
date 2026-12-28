@@ -204,6 +204,17 @@ def evaluate_exp030_oos_and_cpcv(
         symbol=sym,
         cost_multiplier=2.0,
     )
+    oos_3x = evaluate_policy_on_episodes(
+        ensemble.graphormer,
+        cache,
+        packed_slots,
+        oos_eps,
+        cfg,
+        ensemble.executor.scod_gate,
+        device=device,
+        symbol=sym,
+        cost_multiplier=3.0,
+    )
     bh_1x = _evaluate_intraday_buy_hold_baseline(
         cache, oos_eps, cfg, symbol=sym, contracts=5, cost_multiplier=1.0
     )
@@ -377,6 +388,7 @@ def evaluate_exp030_oos_and_cpcv(
 
     clean_1x = {k: v for k, v in oos_1x.items() if k not in ("daily_returns", "bar_returns")}
     clean_2x = {k: v for k, v in oos_2x.items() if k not in ("daily_returns", "bar_returns")}
+    clean_3x = {k: v for k, v in oos_3x.items() if k not in ("daily_returns", "bar_returns")}
     clean_bh = {k: v for k, v in bh_1x.items() if k not in ("daily_returns", "bar_returns")}
 
     report = {
@@ -387,6 +399,7 @@ def evaluate_exp030_oos_and_cpcv(
         "oos_sessions_evaluated": int(len(oos_eps)),
         "oos_1x_costs": clean_1x,
         "oos_2x_costs": clean_2x,
+        "oos_3x_costs": clean_3x,
         "baseline_intraday_spy_bh_1x": clean_bh,
         "panel_cpcv": {
             "n_groups": eff_groups,

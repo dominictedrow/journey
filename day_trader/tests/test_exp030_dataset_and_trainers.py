@@ -413,6 +413,7 @@ def test_end_to_end_specialists_oof_rl_and_oos_evaluator(tmp_path: Path) -> None
     assert report["verdict"] in ("RETAIN", "REJECT", "INCONCLUSIVE")
     assert report["oos_1x_costs"]["flatten_compliance_pct"] == 100.0
     assert report["oos_2x_costs"]["flatten_compliance_pct"] == 100.0
+    assert report["oos_3x_costs"]["flatten_compliance_pct"] == 100.0
     assert report["panel_cpcv"]["n_splits"] == 15
     assert 0.0 <= report["panel_cpcv"]["pbo"] <= 1.0
     assert 0.0 <= report["dsr"]["dsr_probability"] <= 1.0

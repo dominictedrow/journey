@@ -42,7 +42,6 @@ from dt.rl.iqn_cvar_ppo import IqnCvarPpoTrainer, RolloutBatch
 from dt.sim.futures_env import QueueReactiveFuturesEnv, SimBar
 from dt.training.dataset import IntradayDatasetCache
 
-
 _RL_REWARD_SCALE: float = 20.0
 
 
