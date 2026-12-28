@@ -21,7 +21,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import torch
@@ -30,7 +30,15 @@ import torch.nn.functional as F
 from torch.distributions import Categorical
 
 from dt.common.calendar import IntradaySessionCalendar
-from dt.common.config import ContractSpecCfg, DtSettings, IqnCvarPpoCfg, SimCfg, load_settings
+from dt.common.config import (
+    ContractSpecCfg,
+    DtSettings,
+    Exp030BackfillCfg,
+    Exp032BackfillCfg,
+    IqnCvarPpoCfg,
+    SimCfg,
+    load_settings,
+)
 from dt.common.paths import dt_path
 from dt.common.schemas import OrderMode, OrderTicket, PortfolioFeedbackState
 from dt.execution.cbf_qp import CbfQpSafetyShield
@@ -178,31 +186,47 @@ def _vectorized_scod_allow_mask(
     return {int(g): bool(ok) for g, ok in zip(indices, allow, strict=True)}
 
 
-def _signed_net_15m_edge_usd(
+def compute_signed_gross_15m_edge_usd(
     mode_idx: int,
     contracts_idx: int,
     fwd_ret_15: float,
     mid_px: float,
     spec: ContractSpecCfg,
-    spread_ticks: float = 1.0,
+    *,
+    clip_usd: float = 10.0,
 ) -> float:
-    """Unbiased signed 15m net dollar payoff (no max(0,.) rectification) for CBF edge head."""
+    """Unbiased signed gross 15m directional USD payoff (no friction subtraction, no max(0,.)).
+
+    ``CbfQpSafetyShield`` compares ``ticket.expected_edge_usd`` against
+    ``round_trip_friction + band_margin``. Therefore, ``expected_edge_head`` must predict
+    expected **gross** directional USD move on active trade actions (``mode_idx >= 2``)
+    without subtracting friction a second time and without positive rectification bias.
+    """
     qty = float(contracts_idx + 1)
-    friction = qty * (
-        2.0 * spec.exchange_fee_per_side_usd + max(1.0, spread_ticks) * spec.tick_value_usd
-    )
-    gross_move = fwd_ret_15 * mid_px * spec.point_value_usd * qty
+    gross_move = float(fwd_ret_15) * float(mid_px) * float(spec.point_value_usd) * qty
     if mode_idx in (int(OrderMode.PASSIVE_LONG), int(OrderMode.MARKETABLE_LONG)):
-        net = gross_move - friction
+        signed_gross = gross_move
     elif mode_idx in (int(OrderMode.PASSIVE_SHORT), int(OrderMode.MARKETABLE_SHORT)):
-        net = -gross_move - friction
+        signed_gross = -gross_move
     else:
-        # For HOLD/FLATTEN, supervise expected directional trade edge of best 2-tranche move
-        # minus a conservative noise baseline so flat states predict near-zero edge in chop
-        best_dir_sign = 1.0 if (mode_idx == int(OrderMode.HOLD) and fwd_ret_15 >= 0.0) else 0.0
-        _ = best_dir_sign
-        net = 0.0
-    return float(np.clip(net, -3.0, 3.0))
+        return 0.0
+    return float(np.clip(signed_gross, -clip_usd, clip_usd))
+
+
+def compute_masked_expected_edge_loss(
+    pred_edge_usd: torch.Tensor,
+    target_edge_usd: torch.Tensor,
+    mode_actions: torch.Tensor,
+) -> torch.Tensor | None:
+    """MSE loss on ``expected_edge_head`` strictly over active directional entries (mode >= 2).
+
+    Excludes ``HOLD`` (0) and ``FLATTEN`` (1) rows from the MSE denominator so 90%-HOLD
+    bars never shrink ``E[target | X]`` toward zero.
+    """
+    active_mask = mode_actions >= int(OrderMode.PASSIVE_LONG)
+    if not bool(active_mask.any()):
+        return None
+    return F.mse_loss(pred_edge_usd[active_mask], target_edge_usd[active_mask])
 
 
 def _behavioral_ticket_from_oof(
@@ -216,22 +240,22 @@ def _behavioral_ticket_from_oof(
     rng: np.random.Generator,
 ) -> tuple[OrderTicket, int, int, int, int]:
     """Selective OOF-specialist behavioral policy respecting open brackets & churn friction."""
-    # Weight specialists by empirical OOF predictive strength (DeltaLag, FredFormer, Sundial)
+    # Weight specialists by OOF predictive strength (DeltaLag, FredFormer, Sundial, 429k-PIT CGCMA)
     s_mbo = float(sp_slot_7x128[0, 3])
     s_tlob = float(sp_slot_7x128[1, 4])
     s_delta = float(sp_slot_7x128[2, 0]) * 0.85
     s_fred = float(sp_slot_7x128[3, 15]) * 900.0
     s_sun = float(sp_slot_7x128[4, 9]) * 0.05
-    s_cgcma = float(np.sum(sp_slot_7x128[5, :15])) * 0.25
+    s_cgcma = float(np.sum(sp_slot_7x128[5, :15])) * 0.30
     s_macro = float(sp_slot_7x128[6, 2] - sp_slot_7x128[6, 0]) * 0.08
 
     raw_sig = (
-        0.35 * s_delta
-        + 0.30 * s_fred
+        0.33 * s_delta
+        + 0.27 * s_fred
         + 0.12 * s_sun
+        + 0.10 * s_cgcma
         + 0.08 * s_tlob
         + 0.05 * s_mbo
-        + 0.05 * s_cgcma
         + 0.05 * s_macro
     )
     consensus = float(np.tanh(raw_sig))
@@ -250,31 +274,31 @@ def _behavioral_ticket_from_oof(
         else:
             mode = OrderMode.FLATTEN
             c_idx, o_idx, b_idx = 0, 0, 2
-    elif rng.random() < 0.06:
+    elif rng.random() < 0.08:
         # Controlled exploration of entries when flat
         mode = OrderMode(int(rng.choice([2, 3, 4, 5])))
         c_idx = int(rng.integers(1, 5))
         is_mkt = mode in (OrderMode.MARKETABLE_LONG, OrderMode.MARKETABLE_SHORT)
         o_idx = 0 if is_mkt else int(rng.integers(0, 2))
         b_idx = int(rng.integers(2, len(bracket_grid)))
-    elif abs_c < 0.24:
-        # Patient HOLD inside low-conviction chop (< top decile OOF consensus)
+    elif abs_c < 0.18:
+        # Patient HOLD inside low-conviction chop
         mode = OrderMode.HOLD
         c_idx, o_idx, b_idx = 0, 0, 2
     else:
         c_idx = min(4, max(1, int(round(abs_c * 5.0)) - 1))
-        b_idx = 3 if abs_c > 0.40 else 2
+        b_idx = 3 if abs_c > 0.36 else 2
         if consensus > 0:
-            mode = OrderMode.MARKETABLE_LONG if abs_c > 0.42 else OrderMode.PASSIVE_LONG
+            mode = OrderMode.MARKETABLE_LONG if abs_c > 0.38 else OrderMode.PASSIVE_LONG
         else:
-            mode = OrderMode.MARKETABLE_SHORT if abs_c > 0.42 else OrderMode.PASSIVE_SHORT
+            mode = OrderMode.MARKETABLE_SHORT if abs_c > 0.38 else OrderMode.PASSIVE_SHORT
         is_mkt = mode in (OrderMode.MARKETABLE_LONG, OrderMode.MARKETABLE_SHORT)
         o_idx = 0 if is_mkt else 1
 
     contracts = 0 if mode in (OrderMode.HOLD, OrderMode.FLATTEN) else (c_idx + 1)
     stop_t, tgt_t = bracket_grid[b_idx]
-    est_ret = max(0.0, (abs_c - 0.16) * 0.004)
-    est_edge_usd = float(contracts * unit_shares * mid_price * est_ret)
+    est_gross_ret = max(1.5e-4, abs_c * 0.0025) if contracts > 0 else 0.0
+    est_edge_usd = float(contracts * unit_shares * mid_price * est_gross_ret)
     ticket = OrderTicket(
         decision_ts_utc=decision_ts,
         symbol=symbol,
@@ -367,13 +391,10 @@ def _collect_offline_iql_dataset(
             )
             res = env.step(ticket)
 
-            # Unbiased signed 15m net dollar payoff (no max(0,.) rectification!)
+            # Unbiased signed gross 15m USD payoff (no friction double-count, no max(0,.) bias!)
             fwd_ret_15 = float(cache.tbl_realized_ret[g_cur])
-            spr_t = max(
-                1.0, (sim_bars[step_k].ask_price - sim_bars[step_k].bid_price) / spec.tick_size
-            )
-            realized_edge = _signed_net_15m_edge_usd(
-                m_a, c_a, fwd_ret_15, mid_px, spec, spread_ticks=spr_t
+            realized_edge = compute_signed_gross_15m_edge_usd(
+                m_a, c_a, fwd_ret_15, mid_px, spec
             )
 
             obs_idx_l.append(g_cur)
@@ -592,6 +613,9 @@ def evaluate_policy_on_episodes(
                 else:
                     gated_ticket = raw_ticket
 
+                mid_px = 0.5 * (bar_now.bid_price + bar_now.ask_price)
+                if mid_px <= 0.0:
+                    mid_px = bar_now.close
                 spr_ticks = max(
                     1.0, (bar_now.ask_price - bar_now.bid_price) / base_spec.tick_size
                 )
@@ -600,6 +624,7 @@ def evaluate_policy_on_episodes(
                     current_contracts=envs[slot_i].position,
                     daily_pnl_usd=day_pnl_chunk[slot_i],
                     spread_ticks=spr_ticks,
+                    reference_price=mid_px,
                 )
                 if cbf_res.was_modified:
                     cbf_modifications += 1
@@ -794,21 +819,22 @@ def _collect_parallel_ppo_rollout(
                 cvar_95_usd=float(cv_np[j]),
                 reason="graphormer_policy",
             )
+            mid_px = 0.5 * (bar_now.bid_price + bar_now.ask_price)
+            if mid_px <= 0.0:
+                mid_px = bar_now.close
             spr_ticks = max(1.0, (bar_now.ask_price - bar_now.bid_price) / spec.tick_size)
             cbf_res = cbf.project(
                 ticket=raw_ticket,
                 current_contracts=envs[slot_i].position,
                 daily_pnl_usd=day_pnls[slot_i],
                 spread_ticks=spr_ticks,
+                reference_price=mid_px,
             )
             step_res = envs[slot_i].step(cbf_res.ticket)
             day_pnls[slot_i] += step_res.reward_usd
 
-            mid_px = 0.5 * (bar_now.bid_price + bar_now.ask_price)
             fwd_r = float(cache.tbl_realized_ret[g_idx])
-            e_y = _signed_net_15m_edge_usd(
-                m_idx, c_idx, fwd_r, mid_px, spec, spread_ticks=spr_ticks
-            )
+            e_y = compute_signed_gross_15m_edge_usd(m_idx, c_idx, fwd_r, mid_px, spec)
 
             ep_records[slot_i].append(
                 (
@@ -982,15 +1008,15 @@ def _rl_worker_process(
             )
             last_iql_metrics = iql_trainer.train_step(batch_iql)
 
-            # Train expected_edge_head ONLY on directional entry actions with MSE (unbiased E[pnl])
-            active_mask_b = iql_buf["modes"][b] >= int(OrderMode.PASSIVE_LONG)
-            if bool(np.any(active_mask_b)):
-                act_t = torch.as_tensor(active_mask_b, dtype=torch.bool, device=device)
-                out_e = model.forward(obs_gb)
-                y_edge = torch.as_tensor(
-                    iql_buf["edge_targets"][b], dtype=torch.float32, device=device
-                )
-                edge_loss = F.mse_loss(out_e.expected_edge_usd[act_t], y_edge[act_t])
+            # Train expected_edge_head STRICTLY on directional entry actions (HOLD/FLATTEN masked!)
+            y_edge = torch.as_tensor(
+                iql_buf["edge_targets"][b], dtype=torch.float32, device=device
+            )
+            out_e = model.forward(obs_gb)
+            edge_loss = compute_masked_expected_edge_loss(
+                out_e.expected_edge_usd, y_edge, batch_iql.mode_actions
+            )
+            if edge_loss is not None:
                 edge_opt.zero_grad(set_to_none=True)
                 edge_loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.expected_edge_head.parameters(), max_norm=1.0)
@@ -1076,18 +1102,29 @@ def _rl_worker_process(
 
         last_ppo_metrics = ppo_trainer.update(rollout, minibatch_size=hp.ppo_minibatch_size)
 
+        # Auxiliary masked MSE calibration so PPO trunk updates never drift expected_edge_head
         model.train()
         n_roll = rollout.obs.batch_size
-        for st in range(0, n_roll, hp.ppo_minibatch_size):
-            sl_i = torch.arange(st, min(n_roll, st + hp.ppo_minibatch_size), device=device)
-            act_mb = rollout.mode_actions[sl_i] >= int(OrderMode.PASSIVE_LONG)
-            if bool(act_mb.any()):
-                out_mb = model.forward(rollout.obs.slice_indices(sl_i))
-                el = F.mse_loss(out_mb.expected_edge_usd[act_mb], edge_targets_t[sl_i][act_mb])
-                edge_opt.zero_grad(set_to_none=True)
-                el.backward()
-                torch.nn.utils.clip_grad_norm_(model.expected_edge_head.parameters(), max_norm=1.0)
-                edge_opt.step()
+        for _aux_ep in range(2):
+            for st in range(0, n_roll, hp.ppo_minibatch_size):
+                sl_i = torch.arange(st, min(n_roll, st + hp.ppo_minibatch_size), device=device)
+                mb_modes = rollout.mode_actions[sl_i]
+                if not bool((mb_modes >= int(OrderMode.PASSIVE_LONG)).any()):
+                    continue
+                with torch.no_grad():
+                    out_mb = model.forward(rollout.obs.slice_indices(sl_i))
+                    emb_detached = out_mb.active_embedding.detach()
+                pred_edge_mb = model.expected_edge_head(emb_detached).squeeze(-1)
+                el = compute_masked_expected_edge_loss(
+                    pred_edge_mb, edge_targets_t[sl_i], mb_modes
+                )
+                if el is not None:
+                    edge_opt.zero_grad(set_to_none=True)
+                    el.backward()
+                    torch.nn.utils.clip_grad_norm_(
+                        model.expected_edge_head.parameters(), max_norm=1.0
+                    )
+                    edge_opt.step()
 
         if it % hp.val_eval_every == 0 or it == hp.ppo_iterations:
             val_m = evaluate_policy_on_episodes(
@@ -1144,14 +1181,22 @@ def train_graphormer_dual_gpu(
     bundle_dir: Path | None = None,
     *,
     settings: DtSettings | None = None,
+    experiment: Literal["exp030", "exp032"] = "exp032",
     hparams: GraphormerRlHyperparams | None = None,
     use_multiprocessing: bool = True,
 ) -> dict[str, Any]:
     """Run parallel dual-GPU Stage 1 IQL -> Stage 2 IQN-CVaR-PPO and select on purged val fold."""
     cfg = settings or load_settings()
     hp = hparams or GraphormerRlHyperparams()
-    bcfg = cfg.data.exp030_backfill
-    bdir = Path(bundle_dir) if bundle_dir is not None else dt_path("models/exp030")
+    bcfg: Exp030BackfillCfg | Exp032BackfillCfg = (
+        cfg.data.exp032_backfill if experiment == "exp032" else cfg.data.exp030_backfill
+    )
+    default_bdir = (
+        dt_path(bcfg.model_bundle_dir)
+        if isinstance(bcfg, Exp032BackfillCfg)
+        else dt_path("models/exp030")
+    )
+    bdir = Path(bundle_dir) if bundle_dir is not None else default_bdir
     sp_dir = bdir / "specialists"
     bdir.mkdir(parents=True, exist_ok=True)
 

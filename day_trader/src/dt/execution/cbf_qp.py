@@ -160,6 +160,7 @@ class CbfQpSafetyShield:
         q_cur: int,
         q_target: int,
         spread_ticks: float,
+        reference_price: float | None = None,
     ) -> float:
         """Ellipsoidal No-Trade Band edge threshold clearing round-trip friction + churn penalty."""
         delta_q = abs(q_target - q_cur)
@@ -177,8 +178,20 @@ class CbfQpSafetyShield:
             self.cfg.ellipsoid_pos_weight * (norm_pos**2)
             + self.cfg.ellipsoid_churn_weight * (norm_churn**2)
         )
-        # Ensure minimum band >= no_trade_band_min_edge_usd, scaling up for large/reversal churn
-        band_margin = self.cfg.no_trade_band_min_edge_usd * max(1.0, ellipsoid_norm)
+        if (
+            self.cfg.no_trade_band_min_edge_bps is not None
+            and reference_price is not None
+            and reference_price > 0.0
+        ):
+            active_notional_usd = (
+                float(delta_q) * self.spec.point_value_usd * float(reference_price)
+            )
+            base_band_usd = active_notional_usd * (
+                float(self.cfg.no_trade_band_min_edge_bps) * 1.0e-4
+            )
+        else:
+            base_band_usd = self.cfg.no_trade_band_min_edge_usd
+        band_margin = base_band_usd * max(1.0, ellipsoid_norm)
         return round_trip_friction + band_margin
 
     def project(
@@ -188,6 +201,7 @@ class CbfQpSafetyShield:
         daily_pnl_usd: float,
         spread_ticks: float = 1.0,
         verify_with_slsqp: bool = False,
+        reference_price: float | None = None,
     ) -> CbfProjectionResult:
         """Project ``OrderTicket`` onto the safe invariant set in sub-millisecond time."""
         t0 = time.perf_counter()
@@ -315,6 +329,7 @@ class CbfQpSafetyShield:
             q_cur=current_contracts,
             q_target=q_safe,
             spread_ticks=spread_ticks,
+            reference_price=reference_price,
         )
         if q_safe != current_contracts and ticket.expected_edge_usd < req_edge:
             safe_ticket = OrderTicket(

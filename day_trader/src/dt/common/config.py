@@ -124,7 +124,7 @@ class Exp030BackfillCfg(_Strict):
         default_factory=lambda: ["SPY", "SH", "TLT", "IEF", "HYG", "FXY", "RSP"]
     )
     alpaca_adjustment: Literal["raw", "split", "dividend", "all"] = "all"
-    max_rps: float = Field(default=1.28, gt=0.0, le=1.3)
+    max_rps: float = Field(default=1.28, gt=0.0, le=3.0)
     multi_symbol_batch_size: int = Field(default=25, ge=1, le=100)
     yahoo_range: str = "7d"
     core_parquet_dir: str = "data/equity_1m_core"
@@ -133,12 +133,70 @@ class Exp030BackfillCfg(_Strict):
     processed_dir: str = "data/processed_exp030"
 
 
+class Exp032BackfillCfg(_Strict):
+    core_start_date: str = "2020-01-02"
+    core_end_date: str = "2026-12-24"
+    sp500_start_date: str = "2020-01-02"
+    sp500_end_date: str = "2026-12-24"
+    dev_end_date: str = "2026-09-30"
+    val_start_date: str = "2026-04-01"
+    oos_start_date: str = "2026-10-01"
+    core_etfs: list[str] = Field(
+        default_factory=lambda: [
+            "SPY",
+            "SH",
+            "IVV",
+            "VOO",
+            "RSP",
+            "TLT",
+            "IEF",
+            "HYG",
+            "FXY",
+            "VIXY",
+        ]
+    )
+    sector_etfs: list[str] = Field(
+        default_factory=lambda: [
+            "XLK",
+            "XLF",
+            "XLV",
+            "XLY",
+            "XLC",
+            "XLI",
+            "XLP",
+            "XLE",
+            "XLU",
+            "XLRE",
+            "XLB",
+        ]
+    )
+    db_insert_etfs: list[str] = Field(
+        default_factory=lambda: ["SPY", "SH", "TLT", "IEF", "HYG", "FXY", "RSP"]
+    )
+    alpaca_adjustment: Literal["raw", "split", "dividend", "all"] = "all"
+    max_rps: float = Field(default=2.50, gt=0.0, le=3.0)
+    multi_symbol_batch_size: int = Field(default=25, ge=1, le=100)
+    yahoo_range: str = "7d"
+    core_parquet_dir: str = "data/equity_1m_core_7y"
+    legacy_core_parquet_dir: str = "data/equity_1m_core"
+    yahoo_parquet_dir: str = "data/yahoo_1m"
+    sp500_parquet_root: str = "data/sp500_1m_by_year"
+    legacy_sp500_2026_dir: str = "data/sp500_1m_2026"
+    v2_membership_parquet: str = (
+        "../portfolio_manager/v2/data/clean/d12_sp500_membership/membership_intervals.parquet"
+    )
+    v2_articles_parquet: str = "../portfolio_manager/v2/data/clean/articles.parquet"
+    processed_dir: str = "data/processed_exp032"
+    model_bundle_dir: str = "models/exp032"
+
+
 class DataFileCfg(_Strict):
     db: DbConfig
     calendar: CalendarConfig
     tier_b_databento: TierBDatabentoConfig
     tier_c_free: TierCFreeConfig
     exp030_backfill: Exp030BackfillCfg = Field(default_factory=Exp030BackfillCfg)
+    exp032_backfill: Exp032BackfillCfg = Field(default_factory=Exp032BackfillCfg)
 
 
 # ---------------------------------------------------------------- features.yaml
@@ -408,6 +466,7 @@ class CbfQpCfg(_Strict):
     soft_drawdown_start_frac: float = Field(gt=0, lt=1)
     cbf_gamma: float = Field(gt=0, le=1)
     no_trade_band_min_edge_usd: float = Field(ge=0)
+    no_trade_band_min_edge_bps: float | None = Field(default=None, ge=0)
     ellipsoid_pos_weight: float = Field(gt=0)
     ellipsoid_churn_weight: float = Field(gt=0)
     flat_by_et: str

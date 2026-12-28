@@ -17,18 +17,20 @@ import argparse
 import json
 import sys
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import torch
 
 from dt.common.config import load_settings
 from dt.common.device import default_dtype, select_device
+from dt.execution.cbf_qp import CbfQpSafetyShield
 from dt.models.graphormer.graph_builder import GraphBatch, GraphBuilder
 from dt.models.graphormer.model import GrandOrderGenGraphormer
 from dt.rl.iql_warmstart import IqlWarmstartTrainer, OfflineTransitionBatch
 from dt.rl.iqn_cvar_ppo import IqnCvarPpoTrainer, RolloutBatch
 from dt.sim.futures_env import QueueReactiveFuturesEnv, SimBar
+from dt.training.rl_trainer import compute_masked_expected_edge_loss
 from dt.validation.dsr_ras import autocorrelated_dsr, rademacher_anti_serum
 from dt.validation.panel_cpcv import PanelCpcv
 
@@ -100,6 +102,24 @@ def run_training_smoke() -> dict[str, Any]:
     iql_trainer = IqlWarmstartTrainer(model, settings.rl_train.iql)
     iql_metrics = iql_trainer.train_step(iql_batch)
 
+    # Verify masked expected_edge_head supervision & bps-scaled CBF-QP safety projection
+    mixed_modes = torch.tensor(
+        [0, 0, 1, 2, 3, 4, 5, 0, 2, 3, 0, 0, 4, 5, 0, 1],
+        dtype=torch.long,
+        device=device,
+    )
+    out_smoke = model.forward(states)
+    edge_targets_smoke = torch.as_tensor(rng.normal(0.0, 0.25, bsz), dtype=dtype, device=device)
+    edge_loss_t = compute_masked_expected_edge_loss(
+        out_smoke.expected_edge_usd, edge_targets_smoke, mixed_modes
+    )
+    edge_loss_val = float(edge_loss_t.detach().cpu().item()) if edge_loss_t is not None else 0.0
+
+    cbf_smoke = CbfQpSafetyShield(
+        cfg=settings.risk_exec.cbf_qp,
+        contract_spec=settings.rl_train.contracts["SPY"],
+    )
+
     # 2. Stage 2 Queue-Reactive Rollout + IQN-CVaR-PPO Update
     start_ts = datetime(2026, 12, 23, 14, 31, tzinfo=UTC)
     sim_bars = [
@@ -136,6 +156,14 @@ def run_training_smoke() -> dict[str, Any]:
             decision_ts_utc=sim_bars[step_idx].ts_utc,
             symbol="MES",
             deterministic=False,
+        )
+        mid_px = 0.5 * (sim_bars[step_idx].bid_price + sim_bars[step_idx].ask_price)
+        _ = cbf_smoke.project(
+            ticket,
+            current_contracts=env.position,
+            daily_pnl_usd=0.0,
+            spread_ticks=1.0,
+            reference_price=mid_px / 10.0,
         )
         res = env.step(ticket)
         step_graphs.append(gb)
@@ -184,6 +212,7 @@ def run_training_smoke() -> dict[str, Any]:
     return {
         "device": str(device),
         "iql_loss": iql_loss,
+        "edge_loss": edge_loss_val,
         "ppo_loss": float(ppo_metrics["total_loss"]),
         "cpcv_splits": len(splits),
         "dsr_prob": float(dsr_res.dsr),
@@ -193,6 +222,7 @@ def run_training_smoke() -> dict[str, Any]:
 
 def run_training_real(
     *,
+    experiment: Literal["exp030", "exp032"] = "exp032",
     force_rebuild_cache: bool = False,
     skip_specialists: bool = False,
     skip_rl: bool = False,
@@ -201,46 +231,67 @@ def run_training_real(
     """Run full Option B real-data cache build, dual-GPU OOF specialists, RL & OOS evaluation."""
     from dt.common.paths import dt_path
     from dt.training.dataset import build_causal_intraday_cache
-    from dt.training.evaluator import evaluate_exp030_oos_and_cpcv
+    from dt.training.evaluator import evaluate_oos_and_cpcv
     from dt.training.rl_trainer import train_graphormer_dual_gpu
     from dt.training.specialist_trainer import train_all_specialists_dual_gpu
 
     settings = load_settings()
-    bundle_dir = dt_path("models/exp030")
+    bundle_dir = (
+        dt_path(settings.data.exp032_backfill.model_bundle_dir)
+        if experiment == "exp032"
+        else dt_path("models/exp030")
+    )
 
-    print("[train_pipeline --real] Phase 3: Building/loading causal tensor cache...", flush=True)
-    cache = build_causal_intraday_cache(settings=settings, force_rebuild=force_rebuild_cache)
-    print(f"[train_pipeline --real] Cache ready: meta={cache.meta}", flush=True)
+    print(
+        f"[train_pipeline --real --exp {experiment}] Phase 3: Building/loading causal cache...",
+        flush=True,
+    )
+    cache = build_causal_intraday_cache(
+        settings=settings,
+        experiment=experiment,
+        force_rebuild=force_rebuild_cache,
+    )
+    print(f"[train_pipeline --real --exp {experiment}] Cache ready: meta={cache.meta}", flush=True)
 
     sp_summary: dict[str, Any] = {}
     if not skip_specialists:
         print(
-            "[train_pipeline --real] Phase 4: Dual-GPU Purged Walk-Forward Specialists...",
+            f"[train_pipeline --real --exp {experiment}] Phase 4: Dual-GPU Purged Specialists...",
             flush=True,
         )
         sp_summary = train_all_specialists_dual_gpu(
-            cache, output_dir=bundle_dir / "specialists", settings=settings
+            cache,
+            output_dir=bundle_dir / "specialists",
+            settings=settings,
+            experiment=experiment,
         )
 
     rl_summary: dict[str, Any] = {}
     if not skip_rl:
         print(
-            "[train_pipeline --real] Phase 5: Dual-GPU 79-Node Graphormer IQL -> IQN-CVaR-PPO...",
+            f"[train_pipeline --real --exp {experiment}] Phase 5: Dual-GPU 79-Node Graphormer...",
             flush=True,
         )
-        rl_summary = train_graphormer_dual_gpu(cache, bundle_dir=bundle_dir, settings=settings)
+        rl_summary = train_graphormer_dual_gpu(
+            cache,
+            bundle_dir=bundle_dir,
+            settings=settings,
+            experiment=experiment,
+        )
 
     print(
-        "[train_pipeline --real] Phase 6: Strict OOS Holdout + Panel CPCV + DSR + RAS...",
+        f"[train_pipeline --real --exp {experiment}] Phase 6: Strict OOS Holdout + CPCV + DSR...",
         flush=True,
     )
-    eval_report = evaluate_exp030_oos_and_cpcv(
+    eval_report = evaluate_oos_and_cpcv(
         cache,
         bundle_dir=bundle_dir,
         settings=settings,
+        experiment=experiment,
         promote_if_retained=promote_if_retained,
     )
     return {
+        "experiment": experiment,
         "cache_meta": cache.meta,
         "specialists": sp_summary,
         "rl": rl_summary,
@@ -252,7 +303,13 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Train and validate the day_trader pipeline.")
     ap.add_argument("--smoke", action="store_true", help="Run synthetic end-to-end training smoke")
     ap.add_argument(
-        "--real", action="store_true", help="Run full Option B dual-GPU EXP-030 training"
+        "--real", action="store_true", help="Run full Option B dual-GPU training & OOS evaluation"
+    )
+    ap.add_argument(
+        "--exp",
+        choices=("exp030", "exp032"),
+        default="exp032",
+        help="Experiment configuration & model bundle target (default: exp032)",
     )
     ap.add_argument(
         "--rebuild-cache", action="store_true", help="Force rebuild of processed cache"
@@ -265,6 +322,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.real:
         out = run_training_real(
+            experiment=args.exp,
             force_rebuild_cache=args.rebuild_cache,
             skip_specialists=args.skip_specialists,
             skip_rl=args.skip_rl,
@@ -275,8 +333,9 @@ def main(argv: list[str] | None = None) -> int:
     res = run_training_smoke()
     print(
         f"[train_pipeline] device={res['device']} iql_loss={res['iql_loss']:.4f} "
-        f"ppo_loss={res['ppo_loss']:.4f} cpcv_splits={res['cpcv_splits']} "
-        f"dsr={res['dsr_prob']:.3f} ras_haircut={res['ras_haircut']:.4f}"
+        f"edge_loss={res['edge_loss']:.4f} ppo_loss={res['ppo_loss']:.4f} "
+        f"cpcv_splits={res['cpcv_splits']} dsr={res['dsr_prob']:.3f} "
+        f"ras_haircut={res['ras_haircut']:.4f}"
     )
     return 0
 

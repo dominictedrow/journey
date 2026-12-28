@@ -1,7 +1,8 @@
-"""Strictly causal Option B dataset & memory-mapped tensor cache builder for EXP-030.
+"""Strictly causal Option B dataset & memory-mapped tensor cache builder for EXP-030 & EXP-032.
 
 Constructs the synchronized XNYS 1-minute RTH decision grid (``09:31 ET``..``15:55 ET``,
-``12:55 ET`` on early closes) across ``2022-01-03..2026-12-24`` with:
+``12:55 ET`` on early closes) across ``2020-01-02..2026-12-24`` (EXP-032) or
+``2022-01-03..2026-12-24`` (EXP-030) with:
 - 48-channel causal candle features (T-FFD, prior-session bipower diurnal U-shape, db4 MODWT,
   FDispEn, rSig Levy area, Hayashi-Yoshida cross-asset corr, 11-sector Bures-Wasserstein
   velocity & Absorption Ratio, basis z-score, VIX1D freeze-guarded term structure, FCIX,
@@ -10,15 +11,17 @@ Constructs the synchronized XNYS 1-minute RTH decision grid (``09:31 ET``..``15:
   and bar-derived Lee-Ready order-flow event sequences
 - Read-only ``pm_bridge`` PIT joins (``released_at <= T`` and ``scored_at <= T``) from
   ``public.{articles, article_relevance, article_digest, regime, raw_macro, index_membership,
-  meta_scores}``
-- 2026 500-stock S&P 500 1m cross-sectional panel (memory-mapped float16) with causal
-  21-ETF/sector fallback and explicit availability mask pre-2026
+  meta_scores}`` plus ``portfolio_manager/v2`` audited PIT ``articles.parquet``
+  (``known_time <= T``) and ``membership_intervals.parquet``
+- Multi-year survivorship-free 500-stock S&P 500 1m cross-sectional panel (memory-mapped float16)
+  with deterministic causal dynamic slot reuse, 24-bar swap cooldown, and year-by-year streaming
 - 15:55 ET / 12:55 ET-capped Volatility-Floored Triple-Barrier Labels, 15m trajectories,
   TLOB spread-clearing labels, and AFML concurrency uniqueness weights.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -26,18 +29,19 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 from numpy.lib.stride_tricks import sliding_window_view
 from scipy.special import ndtr
 
 from dt.collect.alpaca_sip_iex import L1_EVENT_CODES
 from dt.common.calendar import IntradaySessionCalendar
-from dt.common.config import DtSettings, load_settings
-from dt.common.paths import dt_path
+from dt.common.config import DtSettings, Exp030BackfillCfg, Exp032BackfillCfg, load_settings
+from dt.common.paths import dt_path, visible_files
 from dt.db.conn import connect_readonly, is_db_reachable
 from dt.db.pm_bridge import encode_news_digest_embedding
 from dt.features.sp_complex import (
@@ -113,6 +117,27 @@ class ChronologicalSplitMasks:
     oos_mask: np.ndarray  # >= oos_start_date (2026-10-01 .. 2026-12-24)
 
 
+@dataclass(frozen=True)
+class SlotSegment:
+    """Causal half-open bar interval ``[bar_lo, bar_hi)`` during which ``ticker`` owns ``slot``."""
+
+    slot: int
+    ticker: str
+    bar_lo: int
+    bar_hi: int
+    active_lo: int  # >= bar_lo; equals min(bar_hi, bar_lo + cooldown) when slot is recycled
+    is_recycled: bool
+
+
+@dataclass(frozen=True)
+class DynamicSlotSchedule:
+    """Zero-lookahead S&P 500 constituent -> slot ``0..max_stocks-1`` schedule."""
+
+    n_slots: int
+    swap_cooldown_bars: int
+    segments: tuple[SlotSegment, ...]
+
+
 class IntradayDatasetCache:
     """Memory-efficient in-RAM + memmap intraday tensor cache for dual-GPU training."""
 
@@ -122,8 +147,15 @@ class IntradayDatasetCache:
             (self.cache_dir / "meta.json").read_text(encoding="utf-8")
         )
         self.n_bars: int = int(self.meta["n_bars"])
-        self.n_2026_bars: int = int(self.meta["n_2026_bars"])
-        self.idx_2026_start: int = int(self.meta["idx_2026_start"])
+        self.n_sp500_bars: int = int(
+            self.meta.get("n_sp500_bars", self.meta.get("n_2026_bars", 0))
+        )
+        self.idx_sp500_start: int = int(
+            self.meta.get("idx_sp500_start", self.meta.get("idx_2026_start", self.n_bars))
+        )
+        # Backward-compatible EXP-030 attribute aliases
+        self.n_2026_bars: int = self.n_sp500_bars
+        self.idx_2026_start: int = self.idx_sp500_start
         self.n_sp500: int = int(self.meta["n_sp500"])
         self.n_etf_panel: int = int(self.meta["n_etf_panel"])
 
@@ -179,37 +211,63 @@ class IntradayDatasetCache:
             self.cache_dir / "etf_panel.npy", mmap_mode=mmap_mode
         )  # (T, N_etf, 10) float16
 
-        # 500-stock 2026 cross-section kept memory-mapped on D:\ for multi-process sharing
-        if self.n_2026_bars > 0 and self.n_sp500 > 0:
-            self.sp500_panel_2026: np.ndarray | None = np.memmap(
-                self.cache_dir / "sp500_panel_2026.mmap",
+        # 500-stock S&P 500 cross-section kept memory-mapped on disk for multi-process sharing
+        if self.n_sp500_bars > 0 and self.n_sp500 > 0:
+            panel_mmap = (
+                self.cache_dir / "sp500_panel.mmap"
+                if (self.cache_dir / "sp500_panel.mmap").exists()
+                else self.cache_dir / "sp500_panel_2026.mmap"
+            )
+            mask_mmap = (
+                self.cache_dir / "sp500_mask.mmap"
+                if (self.cache_dir / "sp500_mask.mmap").exists()
+                else self.cache_dir / "sp500_mask_2026.mmap"
+            )
+            weights_mmap = (
+                self.cache_dir / "sp500_weights.mmap"
+                if (self.cache_dir / "sp500_weights.mmap").exists()
+                else self.cache_dir / "sp500_weights_2026.mmap"
+            )
+            priors_mmap = (
+                self.cache_dir / "sp500_priors.mmap"
+                if (self.cache_dir / "sp500_priors.mmap").exists()
+                else self.cache_dir / "sp500_priors_2026.mmap"
+            )
+            self.sp500_panel: np.ndarray | None = np.memmap(
+                panel_mmap,
                 dtype=np.float16,
                 mode="r",
-                shape=(self.n_2026_bars, self.n_sp500, 10),
+                shape=(self.n_sp500_bars, self.n_sp500, 10),
             )
-            self.sp500_mask_2026: np.ndarray | None = np.memmap(
-                self.cache_dir / "sp500_mask_2026.mmap",
+            self.sp500_mask: np.ndarray | None = np.memmap(
+                mask_mmap,
                 dtype=np.bool_,
                 mode="r",
-                shape=(self.n_2026_bars, self.n_sp500),
+                shape=(self.n_sp500_bars, self.n_sp500),
             )
-            self.sp500_weights_2026: np.ndarray | None = np.memmap(
-                self.cache_dir / "sp500_weights_2026.mmap",
+            self.sp500_weights: np.ndarray | None = np.memmap(
+                weights_mmap,
                 dtype=np.float32,
                 mode="r",
-                shape=(self.n_2026_bars, self.n_sp500),
+                shape=(self.n_sp500_bars, self.n_sp500),
             )
-            self.sp500_priors_2026: np.ndarray | None = np.memmap(
-                self.cache_dir / "sp500_priors_2026.mmap",
+            self.sp500_priors: np.ndarray | None = np.memmap(
+                priors_mmap,
                 dtype=np.float16,
                 mode="r",
-                shape=(self.n_2026_bars, self.n_sp500, 3),
+                shape=(self.n_sp500_bars, self.n_sp500, 3),
             )
         else:
-            self.sp500_panel_2026 = None
-            self.sp500_mask_2026 = None
-            self.sp500_weights_2026 = None
-            self.sp500_priors_2026 = None
+            self.sp500_panel = None
+            self.sp500_mask = None
+            self.sp500_weights = None
+            self.sp500_priors = None
+
+        # Backward-compatible EXP-030 attribute aliases
+        self.sp500_panel_2026 = self.sp500_panel
+        self.sp500_mask_2026 = self.sp500_mask
+        self.sp500_weights_2026 = self.sp500_weights
+        self.sp500_priors_2026 = self.sp500_priors
 
         # Labels & targets
         self.tbl_labels: np.ndarray = np.load(
@@ -358,14 +416,14 @@ class IntradayDatasetCache:
         """
         idx = np.asarray(indices, dtype=np.int64)
         bsz = len(idx)
-        has_2026 = (
-            self.sp500_panel_2026 is not None
-            and self.n_2026_bars > 0
-            and bool(np.any(idx >= self.idx_2026_start))
+        has_sp500 = (
+            self.sp500_panel is not None
+            and self.n_sp500_bars > 0
+            and bool(np.any(idx >= self.idx_sp500_start))
         )
 
-        if not has_2026 and not force_full_width:
-            # Fast compact 21-ETF/sector cross-section for pre-2026 minibatches
+        if not has_sp500 and not force_full_width:
+            # Fast compact 21-ETF/sector cross-section for pre-SP500 minibatches
             offsets = np.arange(-lookback_bars + 1, 1, dtype=np.int64)[None, :]
             pos = idx[:, None] + offsets
             valid = pos >= 0
@@ -394,32 +452,32 @@ class IntradayDatasetCache:
 
         for b_i, g_idx in enumerate(idx):
             if (
-                self.sp500_panel_2026 is not None
-                and self.sp500_mask_2026 is not None
-                and self.sp500_weights_2026 is not None
-                and self.sp500_priors_2026 is not None
-                and g_idx >= self.idx_2026_start
+                self.sp500_panel is not None
+                and self.sp500_mask is not None
+                and self.sp500_weights is not None
+                and self.sp500_priors is not None
+                and g_idx >= self.idx_sp500_start
             ):
-                rel = int(g_idx - self.idx_2026_start)
+                rel = int(g_idx - self.idx_sp500_start)
                 lo = max(0, rel - lookback_bars + 1)
-                seg_26 = np.asarray(self.sp500_panel_2026[lo : rel + 1], dtype=np.float32)
-                m = seg_26.shape[0]
+                seg_sp = np.asarray(self.sp500_panel[lo : rel + 1], dtype=np.float32)
+                m = seg_sp.shape[0]
                 panel[b_i, : self.n_sp500, lookback_bars - m :, :] = np.transpose(
-                    seg_26, (1, 0, 2)
+                    seg_sp, (1, 0, 2)
                 )
-                mk = np.asarray(self.sp500_mask_2026[rel], dtype=bool)
+                mk = np.asarray(self.sp500_mask[rel], dtype=bool)
                 # Ensure at least 2 valid stocks so Top-K attention never degenerates
                 if int(mk.sum()) >= 2:
                     mask[b_i, : self.n_sp500] = mk
                     weights[b_i, : self.n_sp500] = np.asarray(
-                        self.sp500_weights_2026[rel], dtype=np.float32
+                        self.sp500_weights[rel], dtype=np.float32
                     )
                     priors[b_i, : self.n_sp500, :] = np.asarray(
-                        self.sp500_priors_2026[rel], dtype=np.float32
+                        self.sp500_priors[rel], dtype=np.float32
                     )
                     continue
 
-            # Pre-2026 fallback inside a boundary batch: populate slots 0..n_etf_panel-1
+            # Fallback inside a boundary batch: populate slots 0..n_etf_panel-1
             lo_e = max(0, int(g_idx) - lookback_bars + 1)
             seg_e = np.asarray(self.etf_panel[lo_e : int(g_idx) + 1], dtype=np.float32)
             m_e = seg_e.shape[0]
@@ -1146,6 +1204,19 @@ def _align_bars_pit_to_grid(
     }
 
 
+def _source_relevance_prior(source: str, has_tickers: bool) -> float:
+    src = (source or "").strip().lower()
+    if src in ("sec_edgar_8k", "edgar_8k", "8-k"):
+        return 0.90 if src != "edgar_8k" else 0.85
+    if src in ("fed_fomc", "fomc"):
+        return 0.95
+    if src == "alpaca_news":
+        return 0.80 if has_tickers else 0.60
+    if src == "gdelt":
+        return 0.70 if has_tickers else 0.45
+    return 0.75 if has_tickers else 0.50
+
+
 def _title_lexical_embedding(
     title: str,
     source: str,
@@ -1156,7 +1227,7 @@ def _title_lexical_embedding(
     pos = sum(1 for w in words if w in _POS_TITLE_WORDS)
     neg = sum(1 for w in words if w in _NEG_TITLE_WORDS)
     sent = float(np.clip((pos - neg) / max(pos + neg, 2), -1.0, 1.0))
-    p_rel = 0.85 if source == "edgar_8k" else (0.75 if tickers else 0.50)
+    p_rel = _source_relevance_prior(source, bool(tickers))
     return encode_news_digest_embedding(
         keywords=words,
         sentiment=sent,
@@ -1164,6 +1235,403 @@ def _title_lexical_embedding(
         p_relevant=p_rel,
         tickers=tickers,
         dim=dim,
+    )
+
+
+def _fast_lexical_article_embeddings_batch(
+    texts: Sequence[str],
+    sources: Sequence[str],
+    tickers_list: Sequence[Sequence[str]],
+    dim: int,
+    token_cache: dict[str, tuple[int, float, int, float]],
+) -> np.ndarray:
+    """Fast memoized BLAKE2b 64-dim embeddings matching ``encode_news_digest_embedding``."""
+    n = len(texts)
+    proj_dim = dim - 4
+    out = np.zeros((n, dim), dtype=np.float32)
+    if n == 0:
+        return out
+
+    def _lookup_tok(token: str) -> tuple[int, float, int, float]:
+        hit = token_cache.get(token)
+        if hit is not None:
+            return hit
+        digest = hashlib.blake2b(token.encode("utf-8"), digest_size=16).digest()
+        idx1 = int.from_bytes(digest[0:4], "little") % proj_dim
+        sign1 = 1.0 if (digest[4] & 1) == 0 else -1.0
+        idx2 = int.from_bytes(digest[5:9], "little") % proj_dim
+        sign2 = 0.5 if (digest[9] & 1) == 0 else -0.5
+        val = (idx1, sign1, idx2, sign2)
+        token_cache[token] = val
+        return val
+
+    hash_mat = np.zeros((n, proj_dim), dtype=np.float64)
+    for i in range(n):
+        words = [w.lower() for w in _WORD_RE.findall(texts[i] or "")][:24]
+        tks = [str(t).upper().strip() for t in (tickers_list[i] or ()) if str(t).strip()]
+        src = (sources[i] or "headline").strip().lower() or "headline"
+
+        pos = sum(1 for w in words if w in _POS_TITLE_WORDS)
+        neg = sum(1 for w in words if w in _NEG_TITLE_WORDS)
+        sent = float(np.clip((pos - neg) / max(pos + neg, 2), -1.0, 1.0))
+        p_rel = _source_relevance_prior(src, bool(tks))
+
+        out[i, 0] = sent
+        out[i, 1] = p_rel
+        out[i, 2] = math.log1p(len(tks))
+        out[i, 3] = math.log1p(len(words))
+
+        row_h = hash_mat[i]
+        i1, s1, i2, s2 = _lookup_tok(f"evt:{src}")
+        row_h[i1] += 1.5 * s1
+        row_h[i2] += 1.5 * s2
+        for w in words:
+            i1, s1, i2, s2 = _lookup_tok(f"kw:{w}")
+            row_h[i1] += s1
+            row_h[i2] += s2
+        for tk in tks:
+            i1, s1, i2, s2 = _lookup_tok(f"tk:{tk}")
+            row_h[i1] += 0.75 * s1
+            row_h[i2] += 0.75 * s2
+
+    norms = np.linalg.norm(hash_mat, axis=1, keepdims=True)
+    valid_n = norms[:, 0] > 0.0
+    if np.any(valid_n):
+        hash_mat[valid_n] /= norms[valid_n]
+    out[:, 4:] = hash_mat.astype(np.float32)
+    return out
+
+
+def _stream_v2_pit_articles(
+    parquet_path: Path,
+    *,
+    min_known_ep: float,
+    max_known_ep: float,
+    news_dim: int,
+    seen_dedup_keys: set[tuple[int, str]],
+) -> list[tuple[float, np.ndarray]]:
+    """Stream ``v2/data/clean/articles.parquet`` strictly enforcing ``known_time <= T``."""
+    if not parquet_path.exists():
+        return []
+
+    pf = pq.ParquetFile(parquet_path)
+    schema_names = set(pf.schema_arrow.names)
+    need_cols = ["published_time", "known_time", "symbols", "headline", "body", "source"]
+    read_cols = [c for c in need_cols if c in schema_names]
+    token_cache: dict[str, tuple[int, float, int, float]] = {}
+    events_out: list[tuple[float, np.ndarray]] = []
+
+    for batch in pf.iter_batches(batch_size=65536, columns=read_cols):
+        if batch.num_rows == 0:
+            continue
+        pub_ns = (
+            batch.column("published_time")
+            .cast(pa.timestamp("ns", tz="UTC"))
+            .cast(pa.int64())
+            .to_numpy(zero_copy_only=False)
+        )
+        known_ns = (
+            batch.column("known_time")
+            .cast(pa.timestamp("ns", tz="UTC"))
+            .cast(pa.int64())
+            .to_numpy(zero_copy_only=False)
+        )
+        pub_ep = pub_ns.astype(np.float64) * 1e-9
+        known_ep = known_ns.astype(np.float64) * 1e-9
+        ready_ep = np.maximum(pub_ep, known_ep)
+
+        keep_mask = (
+            np.isfinite(known_ep)
+            & np.isfinite(ready_ep)
+            & (known_ep >= min_known_ep)
+            & (known_ep <= max_known_ep)
+            & (ready_ep <= max_known_ep)
+        )
+        if not np.any(keep_mask):
+            continue
+
+        keep_idx = np.flatnonzero(keep_mask)
+        sub_b = batch.take(pa.array(keep_idx, type=pa.int64()))
+        sub_ready = ready_ep[keep_idx]
+
+        headlines = sub_b.column("headline").to_pylist()
+        bodies = (
+            sub_b.column("body").to_pylist()
+            if "body" in schema_names
+            else [""] * len(headlines)
+        )
+        sources = (
+            sub_b.column("source").to_pylist()
+            if "source" in schema_names
+            else ["news"] * len(headlines)
+        )
+        symbols_col = (
+            sub_b.column("symbols").to_pylist()
+            if "symbols" in schema_names
+            else [[] for _ in range(len(headlines))]
+        )
+
+        kept_ready: list[float] = []
+        kept_texts: list[str] = []
+        kept_sources: list[str] = []
+        kept_syms: list[Sequence[str]] = []
+
+        for r_ep, hl_raw, bd_raw, src_raw, sym_raw in zip(
+            sub_ready, headlines, bodies, sources, symbols_col, strict=True
+        ):
+            hl = str(hl_raw or "")
+            dedup_key = (int(round(float(r_ep))), hl[:64].strip().lower())
+            if dedup_key in seen_dedup_keys:
+                continue
+            seen_dedup_keys.add(dedup_key)
+            bd_snip = str(bd_raw or "")[:200]
+            txt = f"{hl} {bd_snip}" if bd_snip else hl
+            kept_ready.append(float(r_ep))
+            kept_texts.append(txt)
+            kept_sources.append(str(src_raw or "news"))
+            kept_syms.append(list(sym_raw or ()))
+
+        if kept_ready:
+            embs = _fast_lexical_article_embeddings_batch(
+                kept_texts, kept_sources, kept_syms, news_dim, token_cache
+            )
+            for i_row, r_val in enumerate(kept_ready):
+                events_out.append((r_val, embs[i_row]))
+
+    return events_out
+
+
+def _load_pit_membership_intervals(
+    v2_membership_path: Path | None,
+    spx_membership_rows: Sequence[tuple[Any, ...]],
+) -> list[tuple[str, float, float]]:
+    """Combine ``v2`` PIT ``membership_intervals.parquet`` and ``public.index_membership``."""
+    raw_by_tk: dict[str, list[tuple[float, float]]] = {}
+
+    if v2_membership_path is not None and v2_membership_path.exists():
+        tbl = pq.read_table(
+            v2_membership_path,
+            columns=["symbol", "start_date_utc", "end_date_utc", "known_time"],
+        )
+        df_m = tbl.to_pandas()
+        st_ser = pd.to_datetime(df_m["start_date_utc"], utc=True)
+        kn_ser = pd.to_datetime(df_m["known_time"], utc=True)
+        en_ser = pd.to_datetime(df_m["end_date_utc"], utc=True)
+        for sym, st_dt, kn_dt, en_dt in zip(
+            df_m["symbol"].tolist(),
+            st_ser.tolist(),
+            kn_ser.tolist(),
+            en_ser.tolist(),
+            strict=True,
+        ):
+            tk = str(sym or "").strip().upper()
+            if not tk or pd.isna(st_dt) or pd.isna(kn_dt):
+                continue
+            eff_start = max(float(st_dt.timestamp()), float(kn_dt.timestamp()))
+            eff_end = float(en_dt.timestamp()) if pd.notna(en_dt) else float("inf")
+            if eff_end > eff_start:
+                raw_by_tk.setdefault(tk, []).append((eff_start, eff_end))
+
+    if spx_membership_rows:
+        snap_by_rel: dict[float, set[str]] = {}
+        for _snap_at, rel_at, tk_raw in spx_membership_rows:
+            tk = str(tk_raw or "").strip().upper()
+            if tk and rel_at is not None:
+                r_ep = rel_at.astimezone(UTC).timestamp()
+                snap_by_rel.setdefault(r_ep, set()).add(tk)
+        sorted_rels = sorted(snap_by_rel.keys())
+
+        if not raw_by_tk:
+            # Convert snapshot series into exact half-open PIT intervals [r_start, r_exit)
+            open_start: dict[str, float] = {}
+            for r_ep in sorted_rels:
+                cur_set = snap_by_rel[r_ep]
+                for tk_open in list(open_start.keys()):
+                    if tk_open not in cur_set:
+                        s_ep = open_start.pop(tk_open)
+                        if r_ep > s_ep:
+                            raw_by_tk.setdefault(tk_open, []).append((s_ep, r_ep))
+                for tk_in in cur_set:
+                    if tk_in not in open_start:
+                        open_start[tk_in] = r_ep
+            for tk_open, s_ep in open_start.items():
+                raw_by_tk.setdefault(tk_open, []).append((s_ep, float("inf")))
+        else:
+            # Union any newer public.index_membership additions not yet in v2 intervals
+            for r_ep in sorted_rels:
+                for tk_in in snap_by_rel[r_ep]:
+                    existing = raw_by_tk.get(tk_in, [])
+                    covered = any(s <= r_ep < e for s, e in existing)
+                    if not covered:
+                        raw_by_tk.setdefault(tk_in, []).append((r_ep, float("inf")))
+
+    # Coalesce overlapping or touching intervals per ticker
+    merged_out: list[tuple[str, float, float]] = []
+    for tk in sorted(raw_by_tk.keys()):
+        ivs = sorted(raw_by_tk[tk], key=lambda p: (p[0], p[1]))
+        cur_s, cur_e = ivs[0]
+        for nxt_s, nxt_e in ivs[1:]:
+            if nxt_s <= cur_e:
+                cur_e = max(cur_e, nxt_e)
+            else:
+                merged_out.append((tk, cur_s, cur_e))
+                cur_s, cur_e = nxt_s, nxt_e
+        merged_out.append((tk, cur_s, cur_e))
+    return merged_out
+
+
+def allocate_dynamic_pit_slots(
+    t0_sp500: np.ndarray,
+    intervals: Sequence[tuple[str, float, float]],
+    *,
+    max_stocks: int = 500,
+    swap_cooldown_bars: int = 24,
+) -> DynamicSlotSchedule:
+    """Assign ``0..max_stocks-1`` slots strictly causally with dynamic reuse & swap cooldown.
+
+    - At ``t0_sp500[0]``, active PIT members (``eff_start <= t0_sp500[0] < eff_end``) are sorted
+      alphabetically and assigned slots ``0..K-1`` (up to ``max_stocks``) with zero cooldown.
+    - Whenever an occupant exits at ``T >= eff_end``, its slot becomes free and is deterministically
+      assigned to the earliest waiting/incoming PIT addition (ordered by ``(eff_start, ticker)``).
+    - Every recycled slot enforces a ``swap_cooldown_bars`` (default ``24``) inactive mask window
+      ``[bar_lo, bar_lo + 24)`` so ``#3 DeltaLag``'s 24-bar lookback window never cross-correlates
+      returns across two different tickers sharing a recycled slot.
+    """
+    n_bars_sp = len(t0_sp500)
+    if n_bars_sp == 0 or max_stocks <= 0 or not intervals:
+        return DynamicSlotSchedule(
+            n_slots=0, swap_cooldown_bars=swap_cooldown_bars, segments=()
+        )
+
+    t0_first = float(t0_sp500[0])
+    init_active: list[tuple[str, int]] = []
+    additions_by_bar: dict[int, list[tuple[float, str, int]]] = {}
+    event_bars_set: set[int] = set()
+
+    for tk_raw, eff_start, eff_end in intervals:
+        tk = str(tk_raw).strip().upper()
+        if not tk or eff_end <= eff_start:
+            continue
+        b_start = int(np.searchsorted(t0_sp500, eff_start, side="left"))
+        b_end = (
+            int(np.searchsorted(t0_sp500, eff_end, side="left"))
+            if math.isfinite(eff_end)
+            else n_bars_sp
+        )
+        b_end = min(n_bars_sp, b_end)
+        if b_start >= n_bars_sp or b_end <= 0 or b_end <= b_start:
+            continue
+        if eff_start <= t0_first or b_start == 0:
+            init_active.append((tk, b_end))
+            if 0 < b_end < n_bars_sp:
+                event_bars_set.add(b_end)
+        else:
+            additions_by_bar.setdefault(b_start, []).append((float(eff_start), tk, b_end))
+            event_bars_set.add(b_start)
+            if 0 < b_end < n_bars_sp:
+                event_bars_set.add(b_end)
+
+    # Deduplicate initial active tickers (keeping longest open end bar) & sort alphabetically
+    init_map: dict[str, int] = {}
+    for tk, b_end in init_active:
+        init_map[tk] = max(init_map.get(tk, 0), b_end)
+    init_sorted = sorted(init_map.items(), key=lambda kv: kv[0])
+
+    # Active occupant state: slot -> [ticker, bar_lo, b_end, active_lo, is_recycled]
+    occupants: dict[int, list[Any]] = {}
+    tk_to_active_slot: dict[str, int] = {}
+    slot_ever_used = [False] * max_stocks
+    pending_queue: list[tuple[float, str, int]] = []
+    segments: list[SlotSegment] = []
+
+    for idx_i, (tk, b_end) in enumerate(init_sorted):
+        if idx_i < max_stocks:
+            occupants[idx_i] = [tk, 0, b_end, 0, False]
+            tk_to_active_slot[tk] = idx_i
+            slot_ever_used[idx_i] = True
+        else:
+            pending_queue.append((t0_first, tk, b_end))
+
+    free_slots: list[int] = list(range(min(len(init_sorted), max_stocks), max_stocks))
+
+    for b_now in sorted(event_bars_set):
+        if b_now <= 0 or b_now >= n_bars_sp:
+            continue
+
+        # 1. Release slots whose occupant exited at b_now
+        exiting_slots = [s for s, occ in occupants.items() if int(occ[2]) <= b_now]
+        for s in sorted(exiting_slots):
+            occ = occupants.pop(s)
+            tk_to_active_slot.pop(str(occ[0]), None)
+            segments.append(
+                SlotSegment(
+                    slot=s,
+                    ticker=str(occ[0]),
+                    bar_lo=int(occ[1]),
+                    bar_hi=b_now,
+                    active_lo=int(occ[3]),
+                    is_recycled=bool(occ[4]),
+                )
+            )
+            free_slots.append(s)
+        if exiting_slots:
+            free_slots.sort()
+
+        # 2. Drop any queued intervals that already expired by b_now
+        if pending_queue:
+            pending_queue = [item for item in pending_queue if item[2] > b_now]
+
+        # 3. Enqueue causal additions arriving at b_now
+        new_adds = sorted(additions_by_bar.get(b_now, []), key=lambda x: (x[0], x[1]))
+        for eff_s, tk, b_end in new_adds:
+            if tk in tk_to_active_slot:
+                cur_s = tk_to_active_slot[tk]
+                occupants[cur_s][2] = max(int(occupants[cur_s][2]), b_end)
+                if 0 < b_end < n_bars_sp:
+                    event_bars_set.add(b_end)
+                continue
+            # Also avoid duplicate entries in pending_queue
+            already_queued = False
+            for q_i, (q_es, q_tk, q_end) in enumerate(pending_queue):
+                if q_tk == tk:
+                    pending_queue[q_i] = (q_es, q_tk, max(q_end, b_end))
+                    already_queued = True
+                    break
+            if not already_queued:
+                pending_queue.append((eff_s, tk, b_end))
+
+        # 4. Assign free slots deterministically (lowest slot index -> FIFO pending addition)
+        while free_slots and pending_queue:
+            s = free_slots.pop(0)
+            _eff_s, tk, b_end = pending_queue.pop(0)
+            recycled = slot_ever_used[s]
+            slot_ever_used[s] = True
+            act_lo = min(b_end, b_now + swap_cooldown_bars) if recycled else b_now
+            occupants[s] = [tk, b_now, b_end, act_lo, recycled]
+            tk_to_active_slot[tk] = s
+
+    # Flush all occupants still active at end of timeline
+    for s in sorted(occupants.keys()):
+        occ = occupants[s]
+        b_hi = min(n_bars_sp, int(occ[2]))
+        if b_hi > int(occ[1]):
+            segments.append(
+                SlotSegment(
+                    slot=s,
+                    ticker=str(occ[0]),
+                    bar_lo=int(occ[1]),
+                    bar_hi=b_hi,
+                    active_lo=min(b_hi, int(occ[3])),
+                    is_recycled=bool(occ[4]),
+                )
+            )
+
+    segments.sort(key=lambda seg: (seg.slot, seg.bar_lo))
+    n_slots = max((seg.slot + 1 for seg in segments), default=0)
+    return DynamicSlotSchedule(
+        n_slots=n_slots,
+        swap_cooldown_bars=swap_cooldown_bars,
+        segments=tuple(segments),
     )
 
 
@@ -1264,17 +1732,18 @@ def _fetch_pm_pit_tables_readonly(
             )
             out["articles"] = cur.fetchall()
 
-            # 4. public.index_membership SPX snapshots + public.meta_scores for 2026
+            # 4. public.index_membership SPX snapshots + public.meta_scores in [min_utc, max_utc]
+            pit_floor_utc = min_utc - timedelta(days=45)
             cur.execute(
                 """
                 SELECT snapshot_at, released_at, ticker
                 FROM public.index_membership
                 WHERE index_code = 'SPX'
-                  AND snapshot_at >= '2025-12-01'
+                  AND snapshot_at >= %s
                   AND released_at <= %s
                 ORDER BY released_at ASC, ticker ASC
                 """,
-                (max_utc,),
+                (pit_floor_utc, max_utc),
             )
             out["spx_membership"] = cur.fetchall()
 
@@ -1283,32 +1752,137 @@ def _fetch_pm_pit_tables_readonly(
                 SELECT a.ticker, ms.asof, ms.score, ms.conviction, ms.market_risk
                 FROM public.meta_scores ms
                 INNER JOIN public.assets a ON a.asset_id = ms.asset_id
-                WHERE ms.asof >= '2025-12-01'
+                WHERE ms.asof >= %s
                   AND ms.asof <= %s
                 ORDER BY ms.asof ASC
                 """,
-                (max_utc,),
+                (pit_floor_utc, max_utc),
             )
             out["meta_scores"] = cur.fetchall()
 
     return out
 
 
+def _populate_sp500_ticker_year(
+    tk_sym: str,
+    raw_sub: pd.DataFrame,
+    *,
+    grid_yr: pd.Series,
+    y_min_utc: pd.Timestamp,
+    y_max_utc: pd.Timestamp,
+    y_lo: int,
+    y_hi: int,
+    breaks_yr: np.ndarray,
+    sess_start_yr: np.ndarray,
+    spy_ret_yr: np.ndarray,
+    segs_for_tk: Sequence[SlotSegment],
+    ticker_tail: dict[str, dict[str, Any]],
+    mm_panel: np.ndarray,
+    mm_mask: np.ndarray,
+    y_ret_mat: np.ndarray,
+    y_dvol_mat: np.ndarray,
+) -> None:
+    """Align one constituent's 1m bars for a single calendar year with trailing carry-over."""
+    y_len = y_hi - y_lo
+    rel_c = "released_at" if "released_at" in raw_sub.columns else "ts"
+    rel_dt = pd.to_datetime(raw_sub[rel_c], utc=True)
+    in_yr = (rel_dt >= y_min_utc) & (rel_dt <= y_max_utc)
+    sub = raw_sub.loc[in_yr]
+    prev_st = ticker_tail.get(tk_sym)
+    if sub.empty and prev_st is None:
+        return
+
+    fb_px = float(prev_st["last_close"]) if prev_st is not None else 50.0
+    al = _align_bars_pit_to_grid(grid_yr, sub, fallback_px=fb_px)
+    sc = al["close"]
+    so = al["open"]
+    sh = al["high"]
+    sl_p = al["low"]
+    sv = al["volume"]
+
+    sr = np.zeros(y_len, dtype=np.float64)
+    if y_len > 1:
+        sr[1:] = np.diff(np.log(np.maximum(sc, _EPS)))
+        sr[breaks_yr] = np.log(
+            np.maximum(sc[breaks_yr], _EPS) / np.maximum(so[breaks_yr], _EPS)
+        )
+    if y_lo > 0 and prev_st is not None:
+        sr[0] = math.log(max(float(sc[0]), _EPS) / max(float(so[0]), _EPS))
+
+    ret_pref = prev_st["ret_tail"] if prev_st is not None else np.zeros(0, dtype=np.float64)
+    dvol_pref = prev_st["dvol_tail"] if prev_st is not None else np.zeros(0, dtype=np.float64)
+    sr_ext = np.concatenate([ret_pref, sr]) if len(ret_pref) > 0 else sr
+    kr = len(ret_pref)
+    rm5 = _vec_rolling_mean(sr_ext, 5)[kr:]
+    rm15 = _vec_rolling_mean(sr_ext, 15)[kr:]
+    rs15 = _vec_rolling_std(sr_ext, 15)[kr:]
+
+    dv_cur = sc * sv
+    dv_ext = np.concatenate([dvol_pref, dv_cur]) if len(dvol_pref) > 0 else dv_cur
+    kd = len(dvol_pref)
+    dvol_390 = _vec_rolling_mean(dv_ext, 390)[kd:]
+
+    ticker_tail[tk_sym] = {
+        "last_close": float(sc[-1]),
+        "ret_tail": sr_ext[-14:].copy(),
+        "dvol_tail": dv_ext[-389:].copy(),
+    }
+
+    f_mat = np.zeros((y_len, 10), dtype=np.float32)
+    f_mat[:, 0] = sr.astype(np.float32)
+    f_mat[:, 1] = rm5.astype(np.float32)
+    f_mat[:, 2] = rm15.astype(np.float32)
+    f_mat[:, 3] = rs15.astype(np.float32)
+    f_mat[:, 4] = np.log(np.maximum(sh, _EPS) / np.maximum(sl_p, _EPS)).astype(np.float32)
+    f_mat[:, 5] = np.log(np.maximum(sc, _EPS) / np.maximum(so, _EPS)).astype(np.float32)
+    f_mat[:, 6] = np.log1p(np.maximum(sv, 0.0)).astype(np.float32)
+    f_mat[:, 7] = np.log(np.maximum(sc, _EPS) / np.maximum(so[sess_start_yr], _EPS)).astype(
+        np.float32
+    )
+    f_mat[:, 8] = (sr - spy_ret_yr).astype(np.float32)
+    f_mat[:, 9] = al["exact_bar"].astype(np.float32)
+
+    for seg in segs_for_tk:
+        g_lo = max(y_lo, seg.bar_lo)
+        g_hi = min(y_hi, seg.bar_hi)
+        if g_hi <= g_lo:
+            continue
+        loc_lo = g_lo - y_lo
+        loc_hi = g_hi - y_lo
+        mm_panel[g_lo:g_hi, seg.slot, :] = f_mat[loc_lo:loc_hi].astype(np.float16)
+
+        # Enforce 24-bar cooldown mask on recycled slots after a swap
+        act_g_lo = max(g_lo, seg.active_lo)
+        if act_g_lo < g_hi:
+            act_loc_lo = act_g_lo - y_lo
+            mm_mask[act_g_lo:g_hi, seg.slot] = True
+            y_ret_mat[act_loc_lo:loc_hi, seg.slot] = sr[act_loc_lo:loc_hi].astype(np.float32)
+            y_dvol_mat[act_loc_lo:loc_hi, seg.slot] = dvol_390[act_loc_lo:loc_hi].astype(
+                np.float32
+            )
+
+
 def build_causal_intraday_cache(
     output_dir: Path | None = None,
     *,
     settings: DtSettings | None = None,
+    experiment: Literal["exp030", "exp032"] = "exp032",
     start_date: str | None = None,
     end_date: str | None = None,
     etf_bars_override: Mapping[str, pd.DataFrame] | None = None,
     yahoo_bars_override: Mapping[str, pd.DataFrame] | None = None,
     sp500_2026_dir_override: Path | None = None,
+    sp500_by_year_root_override: Path | None = None,
+    v2_membership_parquet_override: Path | None = None,
+    v2_articles_parquet_override: Path | None = None,
     pm_tables_override: Mapping[str, Any] | None = None,
     force_rebuild: bool = False,
 ) -> IntradayDatasetCache:
     """Build or load the strictly causal Option B tensor cache in ``processed_dir``."""
     cfg = settings or load_settings()
-    bcfg = cfg.data.exp030_backfill
+    bcfg: Exp030BackfillCfg | Exp032BackfillCfg = (
+        cfg.data.exp032_backfill if experiment == "exp032" else cfg.data.exp030_backfill
+    )
     cache_dir = Path(output_dir) if output_dir is not None else dt_path(bcfg.processed_dir)
 
     if not force_rebuild and (cache_dir / "meta.json").exists():
@@ -1360,6 +1934,11 @@ def build_causal_intraday_cache(
 
     # 2. Load Core + Sector ETF 1m bars & align strictly causally (released_at <= T)
     core_dir = dt_path(bcfg.core_parquet_dir)
+    legacy_core_dir = (
+        dt_path(bcfg.legacy_core_parquet_dir)
+        if isinstance(bcfg, Exp032BackfillCfg)
+        else None
+    )
     all_etfs = list(dict.fromkeys([*bcfg.core_etfs, *bcfg.sector_etfs]))
     aligned_etfs: dict[str, dict[str, np.ndarray]] = {}
 
@@ -1368,6 +1947,10 @@ def build_causal_intraday_cache(
             df_sym = etf_bars_override.get(sym)
         else:
             pfile = core_dir / f"{sym}.parquet"
+            if not pfile.exists() and legacy_core_dir is not None:
+                alt = legacy_core_dir / f"{sym}.parquet"
+                if alt.exists():
+                    pfile = alt
             df_sym = pq.read_table(pfile).to_pandas() if pfile.exists() else None
         aligned_etfs[sym] = _align_bars_pit_to_grid(grid_series, df_sym, fallback_px=100.0)
 
@@ -1590,175 +2173,164 @@ def build_causal_intraday_cache(
     etf_z[:, :, 9] = etf_raw[:, :, 9]
     etf_panel = etf_z.astype(np.float16)
 
-    # 7. Build 2026 500-stock S&P 500 1m memmap panel + FCIX 500-stock dispersion override
+    # 7. Build multi-year 500-stock S&P 500 1m memmap panel + FCIX 500-stock dispersion override
     sp500_start_ts = datetime.fromisoformat(f"{bcfg.sp500_start_date}T00:00:00+00:00").timestamp()
-    idx_2026_arr = np.flatnonzero(t0_epoch_s >= sp500_start_ts)
-    sp500_dir = (
-        Path(sp500_2026_dir_override)
-        if sp500_2026_dir_override is not None
-        else dt_path(bcfg.sp500_parquet_dir)
-    )
-    sp500_files = sorted(sp500_dir.glob("batch_*.parquet")) if sp500_dir.exists() else []
+    idx_sp500_arr = np.flatnonzero(t0_epoch_s >= sp500_start_ts)
 
-    if len(idx_2026_arr) > 0 and sp500_files:
-        idx_2026_start = int(idx_2026_arr[0])
-        n_2026 = int(n_bars - idx_2026_start)
-        grid_2026 = grid_series.iloc[idx_2026_start:].reset_index(drop=True)
-        t0_2026 = t0_epoch_s[idx_2026_start:]
-        sess_2026 = session_ids[idx_2026_start:]
-        breaks_2026 = np.flatnonzero(np.diff(sess_2026) != 0) + 1
-        sess_start_2026 = np.zeros(n_2026, dtype=np.int64)
-        b_26 = np.concatenate([[0], breaks_2026, [n_2026]])
-        for bi in range(len(b_26) - 1):
-            sess_start_2026[b_26[bi] : b_26[bi + 1]] = b_26[bi]
+    n_sp500_slot_swaps = 0
+    if len(idx_sp500_arr) > 0:
+        idx_sp500_start = int(idx_sp500_arr[0])
+        n_sp500_bars = int(n_bars - idx_sp500_start)
+        grid_sp500 = grid_series.iloc[idx_sp500_start:].reset_index(drop=True)
+        t0_sp500 = t0_epoch_s[idx_sp500_start:]
+        sess_sp500 = session_ids[idx_sp500_start:]
+        bar_years_sp = np.asarray(
+            [grid_ts_list[idx_sp500_start + k].year for k in range(n_sp500_bars)],
+            dtype=np.int32,
+        )
+        sp_years = [int(y) for y in np.unique(bar_years_sp)]
 
-        # Collect tickers deterministically by PIT pre-2026 membership + alphabetical order
-        # (never rank slot order by full-year volume so future bars cannot permute earlier slots!)
+        # Discover year-partitioned shards (2020..2025/2026) + legacy 2026 shard directory
+        files_by_year: dict[int, list[Path]] = {}
+        if sp500_by_year_root_override is not None:
+            by_yr_root: Path | None = Path(sp500_by_year_root_override)
+        elif isinstance(bcfg, Exp032BackfillCfg):
+            by_yr_root = dt_path(bcfg.sp500_parquet_root)
+        else:
+            by_yr_root = None
+
+        if by_yr_root is not None and by_yr_root.exists():
+            for yr in sp_years:
+                ydir = by_yr_root / str(yr)
+                if ydir.exists():
+                    yfiles = visible_files(ydir, "batch_*.parquet")
+                    if yfiles:
+                        files_by_year[yr] = yfiles
+
+        if sp500_2026_dir_override is not None:
+            ov_dir = Path(sp500_2026_dir_override)
+            ov_files = visible_files(ov_dir, "batch_*.parquet") if ov_dir.exists() else []
+            if ov_files:
+                for yr in sp_years:
+                    if yr not in files_by_year or yr == 2026:
+                        files_by_year[yr] = ov_files
+        else:
+            leg_dir = (
+                dt_path(bcfg.legacy_sp500_2026_dir)
+                if isinstance(bcfg, Exp032BackfillCfg)
+                else dt_path(bcfg.sp500_parquet_dir)
+            )
+            if leg_dir.exists():
+                leg_files = visible_files(leg_dir, "batch_*.parquet")
+                if leg_files:
+                    if isinstance(bcfg, Exp032BackfillCfg):
+                        if 2026 in sp_years and 2026 not in files_by_year:
+                            files_by_year[2026] = leg_files
+                    else:
+                        for yr in sp_years:
+                            files_by_year.setdefault(yr, leg_files)
+
+        has_any_sp500_files = any(bool(fl) for fl in files_by_year.values())
+    else:
+        idx_sp500_start = n_bars
+        n_sp500_bars = 0
+        has_any_sp500_files = False
+
+    if n_sp500_bars > 0 and has_any_sp500_files:
         max_stocks = cfg.models.deltalag.max_stocks
-        present_tickers: set[str] = set()
-        for bf in sp500_files:
-            tbl_meta = pq.read_table(bf, columns=["ticker"])
-            if tbl_meta.num_rows == 0:
-                continue
-            for tk in tbl_meta.column("ticker").unique().to_pylist():
-                if tk:
-                    present_tickers.add(str(tk).upper())
+        cooldown_bars = cfg.models.deltalag.lookback_bars
 
-        # Prioritize initial PIT SPX members (released_at <= sp500_start_ts) alphabetically,
-        # followed by mid-year additions alphabetically up to max_stocks
-        init_pit_members: set[str] = set()
-        for _snap_at, rel_at, tk in pm_data.get("spx_membership", []):
-            if rel_at.astimezone(UTC).timestamp() <= sp500_start_ts and tk:
-                init_pit_members.add(str(tk).upper())
-        ordered_init = sorted(present_tickers & init_pit_members)
-        ordered_later = sorted(present_tickers - init_pit_members)
-        ranked_tickers = (ordered_init + ordered_later)[:max_stocks]
-        n_sp500 = len(ranked_tickers)
-        tk_to_slot = {tk: i for i, tk in enumerate(ranked_tickers)}
+        if v2_membership_parquet_override is not None:
+            v2_mem_path: Path | None = Path(v2_membership_parquet_override)
+        elif (
+            experiment == "exp032"
+            and pm_tables_override is None
+            and isinstance(bcfg, Exp032BackfillCfg)
+        ):
+            v2_mem_path = dt_path(bcfg.v2_membership_parquet)
+        else:
+            v2_mem_path = None
+
+        pit_intervals = _load_pit_membership_intervals(
+            v2_mem_path, pm_data.get("spx_membership", [])
+        )
+        if pit_intervals:
+            schedule = allocate_dynamic_pit_slots(
+                t0_sp500,
+                pit_intervals,
+                max_stocks=max_stocks,
+                swap_cooldown_bars=cooldown_bars,
+            )
+        else:
+            # Fallback when no membership tables are supplied: alphabetical unique shard tickers
+            present_tks: set[str] = set()
+            seen_files: set[Path] = set()
+            for fl in files_by_year.values():
+                for bf in fl:
+                    if bf in seen_files:
+                        continue
+                    seen_files.add(bf)
+                    tbl_m = pq.read_table(bf, columns=["ticker"])
+                    for tk_v in tbl_m.column("ticker").unique().to_pylist():
+                        if tk_v:
+                            present_tks.add(str(tk_v).strip().upper())
+            static_segs = tuple(
+                SlotSegment(
+                    slot=i,
+                    ticker=tk,
+                    bar_lo=0,
+                    bar_hi=n_sp500_bars,
+                    active_lo=0,
+                    is_recycled=False,
+                )
+                for i, tk in enumerate(sorted(present_tks)[:max_stocks])
+            )
+            schedule = DynamicSlotSchedule(
+                n_slots=len(static_segs),
+                swap_cooldown_bars=cooldown_bars,
+                segments=static_segs,
+            )
+
+        n_sp500 = schedule.n_slots
+        n_sp500_slot_swaps = sum(1 for seg in schedule.segments if seg.is_recycled)
 
         if n_sp500 > 0:
             mm_panel = np.memmap(
-                cache_dir / "sp500_panel_2026.mmap",
+                cache_dir / "sp500_panel.mmap",
                 dtype=np.float16,
                 mode="w+",
-                shape=(n_2026, n_sp500, 10),
+                shape=(n_sp500_bars, n_sp500, 10),
             )
             mm_mask = np.memmap(
-                cache_dir / "sp500_mask_2026.mmap",
+                cache_dir / "sp500_mask.mmap",
                 dtype=np.bool_,
                 mode="w+",
-                shape=(n_2026, n_sp500),
+                shape=(n_sp500_bars, n_sp500),
             )
             mm_weights = np.memmap(
-                cache_dir / "sp500_weights_2026.mmap",
+                cache_dir / "sp500_weights.mmap",
                 dtype=np.float32,
                 mode="w+",
-                shape=(n_2026, n_sp500),
+                shape=(n_sp500_bars, n_sp500),
             )
             mm_priors = np.memmap(
-                cache_dir / "sp500_priors_2026.mmap",
+                cache_dir / "sp500_priors.mmap",
                 dtype=np.float16,
                 mode="w+",
-                shape=(n_2026, n_sp500, 3),
+                shape=(n_sp500_bars, n_sp500, 3),
             )
             mm_panel[:] = 0
             mm_mask[:] = False
             mm_weights[:] = 0.0
             mm_priors[:] = 0
 
-            ret_2026_mat = np.zeros((n_2026, n_sp500), dtype=np.float32)
-            dvol_2026_mat = np.zeros((n_2026, n_sp500), dtype=np.float32)
-            spy_ret_26 = spy_ret[idx_2026_start:]
-
-            for bf in sp500_files:
-                df_b = pq.read_table(bf).to_pandas()
-                if df_b.empty:
-                    continue
-                for tk_raw, sub in df_b.groupby("ticker"):
-                    tk = str(tk_raw).upper()
-                    slot = tk_to_slot.get(tk)
-                    if slot is None:
-                        continue
-                    al = _align_bars_pit_to_grid(grid_2026, sub, fallback_px=50.0)
-                    sc = al["close"]
-                    so = al["open"]
-                    sh = al["high"]
-                    sl_p = al["low"]
-                    sv = al["volume"]
-                    sr = np.zeros(n_2026, dtype=np.float64)
-                    if n_2026 > 1:
-                        sr[1:] = np.diff(np.log(np.maximum(sc, _EPS)))
-                        sr[breaks_2026] = np.log(
-                            np.maximum(sc[breaks_2026], _EPS) / np.maximum(so[breaks_2026], _EPS)
-                        )
-                    ret_2026_mat[:, slot] = sr.astype(np.float32)
-                    # Causal trailing 390-bar dollar volume proxy for liquidity/cap weight
-                    dvol_2026_mat[:, slot] = _vec_rolling_mean(sc * sv, 390).astype(np.float32)
-
-                    f_mat = np.zeros((n_2026, 10), dtype=np.float32)
-                    f_mat[:, 0] = sr.astype(np.float32)
-                    f_mat[:, 1] = _vec_rolling_mean(sr, 5).astype(np.float32)
-                    f_mat[:, 2] = _vec_rolling_mean(sr, 15).astype(np.float32)
-                    f_mat[:, 3] = _vec_rolling_std(sr, 15).astype(np.float32)
-                    f_mat[:, 4] = np.log(np.maximum(sh, _EPS) / np.maximum(sl_p, _EPS)).astype(
-                        np.float32
-                    )
-                    f_mat[:, 5] = np.log(np.maximum(sc, _EPS) / np.maximum(so, _EPS)).astype(
-                        np.float32
-                    )
-                    f_mat[:, 6] = np.log1p(np.maximum(sv, 0.0)).astype(np.float32)
-                    f_mat[:, 7] = np.log(
-                        np.maximum(sc, _EPS) / np.maximum(so[sess_start_2026], _EPS)
-                    ).astype(np.float32)
-                    f_mat[:, 8] = (sr - spy_ret_26).astype(np.float32)
-                    f_mat[:, 9] = al["exact_bar"].astype(np.float32)
-                    mm_panel[:, slot, :] = f_mat.astype(np.float16)
-                    mm_mask[:, slot] = True
-
-            # Enforce PIT public.index_membership (released_at <= T) on mm_mask
-            spx_rows = pm_data.get("spx_membership", [])
-            if spx_rows:
-                snap_by_rel: dict[float, set[str]] = {}
-                for _snap_at, rel_at, tk in spx_rows:
-                    r_ep = rel_at.astimezone(UTC).timestamp()
-                    snap_by_rel.setdefault(r_ep, set()).add(str(tk).upper())
-                sorted_rels = sorted(snap_by_rel.keys())
-                rel_arr = np.asarray(sorted_rels, dtype=np.float64)
-                snap_masks = np.zeros((len(sorted_rels), n_sp500), dtype=bool)
-                for r_i, r_ep in enumerate(sorted_rels):
-                    for tk in snap_by_rel[r_ep]:
-                        if tk in tk_to_slot:
-                            snap_masks[r_i, tk_to_slot[tk]] = True
-                pit_snap_idx = np.searchsorted(rel_arr, t0_2026, side="right") - 1
-                valid_pit = pit_snap_idx >= 0
-                if np.any(valid_pit):
-                    pit_m = snap_masks[np.maximum(pit_snap_idx, 0)]
-                    mm_mask[valid_pit] = mm_mask[valid_pit] & pit_m[valid_pit]
-
-            # Cross-sectionally z-score each 2026 bar strictly across active PIT constituents
-            chunk_26 = 4096
-            for st in range(0, n_2026, chunk_26):
-                en = min(n_2026, st + chunk_26)
-                blk = np.asarray(mm_panel[st:en, :, :8], dtype=np.float32)
-                mk = np.asarray(mm_mask[st:en], dtype=bool)[:, :, None]
-                cnt = np.maximum(np.sum(mk, axis=1, keepdims=True), 1.0)
-                mu = np.sum(np.where(mk, blk, 0.0), axis=1, keepdims=True) / cnt
-                var = np.sum(np.where(mk, (blk - mu) ** 2, 0.0), axis=1, keepdims=True) / cnt
-                sd = np.sqrt(np.maximum(var, 1e-12))
-                z_blk = np.where(mk & (sd > 1e-6), np.clip((blk - mu) / sd, -3.0, 3.0), 0.0)
-                mm_panel[st:en, :, :8] = z_blk.astype(np.float16)
-
-            # Causal liquidity/cap weights normalized strictly per bar
-            w_raw = np.where(mm_mask, np.maximum(dvol_2026_mat, 1.0), 0.0)
-            w_sum = np.maximum(np.sum(w_raw, axis=1, keepdims=True), 1e-8)
-            mm_weights[:] = (w_raw / w_sum).astype(np.float32)
-
-            # PIT portfolio_manager meta_scores priors (asof <= T)
+            # Pre-index PIT meta_scores by ticker (asof <= T)
+            ms_by_tk: dict[str, tuple[np.ndarray, np.ndarray]] = {}
             meta_rows = pm_data.get("meta_scores", [])
             if meta_rows:
-                ms_by_tk: dict[str, list[tuple[float, float, float, float]]] = {}
-                for tk, asof_dt, sc_v, conv_v, mr_v in meta_rows:
-                    ms_by_tk.setdefault(str(tk).upper(), []).append(
+                raw_ms: dict[str, list[tuple[float, float, float, float]]] = {}
+                for tk_m, asof_dt, sc_v, conv_v, mr_v in meta_rows:
+                    raw_ms.setdefault(str(tk_m).strip().upper(), []).append(
                         (
                             asof_dt.astimezone(UTC).timestamp(),
                             float(sc_v or 0.0),
@@ -1766,36 +2338,200 @@ def build_causal_intraday_cache(
                             float(mr_v or 0.0),
                         )
                     )
-                for tk, slot in tk_to_slot.items():
-                    entries = ms_by_tk.get(tk)
-                    if not entries:
-                        continue
-                    e_ts = np.asarray([e[0] for e in entries], dtype=np.float64)
-                    e_vals = np.asarray([e[1:] for e in entries], dtype=np.float32)
-                    p_idx = np.searchsorted(e_ts, t0_2026, side="right") - 1
-                    has_p = p_idx >= 0
-                    if np.any(has_p):
-                        vals_p = np.clip(e_vals[np.maximum(p_idx, 0)], -3.0, 3.0)
-                        mm_priors[has_p, slot, :] = vals_p[has_p].astype(np.float16)
-                        mm_panel[has_p, slot, 8] = vals_p[has_p, 0].astype(np.float16)
-                        mm_panel[has_p, slot, 9] = vals_p[has_p, 1].astype(np.float16)
+                for tk_m, entries in raw_ms.items():
+                    entries_s = sorted(entries, key=lambda e: e[0])
+                    ms_by_tk[tk_m] = (
+                        np.asarray([e[0] for e in entries_s], dtype=np.float64),
+                        np.asarray([e[1:] for e in entries_s], dtype=np.float32),
+                    )
 
-            # Upgrade 2026 FCIX dispersion/correlation with true 500-stock 1m returns
-            fc_26, fd_26 = _vec_fcix_dispersion(ret_2026_mat, window=15)
-            fcix_corr[idx_2026_start:] = fc_26
-            fcix_disp[idx_2026_start:] = fd_26
+            # Year-by-year streaming build with 390-bar carry-over buffer (< 2 GB peak RAM!)
+            ticker_tail: dict[str, dict[str, Any]] = {}
+            prev_fcix_tail = np.zeros((0, n_sp500), dtype=np.float32)
+
+            for yr in sp_years:
+                yr_idx = np.flatnonzero(bar_years_sp == yr)
+                if len(yr_idx) == 0:
+                    continue
+                y_lo = int(yr_idx[0])
+                y_hi = int(yr_idx[-1]) + 1
+                y_len = y_hi - y_lo
+
+                grid_yr = grid_sp500.iloc[y_lo:y_hi].reset_index(drop=True)
+                t0_yr = t0_sp500[y_lo:y_hi]
+                sess_yr = sess_sp500[y_lo:y_hi]
+                breaks_yr = np.flatnonzero(np.diff(sess_yr) != 0) + 1
+                sess_start_yr = np.zeros(y_len, dtype=np.int64)
+                b_yr = np.concatenate([[0], breaks_yr, [y_len]])
+                for bi in range(len(b_yr) - 1):
+                    sess_start_yr[b_yr[bi] : b_yr[bi + 1]] = b_yr[bi]
+
+                spy_ret_yr = spy_ret[idx_sp500_start + y_lo : idx_sp500_start + y_hi]
+
+                segs_yr_by_tk: dict[str, list[SlotSegment]] = {}
+                for seg in schedule.segments:
+                    if seg.bar_lo < y_hi and seg.bar_hi > y_lo:
+                        segs_yr_by_tk.setdefault(seg.ticker, []).append(seg)
+
+                y_ret_mat = np.zeros((y_len, n_sp500), dtype=np.float32)
+                y_dvol_mat = np.zeros((y_len, n_sp500), dtype=np.float32)
+                yr_files = files_by_year.get(yr, [])
+
+                tk_to_files: dict[str, list[Path]] = {}
+                for bf in yr_files:
+                    tbl_tks = pq.read_table(bf, columns=["ticker"])
+                    if tbl_tks.num_rows == 0:
+                        continue
+                    for tk_v in tbl_tks.column("ticker").unique().to_pylist():
+                        if not tk_v:
+                            continue
+                        tk_u = str(tk_v).strip().upper()
+                        if tk_u in segs_yr_by_tk:
+                            tk_to_files.setdefault(tk_u, []).append(bf)
+
+                y_max_utc = grid_yr.iloc[-1]
+                y_min_utc = grid_yr.iloc[0] - pd.Timedelta(days=10)
+
+                multi_file_tks = {tk_u for tk_u, fls in tk_to_files.items() if len(fls) > 1}
+                for bf in yr_files:
+                    df_b = pq.read_table(bf).to_pandas()
+                    if df_b.empty:
+                        continue
+                    for tk_raw, sub_df in df_b.groupby("ticker"):
+                        tk_u = str(tk_raw).strip().upper()
+                        if tk_u in segs_yr_by_tk and tk_u not in multi_file_tks:
+                            _populate_sp500_ticker_year(
+                                tk_u,
+                                sub_df,
+                                grid_yr=grid_yr,
+                                y_min_utc=y_min_utc,
+                                y_max_utc=y_max_utc,
+                                y_lo=y_lo,
+                                y_hi=y_hi,
+                                breaks_yr=breaks_yr,
+                                sess_start_yr=sess_start_yr,
+                                spy_ret_yr=spy_ret_yr,
+                                segs_for_tk=segs_yr_by_tk[tk_u],
+                                ticker_tail=ticker_tail,
+                                mm_panel=mm_panel,
+                                mm_mask=mm_mask,
+                                y_ret_mat=y_ret_mat,
+                                y_dvol_mat=y_dvol_mat,
+                            )
+                    del df_b
+
+                for tk_u in sorted(multi_file_tks):
+                    parts = [
+                        pq.read_table(bf, filters=[("ticker", "==", tk_u)]).to_pandas()
+                        for bf in tk_to_files[tk_u]
+                    ]
+                    merged_tk = pd.concat([p for p in parts if not p.empty], ignore_index=True)
+                    if not merged_tk.empty:
+                        _populate_sp500_ticker_year(
+                            tk_u,
+                            merged_tk,
+                            grid_yr=grid_yr,
+                            y_min_utc=y_min_utc,
+                            y_max_utc=y_max_utc,
+                            y_lo=y_lo,
+                            y_hi=y_hi,
+                            breaks_yr=breaks_yr,
+                            sess_start_yr=sess_start_yr,
+                            spy_ret_yr=spy_ret_yr,
+                            segs_for_tk=segs_yr_by_tk[tk_u],
+                            ticker_tail=ticker_tail,
+                            mm_panel=mm_panel,
+                            mm_mask=mm_mask,
+                            y_ret_mat=y_ret_mat,
+                            y_dvol_mat=y_dvol_mat,
+                        )
+
+                # Prune carry-over buffer to tickers still active at end of year yr
+                still_active_tks = {
+                    seg.ticker for seg in schedule.segments if seg.bar_lo < y_hi <= seg.bar_hi
+                }
+                ticker_tail = {
+                    k: v for k, v in ticker_tail.items() if k in still_active_tks
+                }
+
+                # Cross-sectionally z-score columns 0..7 per bar across active PIT constituents
+                chunk_sp = 4096
+                for st in range(y_lo, y_hi, chunk_sp):
+                    en = min(y_hi, st + chunk_sp)
+                    blk = np.asarray(mm_panel[st:en, :, :8], dtype=np.float32)
+                    mk = np.asarray(mm_mask[st:en], dtype=bool)[:, :, None]
+                    cnt = np.maximum(np.sum(mk, axis=1, keepdims=True), 1.0)
+                    mu = np.sum(np.where(mk, blk, 0.0), axis=1, keepdims=True) / cnt
+                    var = np.sum(np.where(mk, (blk - mu) ** 2, 0.0), axis=1, keepdims=True) / cnt
+                    sd = np.sqrt(np.maximum(var, 1e-12))
+                    z_blk = np.where(mk & (sd > 1e-6), np.clip((blk - mu) / sd, -3.0, 3.0), 0.0)
+                    mm_panel[st:en, :, :8] = z_blk.astype(np.float16)
+
+                # Causal liquidity/cap weights normalized strictly per bar
+                mk_yr = np.asarray(mm_mask[y_lo:y_hi], dtype=bool)
+                w_raw = np.where(mk_yr, np.maximum(y_dvol_mat, 1.0), 0.0)
+                w_sum = np.maximum(np.sum(w_raw, axis=1, keepdims=True), 1e-8)
+                mm_weights[y_lo:y_hi] = (w_raw / w_sum).astype(np.float32)
+
+                # Apply PIT meta_scores priors per segment (asof <= T)
+                if ms_by_tk:
+                    for seg in schedule.segments:
+                        if seg.bar_lo >= y_hi or seg.bar_hi <= y_lo:
+                            continue
+                        ms_pair = ms_by_tk.get(seg.ticker)
+                        if ms_pair is None:
+                            continue
+                        e_ts, e_vals = ms_pair
+                        g_lo = max(y_lo, seg.bar_lo)
+                        g_hi = min(y_hi, seg.bar_hi)
+                        seg_t0 = t0_yr[g_lo - y_lo : g_hi - y_lo]
+                        p_idx = np.searchsorted(e_ts, seg_t0, side="right") - 1
+                        has_p = p_idx >= 0
+                        if np.any(has_p):
+                            vals_p = np.clip(e_vals[np.maximum(p_idx, 0)], -3.0, 3.0)
+                            pri_sl = np.asarray(mm_priors[g_lo:g_hi, seg.slot, :], dtype=np.float32)
+                            pri_sl[has_p] = vals_p[has_p]
+                            mm_priors[g_lo:g_hi, seg.slot, :] = pri_sl.astype(np.float16)
+                            p8 = np.asarray(mm_panel[g_lo:g_hi, seg.slot, 8], dtype=np.float32)
+                            p9 = np.asarray(mm_panel[g_lo:g_hi, seg.slot, 9], dtype=np.float32)
+                            p8[has_p] = vals_p[has_p, 0]
+                            p9[has_p] = vals_p[has_p, 1]
+                            mm_panel[g_lo:g_hi, seg.slot, 8] = p8.astype(np.float16)
+                            mm_panel[g_lo:g_hi, seg.slot, 9] = p9.astype(np.float16)
+
+                # Upgrade FCIX dispersion/correlation seamlessly across year boundaries
+                if np.any(mk_yr):
+                    ret_fcix = (
+                        np.vstack([prev_fcix_tail, y_ret_mat])
+                        if len(prev_fcix_tail) > 0
+                        else y_ret_mat
+                    )
+                    kf = len(prev_fcix_tail)
+                    fc_y, fd_y = _vec_fcix_dispersion(ret_fcix, window=15)
+                    fc_y = fc_y[kf:]
+                    fd_y = fd_y[kf:]
+                    has_spx_bar = np.sum(mk_yr, axis=1) >= 2
+                    abs_lo = idx_sp500_start + y_lo
+                    abs_hi = idx_sp500_start + y_hi
+                    fcix_corr[abs_lo:abs_hi] = np.where(
+                        has_spx_bar, fc_y, fcix_corr[abs_lo:abs_hi]
+                    )
+                    fcix_disp[abs_lo:abs_hi] = np.where(
+                        has_spx_bar, fd_y, fcix_disp[abs_lo:abs_hi]
+                    )
+                    prev_fcix_tail = ret_fcix[-14:].copy()
 
             mm_panel.flush()
             mm_mask.flush()
             mm_weights.flush()
             mm_priors.flush()
         else:
-            idx_2026_start = n_bars
-            n_2026 = 0
+            idx_sp500_start = n_bars
+            n_sp500_bars = 0
             n_sp500 = 0
     else:
-        idx_2026_start = n_bars
-        n_2026 = 0
+        idx_sp500_start = n_bars
+        n_sp500_bars = 0
         n_sp500 = 0
 
     # Assemble 48-channel master_feats matching FeaturePipeline layout
@@ -1935,6 +2671,7 @@ def build_causal_intraday_cache(
 
     # Each event record: (ready_epoch_s, embedding_vec)
     pit_events: list[tuple[float, np.ndarray]] = []
+    seen_dedup_keys: set[tuple[int, str]] = set()
     for row in raw_art_rows:
         (
             _aid,
@@ -1951,10 +2688,14 @@ def build_causal_intraday_cache(
             d_tickers,
         ) = row
         rel_ep = rel_at.astimezone(UTC).timestamp()
+        if rel_ep > t0_epoch_s[-1]:
+            continue
+        title_s = str(title or "")
+        seen_dedup_keys.add((int(round(rel_ep)), title_s[:64].strip().lower()))
         tk_a = list(a_tickers or [])
         # Raw headline/8-K event available immediately at a.released_at (zero LLM lookahead!)
         pit_events.append(
-            (rel_ep, _title_lexical_embedding(str(title or ""), str(src or ""), tk_a, news_dim))
+            (rel_ep, _title_lexical_embedding(title_s, str(src or ""), tk_a, news_dim))
         )
         # LLM digest event ONLY enters stream at GREATEST(a.released_at, r.scored_at, d.scored_at)
         if r_scored_at is not None and d_scored_at is not None:
@@ -1975,6 +2716,30 @@ def build_causal_intraday_cache(
                 )
                 pit_events.append((ready_ep, emb_d))
 
+    # Merge & deduplicate C5-audited v2 PIT articles/8-Ks/FOMC statements (known_time <= T)
+    if v2_articles_parquet_override is not None:
+        v2_art_path: Path | None = Path(v2_articles_parquet_override)
+    elif (
+        experiment == "exp032"
+        and pm_tables_override is None
+        and isinstance(bcfg, Exp032BackfillCfg)
+    ):
+        v2_art_path = dt_path(bcfg.v2_articles_parquet)
+    else:
+        v2_art_path = None
+
+    n_v2_pit_events = 0
+    if v2_art_path is not None and v2_art_path.exists():
+        v2_events = _stream_v2_pit_articles(
+            v2_art_path,
+            min_known_ep=float(t0_epoch_s[0]) - 86400.0,
+            max_known_ep=float(t0_epoch_s[-1]),
+            news_dim=news_dim,
+            seen_dedup_keys=seen_dedup_keys,
+        )
+        n_v2_pit_events = len(v2_events)
+        pit_events.extend(v2_events)
+
     pit_events.sort(key=lambda pair: pair[0])
     unique_news_embs = np.zeros((len(pit_events) + 1, news_dim), dtype=np.float32)
     news_event_idx = np.full((n_bars, max_ev), -1, dtype=np.int32)
@@ -1982,25 +2747,22 @@ def build_causal_intraday_cache(
 
     if pit_events:
         ev_times = np.asarray([e[0] for e in pit_events], dtype=np.float64)
-        for i_ev, (_, vec) in enumerate(pit_events):
-            unique_news_embs[i_ev + 1] = vec
+        unique_news_embs[1:] = np.stack([e[1] for e in pit_events], axis=0)
 
-        # Vectorized searchsorted right-bound for each bar t: events with ev_times <= t0_epoch_s[t]
-        right_bounds = np.searchsorted(ev_times, t0_epoch_s, side="right")
+        # Fully vectorized trailing 60-minute PIT event lookup: ev_times in [T - 3600, T]
         lookback_s = 3600.0
-        for t in range(n_bars):
-            hi = int(right_bounds[t])
-            if hi <= 0:
-                continue
-            t_now = t0_epoch_s[t]
-            filled = 0
-            for e_j in range(hi - 1, -1, -1):
-                age = t_now - ev_times[e_j]
-                if age > lookback_s or filled >= max_ev:
-                    break
-                news_event_idx[t, filled] = e_j
-                news_dt_sec[t, filled] = float(max(0.0, age))
-                filled += 1
+        right_bounds = np.searchsorted(ev_times, t0_epoch_s, side="right")
+        left_bounds = np.searchsorted(ev_times, t0_epoch_s - lookback_s, side="left")
+        for k_ev in range(max_ev):
+            cand_idx = right_bounds - 1 - k_ev
+            valid_k = cand_idx >= left_bounds
+            if not np.any(valid_k):
+                break
+            chosen_ev = cand_idx[valid_k]
+            news_event_idx[valid_k, k_ev] = chosen_ev.astype(np.int32)
+            news_dt_sec[valid_k, k_ev] = np.maximum(
+                0.0, t0_epoch_s[valid_k] - ev_times[chosen_ev]
+            ).astype(np.float32)
 
     # 11. Compute 15:55 ET / 12:55 ET-capped Triple-Barrier Labels & forward targets
     spreads_px = np.maximum(ask_px - bid_px, spy_tick)
@@ -2017,7 +2779,7 @@ def build_causal_intraday_cache(
         vol_ewma_span_min=cfg.features.labels.vol_ewma_span_min,
     )
 
-    # 12. Persist all arrays to cache_dir on D:\
+    # 12. Persist all arrays to cache_dir
     np.save(cache_dir / "t0_epoch_s.npy", t0_epoch_s)
     np.save(cache_dir / "t1_epoch_s.npy", targets["t1_epoch_s"])
     np.save(cache_dir / "session_ids.npy", session_ids)
@@ -2042,17 +2804,23 @@ def build_causal_intraday_cache(
     np.save(cache_dir / "fwd_1m_rets_15.npy", targets["fwd_1m_rets_15"])
     np.save(cache_dir / "fwd_cum_ticks_15.npy", targets["fwd_cum_ticks_15"])
 
+    feat_ver = "dt_tier_c_v2_exp032" if experiment == "exp032" else "dt_tier_c_v1_exp030"
     meta = {
-        "feature_version": "dt_tier_c_v1_exp030",
+        "experiment": experiment,
+        "feature_version": feat_ver,
         "start_date": d_start.isoformat(),
         "end_date": d_end.isoformat(),
         "n_sessions": int(sess_counter),
         "n_bars": int(n_bars),
-        "idx_2026_start": int(idx_2026_start),
-        "n_2026_bars": int(n_2026),
+        "idx_sp500_start": int(idx_sp500_start),
+        "n_sp500_bars": int(n_sp500_bars),
+        "idx_2026_start": int(idx_sp500_start),
+        "n_2026_bars": int(n_sp500_bars),
         "n_sp500": int(n_sp500),
+        "n_sp500_slot_swaps": int(n_sp500_slot_swaps),
         "n_etf_panel": int(n_etf),
         "n_pit_news_events": int(len(pit_events)),
+        "n_v2_pit_news_events": int(n_v2_pit_events),
         "yahoo_real_bars": int(np.sum(yahoo_real_flag > 0.5)),
     }
     (cache_dir / "meta.json").write_text(

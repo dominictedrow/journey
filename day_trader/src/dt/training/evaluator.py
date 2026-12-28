@@ -9,13 +9,19 @@ import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import torch
 
 from dt.common.calendar import IntradaySessionCalendar
-from dt.common.config import EXECUTION_MODE_LOCKED, DtSettings, load_settings
+from dt.common.config import (
+    EXECUTION_MODE_LOCKED,
+    DtSettings,
+    Exp030BackfillCfg,
+    Exp032BackfillCfg,
+    load_settings,
+)
 from dt.common.paths import dt_path
 from dt.common.schemas import OrderMode, OrderTicket
 from dt.models.graphormer.model import GrandOrderGenGraphormer
@@ -139,19 +145,27 @@ def _sharpe_1d(r: np.ndarray, periods_per_year: float) -> float:
     return float(np.mean(arr) / sd * math.sqrt(periods_per_year))
 
 
-def evaluate_exp030_oos_and_cpcv(
+def evaluate_oos_and_cpcv(
     cache: IntradayDatasetCache,
     bundle_dir: Path | None = None,
     *,
     settings: DtSettings | None = None,
+    experiment: Literal["exp030", "exp032"] = "exp032",
     promote_if_retained: bool = True,
     active_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Run strict OOS holdout + Panel CPCV(6,2) + Autocorrelated DSR + RAS evaluation."""
     t0 = time.monotonic()
     cfg = settings or load_settings()
-    bcfg = cfg.data.exp030_backfill
-    bdir = Path(bundle_dir) if bundle_dir is not None else dt_path("models/exp030")
+    bcfg: Exp030BackfillCfg | Exp032BackfillCfg = (
+        cfg.data.exp032_backfill if experiment == "exp032" else cfg.data.exp030_backfill
+    )
+    default_bdir = (
+        dt_path(bcfg.model_bundle_dir)
+        if isinstance(bcfg, Exp032BackfillCfg)
+        else dt_path("models/exp030")
+    )
+    bdir = Path(bundle_dir) if bundle_dir is not None else default_bdir
     sp_dir = bdir / "specialists"
 
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
@@ -338,29 +352,31 @@ def evaluate_exp030_oos_and_cpcv(
         seed=42,
     )
 
-    # 5. Pre-registered EXP-030 Verdict Logic
+    # 5. Pre-registered RETAIN / REJECT / INCONCLUSIVE Verdict Gate
     sr_1x = float(oos_1x["annualized_sharpe"])
     sr_2x = float(oos_2x["annualized_sharpe"])
     mdd_usd = float(oos_1x["max_drawdown_usd"])
     flat_pct = float(oos_1x["flatten_compliance_pct"])
+    flat_ratio = round(flat_pct / 100.0, 4)
     fills_1x = int(oos_1x["trade_fill_events"])
     pbo_val = float(pbo_res.pbo)
+    max_dd_cap = min(30.0, float(cfg.risk_exec.cbf_qp.max_daily_loss_usd))
 
     if (
-        flat_pct < 100.0
-        or mdd_usd > cfg.risk_exec.cbf_qp.max_daily_loss_usd
+        flat_ratio < 1.0
+        or mdd_usd > max_dd_cap
         or sr_1x <= 0.0
         or pbo_val >= 0.65
     ):
         verdict = "REJECT"
     elif (
         sr_1x > 0.50
-        and sr_2x > 0.0
+        and sr_2x > 0.00
+        and fills_1x > 0
         and pbo_val < 0.50
         and dsr_prob > 0.50
-        and fills_1x > 0
-        and flat_pct == 100.0
-        and mdd_usd <= cfg.risk_exec.cbf_qp.max_daily_loss_usd
+        and mdd_usd <= max_dd_cap
+        and flat_ratio == 1.0
     ):
         verdict = "RETAIN"
     else:
@@ -392,9 +408,11 @@ def evaluate_exp030_oos_and_cpcv(
     clean_bh = {k: v for k, v in bh_1x.items() if k not in ("daily_returns", "bar_returns")}
 
     report = {
+        "experiment": experiment,
         "verdict": verdict,
         "promoted_to_active": promoted_to_active,
         "execution_mode": EXECUTION_MODE_LOCKED,
+        "flatten_compliance": flat_ratio,
         "oos_bars_evaluated": int(len(oos_idx)),
         "oos_sessions_evaluated": int(len(oos_eps)),
         "oos_1x_costs": clean_1x,
@@ -434,3 +452,41 @@ def evaluate_exp030_oos_and_cpcv(
         json.dumps(report, indent=2, sort_keys=True), encoding="utf-8"
     )
     return report
+
+
+def evaluate_exp032_oos_and_cpcv(
+    cache: IntradayDatasetCache,
+    bundle_dir: Path | None = None,
+    *,
+    settings: DtSettings | None = None,
+    promote_if_retained: bool = True,
+    active_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Run strict OOS holdout + Panel CPCV(6,2) + DSR + RAS evaluation for EXP-032."""
+    return evaluate_oos_and_cpcv(
+        cache,
+        bundle_dir=bundle_dir,
+        settings=settings,
+        experiment="exp032",
+        promote_if_retained=promote_if_retained,
+        active_dir=active_dir,
+    )
+
+
+def evaluate_exp030_oos_and_cpcv(
+    cache: IntradayDatasetCache,
+    bundle_dir: Path | None = None,
+    *,
+    settings: DtSettings | None = None,
+    promote_if_retained: bool = True,
+    active_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Backward-compatible wrapper evaluating an EXP-030 model bundle."""
+    return evaluate_oos_and_cpcv(
+        cache,
+        bundle_dir=bundle_dir,
+        settings=settings,
+        experiment="exp030",
+        promote_if_retained=promote_if_retained,
+        active_dir=active_dir,
+    )

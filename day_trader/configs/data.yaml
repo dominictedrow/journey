@@ -62,3 +62,28 @@ exp030_backfill:
   yahoo_parquet_dir: "data/yahoo_1m"
   sp500_parquet_dir: "data/sp500_1m_2026"
   processed_dir: "data/processed_exp030"
+
+exp032_backfill:
+  core_start_date: "2020-01-02"
+  core_end_date: "2026-12-24"
+  sp500_start_date: "2020-01-02"
+  sp500_end_date: "2026-12-24"
+  dev_end_date: "2026-09-30"
+  val_start_date: "2026-04-01"
+  oos_start_date: "2026-10-01"
+  core_etfs: ["SPY", "SH", "IVV", "VOO", "RSP", "TLT", "IEF", "HYG", "FXY", "VIXY"]
+  sector_etfs: ["XLK", "XLF", "XLV", "XLY", "XLC", "XLI", "XLP", "XLE", "XLU", "XLRE", "XLB"]
+  db_insert_etfs: ["SPY", "SH", "TLT", "IEF", "HYG", "FXY", "RSP"]
+  alpaca_adjustment: "all"
+  max_rps: 2.50
+  multi_symbol_batch_size: 25
+  yahoo_range: "7d"
+  core_parquet_dir: "data/equity_1m_core_7y"
+  legacy_core_parquet_dir: "data/equity_1m_core"
+  yahoo_parquet_dir: "data/yahoo_1m"
+  sp500_parquet_root: "data/sp500_1m_by_year"
+  legacy_sp500_2026_dir: "data/sp500_1m_2026"
+  v2_membership_parquet: "../portfolio_manager/v2/data/clean/d12_sp500_membership/membership_intervals.parquet"
+  v2_articles_parquet: "../portfolio_manager/v2/data/clean/articles.parquet"
+  processed_dir: "data/processed_exp032"
+  model_bundle_dir: "models/exp032"

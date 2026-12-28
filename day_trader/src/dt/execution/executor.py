@@ -344,6 +344,7 @@ class PaperOrderExecutor:
             current_contracts=self.position_contracts,
             daily_pnl_usd=daily_pnl,
             spread_ticks=spread_ticks,
+            reference_price=market_price,
         )
 
         fill_px, fee = self._apply_paper_fill(

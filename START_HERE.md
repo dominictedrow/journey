@@ -4,7 +4,30 @@
 
 ---
 
-## CURRENT CHECKPOINT: v45 / 2026-12-28 (Session 39 Complete, D-103 & D-104 — Multi-Account \$1k Isolation, `v1` Live + `EXP-031` Backtest, `v2` Data Gate `13/13 PASS` Unsigned, & `day_trader` `EXP-030` Option B Complete)
+## CURRENT CHECKPOINT: v46 / 2026-12-28 (Session 40 Complete, D-105 — `day_trader` `EXP-032` Full 7-Year `372.38M`-Bar Expansion, `1.0 bps` Notional CBF & Dual-GPU Retrain Complete)
+
+| | |
+|---|---|
+| **Phase** | **`day_trader` `EXP-032` FULL 7-YEAR (`2020–2026`, `372.38M` `1m` BARS + `451.4k` PIT NEWS) EXPANSION & DUAL-GPU RETRAIN COMPLETE (`D-105`):** (1) **7-Year Survivorship-Free `1m` Database (`5.65×` Expansion):** Backfilled `2020–2025` S&P 500 `1m` SIP (`129` ZSTD shards) + `2020–2021` `21` core/sector ETFs (`+1.53M` rows synced to `dt.raw_equity_1m`, `5.72M` total) + Yahoo `1m` refresh (`38.3k` rows), bringing `day_trader` on `D:` to **`372,382,503` `1m` bars** (`6.861 GB` across `151` SPX shards + `29` ETF/macro files, `0` HTTP `4xx` errors), and streamed `429,573` `C5`-audited `v2` PIT articles/8-Ks/FOMC statements + `782` PIT SPX intervals into `dt_tier_c_v2_exp032` (`1,755` sessions, **`673,155` `1m` RTH bars**, `100%` `500`-stock memmap coverage with `122` causal PIT slot swaps + 24-bar cooldown, **`451,415` PIT news events** = `10.93×` `EXP-030`). (2) **Notional `1.0 bps` CBF & Masked Gross Edge Head:** Added `no_trade_band_min_edge_bps: 1.0` (`\$0.01755`/tranche at `\$585` `SPY`) in `CbfQpSafetyShield` and masked (`modes >= 2`) unbiased signed **gross** 15m directional USD supervision (`63/63` `day_trader` `pytest` PASS, `ruff` 0 errors). (3) **Dual-GPU Retrain & `2026-Q4` OOS Diagnosis (`REJECT`, Staged in `models/exp032/`):** 7Y data strengthened specialists (`#6 fredformer` OOF IC `+0.0070 -> +0.0098, t=+6.65`, OOS `+0.0185`; `#9 cgcma` OOF flipped `-0.0035 -> +0.0030, t=+2.04`; `#3 deltalag` OOF `+0.0044, t=+3.00`, OOS inversion halved `-0.0429 -> -0.0228`; `#1 mbo_fusion` OOS `+0.0273`; `#10 macro_regime` OOS `+0.0205`; `#2 tlob` OOS `+0.0106`) and unblocked active validation trading (`367` & `220` fills clearing `1.0 bps` CBF). Those `587` active validation fills realized `-\$0.0095`/fill (exact `1`-cent `SPY` spread + queue adverse selection + fee friction vs `~0.5–1.1 bps` `1m`-bar 15m drift), so `IQN-CVaR-PPO` + `CbfQpSafetyShield` converged to capital preservation (`\$0.00` OOS PnL, `0.00%` MDD, `100%` `60/60` flat vs `SPY` `-\$84.81`, **`Panel CPCV(6,2)` `PBO = 0.0667`** vs `0.400` in `EXP-030`). |
+| **Last session** | S40 ([handoff](docs/handoffs/2026-12-28_s40_day_trader_exp032_7y_expansion.md)) |
+| **DB / Live** | `qt_db` (`:54320`, `public` mig `18`, `dt` mig `001` w/ `5.72M` 7Y ETF `1m` rows) & `qt_db_backup` (`:54321`) **Up**. `\quant_trader\scheduler` **Running** (`portfolio_manager/v1` unattended on `PA3BKC...` `\$1,000`). `v2` Data Gate **`13/13 PASS` — UNSIGNED**. `day_trader` `EXP-032` staged in `models/exp032/` (`models/active/` untouched). |
+| **Git** | Branch `vibe/quant_trader` — `EXP-032` code, configs, tests (`63/63` green), `results.md`, and `v46` ledger docs uncommitted locally awaiting Dom's commit/push OK. |
+
+### Next exact task
+1. **Commit & push `EXP-032` (on Dom's OK):** Secret-scan and commit explicit `EXP-032` files on `vibe/quant_trader`.
+2. **Sign `portfolio_manager/v2` Data Gate & start Wave 3 GPU training (on Dom's `"OK to train"`):** Sign `portfolio_manager/v2/reports/data_gate.json` (`13/13 PASS`) and train the 21 `v2` multi-day swing models across `cuda:0` + `cuda:1`.
+3. **Next `day_trader` Lever (`EXP-033`):** Either shift `day_trader` to a `60m–240m` intraday holding horizon (`~25–40 bps` target volatility vs `1`-cent spread) on the 7-year `372.38M`-bar database, or add genuine sub-second order-book microstructure (`Tier B` Databento `GLBX.MDP3` `\$125` free credit or live recorded `IexL1StreamParser` ticks).
+4. **Unattended `portfolio_manager/v1` 1-month benchmark:** Leave `\quant_trader\scheduler` + Docker `qt_db`/`qt_db_backup` running unattended on `PA3BKC...` (`\$1,000`).
+
+### Open questions for Dom
+- [ ] Ready to commit (and push) `EXP-032` on `vibe/quant_trader`?
+- [ ] Next up: unlock `portfolio_manager/v2` Wave 3 dual-GPU training (`"OK to train"`), test a `60m–240m` intraday horizon on `day_trader`'s new 7-year `372.38M`-bar database, or add sub-second L1/Databento L3 order-book data?
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v45 / 2026-12-28 (Session 39 Complete, D-103 & D-104 — Multi-Account \$1k Isolation, `v1` Live + `EXP-031` Backtest, `v2` Data Gate `13/13 PASS` Unsigned, & `day_trader` `EXP-030` Option B Complete)
 
 | | |
 |---|---|

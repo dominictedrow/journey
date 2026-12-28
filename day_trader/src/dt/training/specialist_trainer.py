@@ -24,7 +24,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import torch
@@ -33,7 +33,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from scipy.stats import spearmanr
 
-from dt.common.config import DtSettings, load_settings
+from dt.common.config import DtSettings, Exp030BackfillCfg, Exp032BackfillCfg, load_settings
 from dt.common.paths import dt_path
 from dt.common.schemas import SPECIALIST_ORDER, SpecialistOutput
 from dt.models.cgcma.model import Cgcma
@@ -63,9 +63,34 @@ class SpecialistTrainHyperparams:
     weight_decay: float = 1e-4
     patience: int = 3
     max_train_samples_per_epoch: int = 96000
-    oof_warmup_sessions: int = 400
+    deltalag_max_train_samples_per_epoch: int = 48000
+    oof_warmup_sessions: int = 500
     sundial_eval_paths: int = 64
     seed: int = 42
+
+
+def _stratified_time_subsample(
+    indices: np.ndarray,
+    target_n: int,
+    rng: np.random.Generator,
+    *,
+    n_strata: int = 16,
+) -> np.ndarray:
+    """Draw ``target_n`` indices stratified evenly across chronological time blocks."""
+    if len(indices) <= target_n:
+        return rng.permutation(indices)
+    ordered = np.sort(indices)
+    k_bins = max(1, min(n_strata, target_n, len(ordered)))
+    chunks = np.array_split(ordered, k_bins)
+    base_quota = target_n // k_bins
+    rem = target_n - base_quota * k_bins
+    picked: list[np.ndarray] = []
+    for b_i, ch in enumerate(chunks):
+        want = min(len(ch), base_quota + (1 if b_i < rem else 0))
+        if want > 0:
+            picked.append(rng.choice(ch, size=want, replace=False))
+    merged = np.concatenate(picked) if picked else ordered[:target_n]
+    return rng.permutation(merged)
 
 
 def _set_seed(seed: int) -> None:
@@ -587,14 +612,20 @@ def _fit_specialist_on_indices(
     )
 
     use_amp = _use_bf16_amp(name, device)
+    has_sp500 = bool(np.any(train_indices >= cache.idx_sp500_start))
     eff_bs = hparams.batch_size
-    if name == "deltalag" and bool(np.any(train_indices >= cache.idx_2026_start)):
+    if name == "deltalag" and has_sp500:
         eff_bs = hparams.deltalag_2026_batch_size
 
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=hparams.lr, weight_decay=hparams.weight_decay
     )
-    max_per_ep = min(len(inner_tr), hparams.max_train_samples_per_epoch)
+    ep_cap = (
+        min(hparams.max_train_samples_per_epoch, hparams.deltalag_max_train_samples_per_epoch)
+        if name == "deltalag"
+        else hparams.max_train_samples_per_epoch
+    )
+    max_per_ep = min(len(inner_tr), ep_cap)
     steps_per_ep = max(1, math.ceil(max_per_ep / float(eff_bs)))
     total_steps = max(1, epochs * steps_per_ep)
     warmup_steps = max(1, int(0.10 * total_steps))
@@ -614,31 +645,30 @@ def _fit_specialist_on_indices(
 
     for _ep in range(epochs):
         model.train()
-        if name == "deltalag" and bool(np.any(inner_tr >= cache.idx_2026_start)):
-            # Stratify pre-2026 (N=21 fast) and 2026 (N=500 full) separately so batches stay pure!
-            pre_tr = inner_tr[inner_tr < cache.idx_2026_start]
-            yr26_tr = inner_tr[inner_tr >= cache.idx_2026_start]
-            if len(pre_tr) > max_per_ep // 2:
-                pre_tr = rng.choice(pre_tr, size=max_per_ep // 2, replace=False)
+        if name == "deltalag" and bool(np.any(inner_tr >= cache.idx_sp500_start)):
+            pre_tr = inner_tr[inner_tr < cache.idx_sp500_start]
+            sp_tr = inner_tr[inner_tr >= cache.idx_sp500_start]
+            if len(pre_tr) == 0:
+                # Full 7-year 500-stock regime (EXP-032): stratify evenly across all years
+                chosen_sp = _stratified_time_subsample(sp_tr, max_per_ep, rng)
+                batches_ep = [
+                    chosen_sp[st : st + hparams.deltalag_2026_batch_size]
+                    for st in range(0, len(chosen_sp), hparams.deltalag_2026_batch_size)
+                ]
             else:
-                pre_tr = rng.permutation(pre_tr)
-            if len(yr26_tr) > max_per_ep // 2:
-                yr26_tr = rng.choice(yr26_tr, size=max_per_ep // 2, replace=False)
-            else:
-                yr26_tr = rng.permutation(yr26_tr)
-
-            batches_ep: list[np.ndarray] = []
-            for st in range(0, len(pre_tr), hparams.batch_size):
-                batches_ep.append(pre_tr[st : st + hparams.batch_size])
-            for st in range(0, len(yr26_tr), hparams.deltalag_2026_batch_size):
-                batches_ep.append(yr26_tr[st : st + hparams.deltalag_2026_batch_size])
-            rng.shuffle(batches_ep)
+                # Mixed pre-SPX (N=21) and SPX (N=500) regime (EXP-030): keep batches pure
+                pre_sel = _stratified_time_subsample(pre_tr, max_per_ep // 2, rng)
+                sp_sel = _stratified_time_subsample(sp_tr, max_per_ep - len(pre_sel), rng)
+                batches_ep = [
+                    pre_sel[st : st + hparams.batch_size]
+                    for st in range(0, len(pre_sel), hparams.batch_size)
+                ] + [
+                    sp_sel[st : st + hparams.deltalag_2026_batch_size]
+                    for st in range(0, len(sp_sel), hparams.deltalag_2026_batch_size)
+                ]
+                rng.shuffle(batches_ep)
         else:
-            if len(inner_tr) > max_per_ep:
-                # Favor more recent history slightly while covering full causal history
-                chosen = rng.choice(inner_tr, size=max_per_ep, replace=False)
-            else:
-                chosen = rng.permutation(inner_tr)
+            chosen = _stratified_time_subsample(inner_tr, max_per_ep, rng)
             batches_ep = [chosen[st : st + eff_bs] for st in range(0, len(chosen), eff_bs)]
 
         for b_idx in batches_ep:
@@ -662,10 +692,11 @@ def _fit_specialist_on_indices(
 
         # Inner purged validation check
         model.eval()
+        val_cap = 8192 if name == "deltalag" else 16384
         val_sample = (
             inner_val
-            if len(inner_val) <= 16384
-            else inner_val[np.linspace(0, len(inner_val) - 1, 16384, dtype=np.int64)]
+            if len(inner_val) <= val_cap
+            else inner_val[np.linspace(0, len(inner_val) - 1, val_cap, dtype=np.int64)]
         )
         val_losses: list[float] = []
         val_bs = (
@@ -827,6 +858,8 @@ def _train_worker_process(
             dir_acc = 0.5
 
         # Full-dev fit (<= 2026-09-30) strictly for frozen OOS inference & production checkpoint
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
         full_t0 = time.monotonic()
         full_model, full_vl = _fit_specialist_on_indices(
             name,
@@ -862,6 +895,10 @@ def _train_worker_process(
             oos_sc = np.zeros((0, oof_sc_cat.shape[1]), dtype=np.float32)
             oos_lat = np.zeros((0, oof_lat_cat.shape[1]), dtype=np.float32)
             oos_rank_ic = 0.0
+
+        del full_model
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
 
         # Save compact packed slot shards + SpecialistOutput Parquet for auditability
         oof_packed = _pack_slots_batch(oof_sc_cat, oof_lat_cat)
@@ -923,14 +960,22 @@ def train_all_specialists_dual_gpu(
     output_dir: Path | None = None,
     *,
     settings: DtSettings | None = None,
+    experiment: Literal["exp030", "exp032"] = "exp032",
     hparams: SpecialistTrainHyperparams | None = None,
     use_multiprocessing: bool = True,
 ) -> dict[str, Any]:
     """Train all 7 specialists across ``cuda:0`` & ``cuda:1`` and assemble strict OOF slot cache."""
     cfg = settings or load_settings()
     hp = hparams or SpecialistTrainHyperparams()
-    bcfg = cfg.data.exp030_backfill
-    out_dir = Path(output_dir) if output_dir is not None else dt_path("models/exp030/specialists")
+    bcfg: Exp030BackfillCfg | Exp032BackfillCfg = (
+        cfg.data.exp032_backfill if experiment == "exp032" else cfg.data.exp030_backfill
+    )
+    default_sp_dir = (
+        dt_path(bcfg.model_bundle_dir) / "specialists"
+        if isinstance(bcfg, Exp032BackfillCfg)
+        else dt_path("models/exp030/specialists")
+    )
+    out_dir = Path(output_dir) if output_dir is not None else default_sp_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     splits_tmp = out_dir / "_fold_indices"
     splits_tmp.mkdir(parents=True, exist_ok=True)
@@ -999,6 +1044,7 @@ def train_all_specialists_dual_gpu(
         "weight_decay": hp.weight_decay,
         "patience": hp.patience,
         "max_train_samples_per_epoch": hp.max_train_samples_per_epoch,
+        "deltalag_max_train_samples_per_epoch": hp.deltalag_max_train_samples_per_epoch,
         "oof_warmup_sessions": hp.oof_warmup_sessions,
         "sundial_eval_paths": hp.sundial_eval_paths,
         "seed": hp.seed,

@@ -19,6 +19,7 @@ cbf_qp:
   soft_drawdown_start_frac: 0.50
   cbf_gamma: 0.35
   no_trade_band_min_edge_usd: 0.12
+  no_trade_band_min_edge_bps: 1.0
   ellipsoid_pos_weight: 1.0
   ellipsoid_churn_weight: 1.5
   flat_by_et: "15:55"
