@@ -1,0 +1,511 @@
+{
+  "run_time": "2025-06-30T20:01:00+00:00",
+  "fold_id": "live",
+  "trained_through": "2025-06-30T20:01:00+00:00",
+  "execution_order": [
+    "N1",
+    "N2",
+    "N3",
+    "N4",
+    "N5",
+    "N6",
+    "P1",
+    "P2",
+    "P3",
+    "P4",
+    "P5",
+    "X1",
+    "X2",
+    "X3",
+    "X4",
+    "F1",
+    "F2",
+    "O1",
+    "O2",
+    "O3",
+    "O4"
+  ],
+  "models_emitted": [
+    "F1",
+    "F2",
+    "N1",
+    "N2",
+    "N3",
+    "N4",
+    "N5",
+    "N6",
+    "O1",
+    "O2",
+    "O3",
+    "O4",
+    "P1",
+    "P2",
+    "P3",
+    "P4",
+    "P5",
+    "X1",
+    "X2",
+    "X3",
+    "X4"
+  ],
+  "n_models_emitted": 21,
+  "n_scores_rows": 816,
+  "missing_flag_counts": {
+    "F1": 0,
+    "F2": 0,
+    "N1": 0,
+    "N2": 0,
+    "N3": 0,
+    "N4": 0,
+    "N5": 0,
+    "N6": 0,
+    "O1": 0,
+    "O2": 72,
+    "O3": 0,
+    "O4": 108,
+    "P1": 0,
+    "P2": 0,
+    "P3": 0,
+    "P4": 0,
+    "P5": 0,
+    "X1": 0,
+    "X2": 0,
+    "X3": 0,
+    "X4": 0
+  },
+  "wiring_verified": {
+    "N1": {
+      "scores": [],
+      "raw": [
+        "articles_since_last_run"
+      ]
+    },
+    "N2": {
+      "scores": [
+        "N1"
+      ],
+      "raw": [
+        "filtered_articles"
+      ]
+    },
+    "N3": {
+      "scores": [
+        "N1",
+        "N2"
+      ],
+      "raw": [
+        "cpi",
+        "equity_articles",
+        "fomc",
+        "sentiment_positioning"
+      ]
+    },
+    "N4": {
+      "scores": [
+        "N1",
+        "N2"
+      ],
+      "raw": [
+        "cpi",
+        "crypto_articles",
+        "fomc",
+        "sentiment_positioning"
+      ]
+    },
+    "N5": {
+      "scores": [
+        "N1",
+        "N2"
+      ],
+      "raw": [
+        "cpi",
+        "equity_articles",
+        "fomc",
+        "sentiment_positioning"
+      ]
+    },
+    "N6": {
+      "scores": [
+        "N1",
+        "N2"
+      ],
+      "raw": [
+        "cpi",
+        "crypto_articles",
+        "fomc",
+        "sentiment_positioning"
+      ]
+    },
+    "P1": {
+      "scores": [],
+      "raw": [
+        "commodity_changes",
+        "crypto_changes",
+        "earnings",
+        "global_liquidity",
+        "interest_rate_movement",
+        "spy_candles",
+        "volume"
+      ]
+    },
+    "P2": {
+      "scores": [
+        "P1"
+      ],
+      "raw": [
+        "commodity_changes",
+        "crypto_changes",
+        "earnings",
+        "global_liquidity",
+        "interest_rate_movement",
+        "intl_etf_candles",
+        "sp500_change",
+        "volume"
+      ]
+    },
+    "P3": {
+      "scores": [
+        "P1",
+        "P2"
+      ],
+      "raw": [
+        "commodity_changes",
+        "crypto_core_candles",
+        "earnings",
+        "global_liquidity",
+        "interest_rate_movement",
+        "intl_changes",
+        "sp500_change",
+        "volume"
+      ]
+    },
+    "P4": {
+      "scores": [
+        "P1",
+        "P3"
+      ],
+      "raw": [
+        "commodity_candles",
+        "crypto_changes",
+        "earnings",
+        "global_liquidity",
+        "interest_rate_movement",
+        "intl_changes",
+        "sp500_change",
+        "volume"
+      ]
+    },
+    "P5": {
+      "scores": [
+        "P1",
+        "P2",
+        "P4"
+      ],
+      "raw": [
+        "commodity_changes",
+        "earnings",
+        "fat_cap_candles",
+        "global_liquidity",
+        "interest_rate_movement",
+        "intl_changes",
+        "sp500_change",
+        "volume"
+      ]
+    },
+    "X1": {
+      "scores": [],
+      "raw": [
+        "commodity_changes",
+        "crypto_performance",
+        "dollar_value",
+        "etf_positioning",
+        "foreign_cb_sentiment_and_rates",
+        "global_liquidity",
+        "inflation",
+        "move_index",
+        "unemployment"
+      ]
+    },
+    "X2": {
+      "scores": [],
+      "raw": [
+        "dollar_value",
+        "global_liquidity",
+        "inflation",
+        "interest_rate_movement",
+        "real_estate",
+        "sentiment_positioning",
+        "sofr",
+        "unemployment"
+      ]
+    },
+    "X3": {
+      "scores": [
+        "P2"
+      ],
+      "raw": [
+        "cpi",
+        "crypto_performance",
+        "dat_prices",
+        "dollar_value",
+        "earnings",
+        "etf_positioning",
+        "fomc",
+        "foreign_cb_sentiment_and_rates",
+        "global_liquidity",
+        "inflation",
+        "interest_rate_movement",
+        "move_index",
+        "real_estate",
+        "sentiment_positioning",
+        "sofr",
+        "unemployment"
+      ]
+    },
+    "X4": {
+      "scores": [
+        "X3"
+      ],
+      "raw": [
+        "cpi",
+        "crypto_performance",
+        "dat_prices",
+        "dollar_value",
+        "earnings",
+        "etf_positioning",
+        "fomc",
+        "foreign_cb_sentiment_and_rates",
+        "global_liquidity",
+        "inflation",
+        "interest_rate_movement",
+        "move_index",
+        "real_estate",
+        "sentiment_positioning",
+        "sofr",
+        "unemployment"
+      ]
+    },
+    "F1": {
+      "scores": [
+        "N1",
+        "N2",
+        "N3",
+        "N4",
+        "N5",
+        "N6",
+        "P1",
+        "P2",
+        "P3",
+        "P4",
+        "P5",
+        "X1",
+        "X2",
+        "X3",
+        "X4"
+      ],
+      "raw": [
+        "asset_features",
+        "portfolio_status",
+        "sp500_change"
+      ]
+    },
+    "F2": {
+      "scores": [
+        "F1",
+        "N1",
+        "N2",
+        "N3",
+        "N4",
+        "N5",
+        "N6",
+        "P1",
+        "P2",
+        "P3",
+        "P4",
+        "P5",
+        "X1",
+        "X2",
+        "X3",
+        "X4"
+      ],
+      "raw": [
+        "cash",
+        "open_positions",
+        "sp500_change"
+      ]
+    },
+    "O1": {
+      "scores": [
+        "F1",
+        "N3",
+        "N4",
+        "P1",
+        "P2",
+        "P3",
+        "P4",
+        "P5",
+        "X1",
+        "X2",
+        "X3"
+      ],
+      "raw": [
+        "asset_candles"
+      ]
+    },
+    "O2": {
+      "scores": [
+        "F1",
+        "N3",
+        "N4",
+        "O1",
+        "P1",
+        "P2",
+        "P3",
+        "P4",
+        "P5",
+        "X1"
+      ],
+      "raw": [
+        "recent_order_book"
+      ]
+    },
+    "O3": {
+      "scores": [
+        "F1",
+        "N3",
+        "N4",
+        "O1",
+        "P1",
+        "P2",
+        "P3",
+        "P4",
+        "P5",
+        "X1"
+      ],
+      "raw": [
+        "asset_candles",
+        "recent_order_book"
+      ]
+    },
+    "O4": {
+      "scores": [
+        "O1",
+        "O2",
+        "O3"
+      ],
+      "raw": []
+    }
+  },
+  "n2_raw_probs": {
+    "equities": 0.5314255356788635,
+    "crypto": 0.567417562007904
+  },
+  "force_market_switches": {
+    "equities": true,
+    "crypto": true
+  },
+  "effective_market_switches": {
+    "equities": true,
+    "crypto": true
+  },
+  "alts_unlocked": true,
+  "account_equity_usd": 100000.0,
+  "cash_usd": 100000.0,
+  "kept_open_positions": [],
+  "n_order_intents": 2,
+  "order_intents": [
+    {
+      "symbol": "LINK/USD",
+      "asset_class": "crypto",
+      "side": "long",
+      "target_dollars": 6303.930878639221,
+      "entry_price": 271.8547783580956,
+      "take_profit_price": 464.2911204478877,
+      "stop_loss_price": 206.07865321119755,
+      "day14_exit_time": "2025-07-14T20:01:00+00:00",
+      "cancel_leftover_exits_first": true,
+      "rank_score": 3.3335996461105437,
+      "o1_direction": "neutral",
+      "max_short_nav_frac": null,
+      "easy_to_borrow_checked": false,
+      "model_fold_id": "live"
+    },
+    {
+      "symbol": "SPY",
+      "asset_class": "equity",
+      "side": "short",
+      "target_dollars": 2811.1824989290735,
+      "entry_price": 406.60387020199266,
+      "take_profit_price": 270.7696470655383,
+      "stop_loss_price": 500.3042986738552,
+      "day14_exit_time": "2025-07-14T20:00:00+00:00",
+      "cancel_leftover_exits_first": true,
+      "rank_score": -3.3506670424159446,
+      "o1_direction": "neutral",
+      "max_short_nav_frac": 0.03,
+      "easy_to_borrow_checked": true,
+      "model_fold_id": "live"
+    }
+  ],
+  "n_skipped_picks": 9,
+  "skipped_picks": [
+    {
+      "asset_id": "BTC/USD",
+      "side_candidate": "short",
+      "value": -2.2861745815315353,
+      "reason": "crypto_long_only"
+    },
+    {
+      "asset_id": "MCHI",
+      "side_candidate": "long",
+      "value": 2.680123958887356,
+      "reason": "f2_direction_mismatch"
+    },
+    {
+      "asset_id": "EWT",
+      "side_candidate": "long",
+      "value": 2.20697240611809,
+      "reason": "f2_zero_allocation"
+    },
+    {
+      "asset_id": "XLV",
+      "side_candidate": "long",
+      "value": 1.2942974609655993,
+      "reason": "f2_zero_allocation"
+    },
+    {
+      "asset_id": "EWY",
+      "side_candidate": "long",
+      "value": 1.2768231644372805,
+      "reason": "f2_zero_allocation"
+    },
+    {
+      "asset_id": "INDA",
+      "side_candidate": "short",
+      "value": -3.3535013833122935,
+      "reason": "f2_direction_mismatch"
+    },
+    {
+      "asset_id": "MA",
+      "side_candidate": "short",
+      "value": -3.1367907161675372,
+      "reason": "f2_direction_mismatch"
+    },
+    {
+      "asset_id": "AMZN",
+      "side_candidate": "short",
+      "value": -2.554313855000458,
+      "reason": "f2_direction_mismatch"
+    },
+    {
+      "asset_id": "MU",
+      "side_candidate": "short",
+      "value": -2.2144703079731176,
+      "reason": "f2_zero_allocation"
+    }
+  ],
+  "output_paths": {
+    "scores_parquet": "c:\\Users\\blazi\\AI_projects\\Vibe_models\\quant_pipeline\\portfolio_manager\\v2\\reports\\live_runs\\fake_smoke\\scores.parquet",
+    "summary_json": "c:\\Users\\blazi\\AI_projects\\Vibe_models\\quant_pipeline\\portfolio_manager\\v2\\reports\\live_runs\\fake_smoke\\run_summary.json"
+  }
+}

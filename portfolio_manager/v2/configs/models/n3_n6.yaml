@@ -1,0 +1,136 @@
+# Models N3, N4, N5, N6: Shared causal LLM backbone + 4 LoRA adapters + regression/multi-output heads
+#
+# - N3: Equity risk LLM       -> equity_risk_on          (1 scalar, asset_id=SPY)
+# - N4: Crypto risk LLM       -> crypto_risk_on          (1 scalar, asset_id=BTC/USD)
+# - N5: Sector increase LLM   -> sector_projected_return (11 sector ETFs from configs/assets.yaml)
+# - N6: Coin increase LLM     -> coin_projected_return   (approved coins from configs/assets.yaml)
+#
+# One shared base LLM (4B-9B, 4-bit NF4 in production hf_4bit mode) serves all 4 adapters.
+# Wave 1 tests and smoke runs use mode="tiny_cpu" (pure-PyTorch causal Transformer + LoRA A@B)
+# strictly on CPU with zero internet downloads and zero GPU usage.
+
+model_group: n3_n6
+model_ids:
+  - N3
+  - N4
+  - N5
+  - N6
+
+mode: hf_4bit
+purge_gap_trading_days: 10
+decider_threshold: 0.50  # N2 switch probability below this turns off the market (learned missing value + missing_flag=1)
+
+assets:
+  equity_benchmark: SPY
+  crypto_benchmark: BTC/USD
+  # Loaded from configs/assets.yaml at runtime when null/omitted:
+  sector_etfs: null      # 11 sector ETFs from configs/assets.yaml sector_etfs
+  approved_coins: null   # crypto_core + crypto_alts_candidates from configs/assets.yaml (13 coins)
+
+inputs:
+  include_date: true
+  include_symbols: true
+  lookback_days: 2.0
+  max_context_tokens: 1024
+  max_macro_tokens: 96
+  min_article_tokens: 12
+  max_articles: 48
+  macro_groups:
+    fomc:
+      - fomc_tone
+    cpi:
+      - us_cpi_yoy
+    sentiment_positioning:
+      - aaii_bull_bear
+      - fear_greed_index
+      - cftc_sp500_net_pos
+      - cftc_btc_net_pos
+      - consumer_sentiment_umich
+  # Articles from these sources (or tagged with SPY/TLT/MACRO) are eligible for both equity & crypto streams
+  macro_article_sources:
+    - fed
+    - gdelt
+
+labels:
+  n3_horizon_trading_days: 10
+  n4_horizon_calendar_days: 14
+  n5_horizon_trading_days: 5
+  n6_horizon_calendar_days: 7
+  min_vol_floor: 0.0005
+
+architecture:
+  # Production 4B-9B HF causal LM with 4-bit NF4 quantization + peft LoRA adapters.
+  # License note: Qwen/Qwen3-8B and Qwen/Qwen2.5-7B-Instruct are Apache-2.0.
+  # Production loading is strictly gated behind src.lock.require_data_gate().
+  hf_backbone: Qwen/Qwen3-8B
+  hf_alternatives:
+    - Qwen/Qwen2.5-7B-Instruct
+    - mistralai/Mistral-7B-Instruct-v0.3
+  bnb_quant_type: nf4
+  bnb_double_quant: true
+  bnb_compute_dtype: bfloat16
+  lora_rank: 16
+  lora_alpha: 32
+  lora_dropout: 0.05
+  hf_target_modules:
+    - q_proj
+    - k_proj
+    - v_proj
+    - o_proj
+    - gate_proj
+    - up_proj
+    - down_proj
+  head_hidden: 256
+  head_dropout: 0.10
+  # Used when mode="tiny_cpu":
+  vocab_size: 2048
+  max_seq_len: 128
+  d_model: 64
+  n_heads: 4
+  n_layers: 2
+  d_ff: 128
+  dropout: 0.0
+  tiny_target_modules:
+    - q_proj
+    - k_proj
+    - v_proj
+    - o_proj
+    - fc1
+    - fc2
+
+tiny_cpu:
+  mode: tiny_cpu
+  max_context_tokens: 96
+  max_macro_tokens: 20
+  min_article_tokens: 8
+  max_articles: 12
+  vocab_size: 1024
+  max_seq_len: 96
+  d_model: 32
+  n_heads: 2
+  n_layers: 2
+  d_ff: 64
+  lora_rank: 4
+  lora_alpha: 8
+  lora_dropout: 0.0
+  head_hidden: 32
+  head_dropout: 0.0
+  dropout: 0.0
+
+training:
+  loss: mse
+  lr: 0.0002
+  weight_decay: 0.01
+  batch_size: 4
+  max_epochs: 3
+  grad_clip_norm: 1.0
+  seed: 42
+
+smoke_training:
+  loss: mse
+  lr: 0.015
+  weight_decay: 0.0
+  batch_size: 16
+  max_epochs: 120
+  grad_clip_norm: 1.0
+  seed: 42

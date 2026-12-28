@@ -1,0 +1,127 @@
+# Model P3: Crypto tracker (Pure PyTorch Mamba-style Selective State-Space Model)
+# Reference concept: Gu & Dao (2023), "Mamba: Linear-Time Sequence Modeling with
+# Selective State Spaces" (arXiv:2312.00752).
+# Placeholder defaults for Wave 1; tuned after Dom signs reports/data_gate.json.
+
+model_id: P3
+output_name: crypto_market_score
+# Scalar market-level score representing the 3-coin core crypto basket (BTC/USD, ETH/USD, SOL/USD).
+# Defaults to "BTC/USD" to match tests/fake_data/generate.py (may be overridden to "CRYPTO_CORE").
+asset_id: BTC/USD
+label_name: scaled_7d_return
+purge_gap_trading_days: 10
+
+assets:
+  # Canonical order matching configs/assets.yaml
+  crypto_core:
+    - BTC/USD
+    - ETH/USD
+    - SOL/USD
+  sp500_benchmark: SPY
+  intl_etfs:
+    - MCHI  # China
+    - EWJ   # Japan
+    - VGK   # EU
+    - EWU   # UK
+    - EWG   # Germany
+    - INDA  # India
+    - EWY   # South Korea
+    - EWC   # Canada
+    - EWT   # Taiwan
+  commodities:
+    - XAUUSD
+    - XAGUSD
+    - USOIL
+    - COPPER
+    - COFFEE
+    - SUGAR
+  gdp_economies_intl:
+    - CN
+    - JP
+    - EU
+    - UK
+    - DE
+    - IN
+    - KR
+    - CA
+    - TW
+
+sequence:
+  intraday_30m_len: 96          # 2 calendar days * 48 half-hour bars (24/7 crypto)
+  daily_len: 60                 # 60 daily candles
+  intraday_feat_dim_per_coin: 3 # log_ret_30m, log_vol_30m, is_missing
+  daily_feat_dim_per_coin: 6    # log_ret_1d, hl_range, co_body, gap_open, log_vol_1d, is_missing
+
+conditioning:
+  sp500_horizons_days: [1, 5, 20]
+  cross_market_horizons_days: [1, 5]
+  volume_short_window: 5
+  volume_long_window: 20
+  rate_short_horizon: 5
+  rate_long_horizon: 20
+  liquidity_horizons_days: [5, 20]
+  # Value + binary missing-flag pairs for every non-candle raw conditioning block
+  dims:
+    sp500_change: 6            # 3 vals + 3 flags
+    intl_changes: 36           # 9*2 vals + 9*2 flags
+    commodity_changes: 24      # 6*2 vals + 6*2 flags
+    volume: 8                  # (3 crypto + 1 SPY) vals + 4 flags
+    earnings: 8                # (SPY latest, SPY qoq diff, basket mean, basket qoq diff) + 4 flags
+    interest_rate_movement: 30 # 6 US rate/spread + 9 foreign policy_rate = 15 vals + 15 flags
+    global_liquidity: 4        # 2 vals + 2 flags
+
+scaler:
+  clip_abs: 10.0
+  eps: 1.0e-6
+
+architecture:
+  # Default config (~250k params, squarely inside the 50k-1M target)
+  d_model: 64
+  d_state: 16
+  d_conv: 4
+  expand: 2
+  dt_rank: 8
+  n_layers_intraday: 2
+  n_layers_daily: 2
+  dt_min: 0.001
+  dt_max: 0.1
+  cond_hidden_dim: 64
+  head_hidden_dim: 128
+  dropout: 0.1
+  use_film_conditioning: true
+
+tiny_architecture:
+  # Tiny CPU smoke/test config (~15k params)
+  d_model: 16
+  d_state: 8
+  d_conv: 3
+  expand: 2
+  dt_rank: 4
+  n_layers_intraday: 1
+  n_layers_daily: 1
+  dt_min: 0.001
+  dt_max: 0.1
+  cond_hidden_dim: 16
+  head_hidden_dim: 32
+  dropout: 0.0
+  use_film_conditioning: true
+
+training:
+  loss: mse
+  huber_delta: 1.0
+  batch_size: 16
+  epochs: 40
+  learning_rate: 1.0e-3
+  weight_decay: 1.0e-4
+  grad_clip_norm: 1.0
+  upstream_missing_dropout: 0.1
+  seed: 42
+
+smoke_training:
+  batch_size: 8
+  epochs: 40
+  learning_rate: 8.0e-3
+  weight_decay: 0.0
+  grad_clip_norm: 1.0
+  upstream_missing_dropout: 0.0
+  seed: 42

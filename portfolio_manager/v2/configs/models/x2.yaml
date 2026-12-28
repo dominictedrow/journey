@@ -1,0 +1,67 @@
+# Model X2: Consumer well-being (Unsupervised Variational State-Space Model)
+# Placeholder defaults for Wave 1; tuned after Dom signs reports/data_gate.json.
+
+model_id: X2
+output_name: consumer_wellbeing
+asset_id: MACRO
+purge_gap_trading_days: 10
+reference_field: consumer_sentiment_umich
+
+inputs:
+  seq_len: 32
+  step_days: 2
+  dollar_field: dxy
+  sofr_field: sofr
+  inflation_field: us_cpi_yoy
+  global_liquidity_field: global_liquidity
+  real_estate_field: us_real_estate
+  unemployment_field: us_unemployment
+  rate_fields:
+    - us_10y_yield
+    - us_2y_yield
+    - fed_funds_rate
+  sentiment_fields:
+    - aaii_bull_bear
+    - fear_greed_index
+    - cftc_sp500_net_pos
+    - cftc_btc_net_pos
+    - consumer_sentiment_umich
+
+architecture:
+  latent_dim: 1
+  enc_hidden_dim: 48
+  dec_hidden_dim: 32
+  dropout: 0.1
+  ar_init_logit: 1.7
+  ar_max: 0.99
+  log_var_min: -6.0
+  log_var_max: 2.0
+  obs_log_var_min: -4.0
+  obs_log_var_max: 2.0
+
+tiny:
+  seq_len: 12
+  step_days: 2
+  enc_hidden_dim: 16
+  dec_hidden_dim: 16
+  dropout: 0.0
+
+training:
+  lr: 0.005
+  weight_decay: 0.0001
+  max_epochs: 200
+  batch_size: 16
+  beta_kl: 0.05
+  grad_clip_norm: 1.0
+  scaler_clip: 10.0
+  seed: 42
+
+smoke_training:
+  lr: 0.02
+  weight_decay: 0.0
+  max_epochs: 180
+  batch_size: 16
+  beta_kl: 0.01
+  grad_clip_norm: 1.0
+  scaler_clip: 10.0
+  seed: 42

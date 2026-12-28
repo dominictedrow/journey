@@ -1,0 +1,99 @@
+# Model X4: GDP projection (MIDAS regression with exponential Almon lag polynomials)
+# Reference: Ghysels, Santa-Clara & Valkanov (2004, 2006), MIDAS regression.
+
+model_id: X4
+output_name: gdp_projection
+label_name: gdp_first_pub
+purge_gap_trading_days: 10
+
+economies:
+  - CN
+  - JP
+  - EU
+  - UK
+  - DE
+  - IN
+  - KR
+  - CA
+  - US
+  - TW
+
+x3_outputs:
+  - global_health_1
+  - global_health_2
+  - global_health_3
+  - global_health_4
+
+inputs:
+  daily_lags: 20
+  monthly_lags: 6
+  quarterly_lags: 4
+  daily_step_days: 1
+  monthly_step_days: 21
+  quarterly_step_days: 63
+  cryptos:
+    - BTC/USD
+    - ETH/USD
+    - SOL/USD
+  dat_stocks:
+    - MSTR
+    - COIN
+    - MARA
+    - RIOT
+    - CLSK
+  rate_fields:
+    - us_10y_yield
+    - us_2y_yield
+    - fed_funds_rate
+  sentiment_fields:
+    - aaii_bull_bear
+    - fear_greed_index
+    - cftc_sp500_net_pos
+    - cftc_btc_net_pos
+    - consumer_sentiment_umich
+  dollar_field: dxy
+  move_field: move_index
+  sofr_field: sofr
+  etf_flow_field: crypto_etf_net_flow
+  global_liquidity_field: global_liquidity
+  inflation_field: us_cpi_yoy
+  real_estate_field: us_real_estate
+  unemployment_field: us_unemployment
+  fomc_field: fomc_tone
+  foreign_cb_rate_field: foreign_cb_rate
+  foreign_cb_sentiment_field: foreign_cb_sentiment
+  policy_rate_field: policy_rate
+  us_gdp_field: us_gdp_qoq
+  gdp_field: gdp_first_pub
+  earnings_field: eps_actual
+
+architecture:
+  almon_clamp: 20.0
+  almon_l2: 0.001
+  shared_l2: 0.001
+  econ_l2: 0.01
+
+tiny:
+  daily_lags: 10
+  monthly_lags: 4
+  quarterly_lags: 2
+  almon_clamp: 20.0
+  almon_l2: 0.0001
+  shared_l2: 0.0001
+  econ_l2: 0.001
+
+training:
+  lr: 0.03
+  weight_decay: 0.0
+  max_epochs: 300
+  grad_clip_norm: 2.0
+  seed: 42
+  scaler_clip: 10.0
+
+smoke_training:
+  lr: 0.08
+  weight_decay: 0.0
+  max_epochs: 250
+  grad_clip_norm: 2.0
+  seed: 42
+  scaler_clip: 10.0

@@ -1,0 +1,86 @@
+# Model O2: Order book tracker (Discrete-time fill-probability survival model)
+# Dual-mode input design:
+#   - full_depth: multi-level L2 book (levels 0..4) for crypto (OKX / CryptoHFTData)
+#   - top_of_book: L1 best bid/ask (level 0 only) for free equity quotes (Alpaca)
+# Placeholder defaults for Wave 1; tuned after Dom signs reports/data_gate.json.
+
+model_id: O2
+output_names:
+  - fill_prob_best
+  - optimal_limit_price
+label_name: order_fill_survival
+purge_gap_trading_days: 10
+
+upstream_scores:
+  - F1
+  - O1
+  - N3
+  - N4
+  - P1
+  - P2
+  - P3
+  - P4
+  - P5
+  - X1
+
+raw_inputs:
+  - recent_order_book
+
+order_book:
+  default_mode: auto         # auto | full_depth | top_of_book
+  max_levels: 5              # levels 0..4 for full_depth
+  lookback_snapshots: 20     # recent snapshots per asset for temporal drift features
+  default_side: buy          # buy | sell
+  fallback_mid_price: 1.0    # positive finite fallback when book is completely missing
+  min_limit_price: 1.0e-6
+  l2_feat_dim: 41
+  l1_feat_dim: 10
+
+# Sorted strictly ascending from most aggressive (highest fill prob) to most passive (largest savings).
+# Buy:  limit_price = mid * (1 - offset_bps * 1e-4)
+# Sell: limit_price = mid * (1 + offset_bps * 1e-4)
+survival:
+  offset_grid_bps: [-5.0, -2.0, 0.0, 2.0, 5.0, 10.0, 15.0, 25.0]
+  time_bucket_edges_sec: [15.0, 60.0, 300.0, 900.0, 3600.0, 14400.0]
+  decision_bucket_idx: -1    # -1 evaluates cumulative fill prob at final horizon
+  savings_ref: spread        # spread (vs crossing ask/bid) | zero (vs mid)
+
+scaler:
+  clip_abs: 10.0
+  eps: 1.0e-6
+
+architecture:
+  ob_hidden_dim: 64
+  score_hidden_dim: 48
+  trunk_hidden_dim: 128
+  n_trunk_layers: 2
+  dropout: 0.1
+
+tiny_architecture:
+  ob_hidden_dim: 24
+  score_hidden_dim: 16
+  trunk_hidden_dim: 32
+  n_trunk_layers: 2
+  dropout: 0.0
+
+training:
+  batch_size: 16
+  epochs: 50
+  learning_rate: 1.0e-3
+  weight_decay: 1.0e-4
+  grad_clip_norm: 1.0
+  brier_weight: 0.1
+  upstream_missing_dropout: 0.1
+  mode_dropout_to_l1: 0.0
+  seed: 42
+
+smoke_training:
+  batch_size: 8
+  epochs: 80
+  learning_rate: 1.2e-2
+  weight_decay: 0.0
+  grad_clip_norm: 1.0
+  brier_weight: 0.1
+  upstream_missing_dropout: 0.0
+  mode_dropout_to_l1: 0.0
+  seed: 42

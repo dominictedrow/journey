@@ -8,6 +8,7 @@ classification, and strict PIT ``released_at`` timestamps.
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -85,9 +86,10 @@ class AlpacaSipCollector:
         self._owns_client = client is None
         self._client = client or httpx.Client(
             base_url=self.cfg.data_url,
-            timeout=30.0,
+            timeout=45.0,
             transport=transport,
         )
+        self._last_req_mono: float = 0.0
 
     def close(self) -> None:
         if self._owns_client:
@@ -131,6 +133,51 @@ class AlpacaSipCollector:
         guard_cutoff = ref_now - timedelta(minutes=self.cfg.recent_guard_min)
         return min(end_t, guard_cutoff)
 
+    def _throttle_get(
+        self,
+        path: str,
+        *,
+        params: dict[str, Any],
+        headers: dict[str, str],
+        max_rps: float | None = None,
+        max_retries: int = 5,
+    ) -> httpx.Response:
+        min_interval = (1.0 / max_rps) if (max_rps is not None and max_rps > 0.0) else 0.0
+        attempt = 0
+        while True:
+            if min_interval > 0.0:
+                now_m = time.monotonic()
+                wait_s = min_interval - (now_m - self._last_req_mono)
+                if wait_s > 0.0:
+                    time.sleep(wait_s)
+            self._last_req_mono = time.monotonic()
+            try:
+                resp = self._client.get(path, params=params, headers=headers)
+            except httpx.TransportError:
+                if attempt >= max_retries:
+                    raise
+                time.sleep(min(30.0, 1.5 * (2**attempt)))
+                attempt += 1
+                continue
+
+            if resp.status_code == 429 or resp.status_code >= 500:
+                if attempt >= max_retries:
+                    resp.raise_for_status()
+                retry_hdr = resp.headers.get("Retry-After")
+                if retry_hdr is not None:
+                    try:
+                        backoff = max(1.0, float(retry_hdr))
+                    except ValueError:
+                        backoff = min(30.0, 2.0 * (2**attempt))
+                else:
+                    backoff = min(30.0, 2.0 * (2**attempt))
+                time.sleep(backoff)
+                attempt += 1
+                continue
+
+            resp.raise_for_status()
+            return resp
+
     def fetch_bars_1m(
         self,
         symbols: Sequence[str],
@@ -139,6 +186,9 @@ class AlpacaSipCollector:
         *,
         now_utc: datetime | None = None,
         feed: str | None = None,
+        adjustment: str = "raw",
+        max_rps: float | None = None,
+        max_retries: int = 5,
     ) -> pd.DataFrame:
         """Fetch paginated 1-minute SIP bars for equities/ETFs with PIT ``released_at``."""
         if not symbols:
@@ -180,6 +230,7 @@ class AlpacaSipCollector:
         use_feed = feed or self.cfg.hist_feed
         rows: list[dict[str, Any]] = []
         page_token: str | None = None
+        headers = self._headers()
 
         while True:
             params: dict[str, Any] = {
@@ -189,13 +240,18 @@ class AlpacaSipCollector:
                 "end": eff_end.isoformat().replace("+00:00", "Z"),
                 "feed": use_feed,
                 "limit": self.cfg.page_limit,
-                "adjustment": "raw",
+                "adjustment": adjustment,
             }
             if page_token is not None:
                 params["page_token"] = page_token
 
-            resp = self._client.get("/v2/stocks/bars", params=params, headers=self._headers())
-            resp.raise_for_status()
+            resp = self._throttle_get(
+                "/v2/stocks/bars",
+                params=params,
+                headers=headers,
+                max_rps=max_rps,
+                max_retries=max_retries,
+            )
             payload = resp.json()
 
             bars_by_sym = payload.get("bars") or {}

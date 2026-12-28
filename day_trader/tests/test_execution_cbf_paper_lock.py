@@ -43,8 +43,11 @@ def _make_ticket(
 
 def test_cbf_qp_latency_drawdown_scaling_and_no_trade_band() -> None:
     settings = load_settings()
+    mes_cbf_cfg = settings.risk_exec.cbf_qp.model_copy(
+        update={"max_daily_loss_usd": 500.0, "no_trade_band_min_edge_usd": 2.50}
+    )
     shield = CbfQpSafetyShield(
-        cfg=settings.risk_exec.cbf_qp,
+        cfg=mes_cbf_cfg,
         contract_spec=settings.rl_train.contracts["MES"],
         calendar=IntradaySessionCalendar(),
     )
@@ -247,3 +250,128 @@ def test_hard_paper_only_lock_rejects_live_credentials_and_urls() -> None:
         PaperOrderExecutor.from_settings(settings, api_key_id="AKBAD", account_id="PA123")
     with pytest.raises(PermissionError):
         PaperOrderExecutor.from_settings(settings, api_key_id="PKGOOD", account_id="XX123")
+
+
+def test_spy_1k_cbf_and_alpaca_pa3a19_paper_routing() -> None:
+    from decimal import Decimal
+
+    from dt.execution.alpaca_paper import AlpacaPaperExecutionClient
+
+    settings = load_settings()
+    assert settings.risk_exec.paper_lock.default_contract == "SPY"
+    assert settings.rl_train.sim.default_symbol == "SPY"
+    assert settings.rl_train.sim.initial_cash_usd == pytest.approx(1000.0)
+    assert settings.risk_exec.cbf_qp.max_daily_loss_usd == pytest.approx(30.0)
+
+    state: dict[str, str] = {}
+    submitted: list[dict] = []
+
+    def handler(request):
+        import httpx
+
+        url = str(request.url)
+        if url.endswith("/v2/account"):
+            return httpx.Response(
+                200,
+                json={
+                    "account_number": "PA3A19TEST",
+                    "equity": "1000.00",
+                    "cash": "1000.00",
+                    "shorting_enabled": False,
+                },
+            )
+        if url.endswith("/v2/positions"):
+            return httpx.Response(
+                200,
+                json=[{"symbol": k, "qty": v} for k, v in state.items() if Decimal(v) != 0],
+            )
+        if "/v2/orders" in url and request.method == "GET":
+            return httpx.Response(200, json=[])
+        if "/v2/orders" in url and request.method == "POST":
+            import json as _json
+
+            body = _json.loads(request.content.decode())
+            submitted.append(body)
+            sym, side, q = body["symbol"], body["side"], Decimal(body["qty"])
+            cur = Decimal(state.get(sym, "0"))
+            state[sym] = str(cur + q if side == "buy" else cur - q)
+            return httpx.Response(200, json={"id": f"ord-{len(submitted)}", **body})
+        if "/v2/stocks/quotes/latest" in url:
+            return httpx.Response(200, json={"quotes": {"SH": {"bp": 11.49, "ap": 11.51}}})
+        return httpx.Response(404)
+
+    import httpx
+
+    mock_http = httpx.Client(transport=httpx.MockTransport(handler))
+    client = AlpacaPaperExecutionClient(
+        "PKSPYPAPERTEST",
+        "secret123",
+        http_client=mock_http,
+    )
+    executor = PaperOrderExecutor.from_settings(
+        settings,
+        api_key_id="PKSPYPAPERTEST",
+        account_id="PA3A19TEST",
+        alpaca_broker=client,
+    )
+
+    ts_et = datetime(2026, 3, 10, 10, 30, tzinfo=ET)
+    # 1. Bullish 2-tranche ticket -> buys 2 * 0.30 = 0.60 fractional DAY shares of SPY (~$360)
+    t_long = OrderTicket(
+        decision_ts_utc=ts_et.astimezone(UTC),
+        symbol="SPY",
+        mode=OrderMode.MARKETABLE_LONG,
+        contracts=2,
+        limit_offset_ticks=0,
+        bracket_idx=0,
+        stop_ticks=15,
+        target_ticks=25,
+        expected_edge_usd=1.50,
+    )
+    rec_long, fb_long = executor.process_ticket(
+        t_long, FeedHealth(quote_age_s=1.0, bar_age_s=2.0), market_price=600.0, spread_ticks=1.0
+    )
+    assert fb_long.raw_contracts == 2
+    assert rec_long.broker_symbol == "SPY"
+    assert Decimal(state["SPY"]) == Decimal("0.6")
+    assert submitted[-1]["time_in_force"] == "day"
+
+    # 2. Bearish 2-tranche ticket on <$2k cash account -> closes SPY and buys fractional SH!
+    t_short = OrderTicket(
+        decision_ts_utc=(ts_et.replace(minute=35)).astimezone(UTC),
+        symbol="SPY",
+        mode=OrderMode.MARKETABLE_SHORT,
+        contracts=2,
+        limit_offset_ticks=0,
+        bracket_idx=0,
+        stop_ticks=15,
+        target_ticks=25,
+        expected_edge_usd=1.50,
+    )
+    rec_short, fb_short = executor.process_ticket(
+        t_short, FeedHealth(quote_age_s=1.0, bar_age_s=2.0), market_price=600.0, spread_ticks=1.0
+    )
+    assert fb_short.raw_contracts == -2
+    assert rec_short.broker_symbol == "SH"
+    assert Decimal(state["SPY"]) == Decimal("0")
+    assert Decimal(state["SH"]) > Decimal("30")  # ~$360 / $11.50
+
+    # 3. 15:55 ET forced FLATTEN -> closes SH cleanly to 0!
+    flat_et = datetime(2026, 3, 10, 15, 55, tzinfo=ET)
+    rec_flat, fb_flat = executor.process_ticket(
+        OrderTicket(
+            decision_ts_utc=flat_et.astimezone(UTC),
+            symbol="SPY",
+            mode=OrderMode.HOLD,
+            contracts=0,
+            limit_offset_ticks=0,
+            bracket_idx=0,
+            stop_ticks=15,
+            target_ticks=25,
+        ),
+        FeedHealth(quote_age_s=1.0, bar_age_s=2.0),
+        market_price=600.0,
+    )
+    assert rec_flat.executed_ticket.mode == OrderMode.FLATTEN
+    assert fb_flat.raw_contracts == 0
+    assert Decimal(state["SH"]) == Decimal("0")

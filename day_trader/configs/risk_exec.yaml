@@ -3,8 +3,10 @@ paper_lock:
   alpaca_paper_url: "https://paper-api.alpaca.markets"
   required_key_prefix: "PK"
   required_account_prefix: "PA"
-  default_contract: "MES"
-  mirror_spy_shadow: false
+  default_contract: "SPY"
+  mirror_spy_shadow: true
+  route_alpaca_paper_orders: true
+  inverse_etf_symbol: "SH"
 
 freshness:
   max_quote_age_s: 30.0
@@ -13,10 +15,10 @@ freshness:
 
 cbf_qp:
   max_contracts: 5
-  max_daily_loss_usd: 500.0
+  max_daily_loss_usd: 30.0
   soft_drawdown_start_frac: 0.50
   cbf_gamma: 0.35
-  no_trade_band_min_edge_usd: 2.50
+  no_trade_band_min_edge_usd: 0.12
   ellipsoid_pos_weight: 1.0
   ellipsoid_churn_weight: 1.5
   flat_by_et: "15:55"

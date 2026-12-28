@@ -1,0 +1,88 @@
+# Model O4: Combined verdict — Multi-head MLP pricing entry, take profit, and stop loss
+# Exact Wiring Table O4:
+#   upstream_scores: (O1, O2, O3)
+#   raw_inputs: ()   # ZERO raw inputs — strictly enforced in code
+#   output_names: (entry_price, take_profit_price, stop_loss_price)
+# Placeholder defaults for Wave 1; tuned after Dom signs reports/data_gate.json.
+
+model_id: O4
+output_names:
+  - entry_price
+  - take_profit_price
+  - stop_loss_price
+purge_gap_trading_days: 10
+
+upstream_scores:
+  - O1
+  - O2
+  - O3
+
+raw_inputs: []
+
+rules_path: configs/rules.yaml
+
+geometry:
+  # Loaded from configs/rules.yaml -> starting_exit_levels when rules_path exists;
+  # these values mirror configs/rules.yaml as explicit defaults.
+  take_profit_daily_vol_mult: 2.8
+  stop_loss_daily_vol_mult: 1.4
+  init_entry_offset_daily_vol_mult: 0.05
+  default_horizon_days: 10.0     # O3 equity horizon (10 trading days); crypto uses 14.0
+  crypto_horizon_days: 14.0
+  default_daily_vol: 0.02        # fallback when O3 path_vol is missing or non-positive
+  min_daily_vol: 0.002
+  max_daily_vol: 0.20
+  fallback_ref_price: 100.0      # used ONLY when O2 optimal_limit_price is missing (emits missing_flag=1)
+  min_ref_price: 1.0e-6
+  eps_vol: 1.0e-3                # strictly positive floor in daily-vol units for softplus outputs
+  eps_entry_frac: 1.0e-5         # strictly positive entry offset floor (0.1 bp, float64-safe)
+  eps_tp_frac: 1.0e-4            # strictly positive TP distance floor (1 bp, guarantees strict ordering)
+  eps_sl_frac: 1.0e-4            # strictly positive SL distance floor (1 bp, guarantees strict ordering)
+  max_rel_distance: 1.5          # smooth tanh cap on relative log-distance (prevents exp overflow)
+  min_price_frac: 1.0e-4         # floor for linear starting_exit_levels baseline helper
+
+scaler:
+  clip_abs: 10.0
+  eps: 1.0e-6
+
+architecture:
+  hidden_dim: 128
+  n_layers: 3
+  head_hidden_dim: 64
+  dropout: 0.1
+  init_head_weight_std: 1.0e-3
+
+tiny_architecture:
+  hidden_dim: 32
+  n_layers: 2
+  head_hidden_dim: 16
+  dropout: 0.0
+  init_head_weight_std: 1.0e-3
+
+loss:
+  mode: distance                 # distance (log-distance MSE) | pnl (differentiable tradable-PnL surrogate)
+  entry_weight: 1.0
+  tp_weight: 1.0
+  sl_weight: 1.0
+  pnl_temperature: 0.005
+  pnl_prior_weight: 0.05
+  default_spread_bps: 5.0
+
+training:
+  lr: 0.001
+  weight_decay: 0.0001
+  batch_size: 32
+  max_epochs: 120
+  grad_clip_norm: 1.0
+  upstream_missing_dropout: 0.10
+  seed: 42
+  min_train_years: 3
+
+smoke_training:
+  lr: 0.015
+  weight_decay: 0.0
+  batch_size: 32
+  max_epochs: 350
+  grad_clip_norm: 1.0
+  upstream_missing_dropout: 0.0
+  seed: 42

@@ -1,11 +1,20 @@
 contracts:
+  SPY:
+    unit_shares: 0.30
+    point_value_usd: 0.30
+    tick_size: 0.01
+    tick_value_usd: 0.003
+    exchange_fee_per_side_usd: 0.002
+    initial_margin_usd: 180.0
   MES:
+    unit_shares: 1.0
     point_value_usd: 5.0
     tick_size: 0.25
     tick_value_usd: 1.25
     exchange_fee_per_side_usd: 0.35
     initial_margin_usd: 1500.0
   ES:
+    unit_shares: 1.0
     point_value_usd: 50.0
     tick_size: 0.25
     tick_value_usd: 12.50
@@ -13,8 +22,8 @@ contracts:
     initial_margin_usd: 15000.0
 
 sim:
-  default_symbol: "MES"
-  initial_cash_usd: 25000.0
+  default_symbol: "SPY"
+  initial_cash_usd: 1000.0
   wire_latency_bars: 1
   queue_ahead_fraction: 0.65
   adverse_selection_ticks: 0.50

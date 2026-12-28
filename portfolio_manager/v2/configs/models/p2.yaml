@@ -1,0 +1,123 @@
+# Model P2: International tracker (per-ETF GRU + Multi-Head GATv2)
+# Placeholder defaults for Wave 1; tuned after Dom signs reports/data_gate.json.
+
+model_id: P2
+output_name: intl_etf_score
+label_name: scaled_5d_return
+purge_gap_trading_days: 10
+
+assets:
+  # Canonical order matching configs/assets.yaml international_etfs
+  intl_etfs:
+    - MCHI  # China
+    - EWJ   # Japan
+    - VGK   # EU
+    - EWU   # UK
+    - EWG   # Germany
+    - INDA  # India
+    - EWY   # South Korea
+    - EWC   # Canada
+    - EWT   # Taiwan
+  sp500_benchmark: SPY
+  commodities:
+    - XAUUSD
+    - XAGUSD
+    - USOIL
+    - COPPER
+    - COFFEE
+    - SUGAR
+  crypto_core:
+    - BTC/USD
+    - ETH/USD
+    - SOL/USD
+  gdp_economies_intl:
+    - CN
+    - JP
+    - EU
+    - UK
+    - DE
+    - IN
+    - KR
+    - CA
+    - TW
+
+sequence:
+  daily_len: 60
+  intraday_30m_len: 26
+  daily_feat_dim: 6       # log_ret_1d, hl_range, co_body, gap_open, log_vol_1d, is_missing
+  intraday_feat_dim: 3    # log_ret_30m, log_vol_30m, is_missing
+
+conditioning:
+  sp500_horizons_days: [1, 5, 20]
+  cross_market_horizons_days: [1, 5]
+  volume_short_window: 5
+  volume_long_window: 20
+  rate_short_horizon: 1
+  rate_mid_horizon: 5
+  rate_long_horizon: 20
+  liquidity_horizons_days: [5, 20]
+  # Value + binary missing-flag pairs for every raw conditioning block
+  dims:
+    sp500_change: 6            # 3 vals + 3 flags
+    commodity_changes: 24      # 6*2 vals + 6*2 flags
+    crypto_changes: 12         # 3*2 vals + 3*2 flags
+    volume: 20                 # (1 SPY + 9 ETF) vals + 10 flags
+    earnings: 20               # (1 SPY + 9 ETF) vals + 10 flags
+    interest_rate_movement: 30 # 6 US rate/spread + 9 foreign policy_rate = 15 vals + 15 flags
+    global_liquidity: 4        # 2 vals + 2 flags
+
+scaler:
+  clip_abs: 10.0
+  eps: 1.0e-6
+
+architecture:
+  # Default config (~285k params, squarely inside 50k-1M target)
+  daily_hidden_dim: 48
+  daily_num_layers: 1
+  intraday_hidden_dim: 32
+  intraday_num_layers: 1
+  cond_hidden_dim: 64
+  d_model: 96
+  n_heads: 4
+  d_ff: 256
+  n_gat_layers: 2
+  dropout: 0.1
+  attn_dropout: 0.1
+  leaky_relu_slope: 0.2
+  use_edge_bias: true
+
+tiny_architecture:
+  # Tiny CPU smoke/test config (~20k params)
+  daily_hidden_dim: 16
+  daily_num_layers: 1
+  intraday_hidden_dim: 8
+  intraday_num_layers: 1
+  cond_hidden_dim: 16
+  d_model: 16
+  n_heads: 2
+  d_ff: 32
+  n_gat_layers: 1
+  dropout: 0.0
+  attn_dropout: 0.0
+  leaky_relu_slope: 0.2
+  use_edge_bias: true
+
+training:
+  loss: mse
+  huber_delta: 1.0
+  batch_size: 16
+  epochs: 40
+  learning_rate: 1.0e-3
+  weight_decay: 1.0e-4
+  grad_clip_norm: 1.0
+  p1_missing_dropout: 0.1
+  seed: 42
+
+smoke_training:
+  batch_size: 8
+  epochs: 25
+  learning_rate: 5.0e-3
+  weight_decay: 0.0
+  grad_clip_norm: 1.0
+  p1_missing_dropout: 0.0
+  seed: 42

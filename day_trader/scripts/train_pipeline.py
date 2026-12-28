@@ -8,11 +8,13 @@ Exercises:
 
 Usage:
     python scripts/train_pipeline.py --smoke
+    python scripts/train_pipeline.py --real
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -189,10 +191,86 @@ def run_training_smoke() -> dict[str, Any]:
     }
 
 
+def run_training_real(
+    *,
+    force_rebuild_cache: bool = False,
+    skip_specialists: bool = False,
+    skip_rl: bool = False,
+    promote_if_retained: bool = True,
+) -> dict[str, Any]:
+    """Run full Option B real-data cache build, dual-GPU OOF specialists, RL & OOS evaluation."""
+    from dt.common.paths import dt_path
+    from dt.training.dataset import build_causal_intraday_cache
+    from dt.training.evaluator import evaluate_exp030_oos_and_cpcv
+    from dt.training.rl_trainer import train_graphormer_dual_gpu
+    from dt.training.specialist_trainer import train_all_specialists_dual_gpu
+
+    settings = load_settings()
+    bundle_dir = dt_path("models/exp030")
+
+    print("[train_pipeline --real] Phase 3: Building/loading causal tensor cache...", flush=True)
+    cache = build_causal_intraday_cache(settings=settings, force_rebuild=force_rebuild_cache)
+    print(f"[train_pipeline --real] Cache ready: meta={cache.meta}", flush=True)
+
+    sp_summary: dict[str, Any] = {}
+    if not skip_specialists:
+        print(
+            "[train_pipeline --real] Phase 4: Dual-GPU Purged Walk-Forward Specialists...",
+            flush=True,
+        )
+        sp_summary = train_all_specialists_dual_gpu(
+            cache, output_dir=bundle_dir / "specialists", settings=settings
+        )
+
+    rl_summary: dict[str, Any] = {}
+    if not skip_rl:
+        print(
+            "[train_pipeline --real] Phase 5: Dual-GPU 79-Node Graphormer IQL -> IQN-CVaR-PPO...",
+            flush=True,
+        )
+        rl_summary = train_graphormer_dual_gpu(cache, bundle_dir=bundle_dir, settings=settings)
+
+    print(
+        "[train_pipeline --real] Phase 6: Strict OOS Holdout + Panel CPCV + DSR + RAS...",
+        flush=True,
+    )
+    eval_report = evaluate_exp030_oos_and_cpcv(
+        cache,
+        bundle_dir=bundle_dir,
+        settings=settings,
+        promote_if_retained=promote_if_retained,
+    )
+    return {
+        "cache_meta": cache.meta,
+        "specialists": sp_summary,
+        "rl": rl_summary,
+        "evaluation": eval_report,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Train and validate the day_trader pipeline.")
     ap.add_argument("--smoke", action="store_true", help="Run synthetic end-to-end training smoke")
-    ap.parse_args(argv)
+    ap.add_argument(
+        "--real", action="store_true", help="Run full Option B dual-GPU EXP-030 training"
+    )
+    ap.add_argument(
+        "--rebuild-cache", action="store_true", help="Force rebuild of processed cache"
+    )
+    ap.add_argument(
+        "--skip-specialists", action="store_true", help="Reuse existing OOF specialist cache"
+    )
+    ap.add_argument("--skip-rl", action="store_true", help="Reuse existing Graphormer checkpoint")
+    args = ap.parse_args(argv)
+
+    if args.real:
+        out = run_training_real(
+            force_rebuild_cache=args.rebuild_cache,
+            skip_specialists=args.skip_specialists,
+            skip_rl=args.skip_rl,
+        )
+        print(json.dumps(out["evaluation"], indent=2))
+        return 0
 
     res = run_training_smoke()
     print(

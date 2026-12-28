@@ -1,0 +1,110 @@
+# Model X3: Global health score (Unsupervised Masked Autoencoder + PCA shrinkage)
+# Placeholder defaults for Wave 1; tuned after Dom signs reports/data_gate.json.
+
+model_id: X3
+output_names:
+  - global_health_1
+  - global_health_2
+  - global_health_3
+  - global_health_4
+asset_id: MACRO
+purge_gap_trading_days: 10
+reference_field: world_industrial_production
+
+intl_etfs:
+  - MCHI
+  - EWJ
+  - VGK
+  - EWU
+  - EWG
+  - INDA
+  - EWY
+  - EWC
+  - EWT
+
+economies:
+  - CN
+  - JP
+  - EU
+  - UK
+  - DE
+  - IN
+  - KR
+  - CA
+  - US
+  - TW
+
+inputs:
+  cryptos:
+    - BTC/USD
+    - ETH/USD
+    - SOL/USD
+  dat_stocks:
+    - MSTR
+    - COIN
+    - MARA
+    - RIOT
+    - CLSK
+  return_horizon_days: 5
+  rate_fields:
+    - us_10y_yield
+    - us_2y_yield
+    - fed_funds_rate
+  sentiment_fields:
+    - aaii_bull_bear
+    - fear_greed_index
+    - cftc_sp500_net_pos
+    - cftc_btc_net_pos
+    - consumer_sentiment_umich
+  dollar_field: dxy
+  real_estate_field: us_real_estate
+  etf_flow_field: crypto_etf_net_flow
+  earnings_field: eps_actual
+  move_field: move_index
+  sofr_field: sofr
+  inflation_field: us_cpi_yoy
+  global_liquidity_field: global_liquidity
+  fomc_field: fomc_tone
+  us_gdp_field: us_gdp_qoq
+  unemployment_field: us_unemployment
+  foreign_cb_rate_field: foreign_cb_rate
+  foreign_cb_sentiment_field: foreign_cb_sentiment
+  policy_rate_field: policy_rate
+  gdp_field: gdp_first_pub
+
+architecture:
+  enc_hidden_dim: 128
+  enc_dim: 64
+  dec_hidden_dim: 128
+  dropout: 0.15
+  n_outputs: 4
+  mask_ratio: 0.30
+  visible_loss_weight: 0.25
+  unmasked_row_prob: 0.20
+
+tiny:
+  enc_hidden_dim: 32
+  enc_dim: 16
+  dec_hidden_dim: 32
+  dropout: 0.0
+  mask_ratio: 0.25
+  visible_loss_weight: 0.25
+  unmasked_row_prob: 0.20
+
+training:
+  lr: 0.003
+  weight_decay: 0.0001
+  max_epochs: 220
+  batch_size: 16
+  grad_clip_norm: 1.0
+  scaler_clip: 10.0
+  seed: 42
+
+smoke_training:
+  lr: 0.01
+  weight_decay: 0.0
+  max_epochs: 220
+  batch_size: 16
+  grad_clip_norm: 1.0
+  scaler_clip: 10.0
+  seed: 42

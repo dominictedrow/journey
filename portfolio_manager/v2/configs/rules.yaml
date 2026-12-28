@@ -56,6 +56,8 @@ broker:
   required_key_prefix: "PK"
   required_account_prefix: "PA"
   live_trading_enabled: false
+  allow_fractional_equities: true
+  initial_paper_equity_usd: 1000.0
 
 storage:
   max_single_download_gb: 20.0

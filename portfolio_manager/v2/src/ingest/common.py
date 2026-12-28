@@ -11,19 +11,29 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 
-from src.paths import DATA_DIR, WAITING_FOR_DOM_PATH, resolve_env_file
+from src.paths import (
+    DATA_DIR,
+    MONOREPO_ROOT,
+    PORTFOLIO_MANAGER_ROOT,
+    V2_ROOT,
+    WAITING_FOR_DOM_PATH,
+)
 
 MAX_SINGLE_DOWNLOAD_GB = 20.0
 MIN_FREE_DISK_GB = 50.0
 
 
 def load_v2_env() -> None:
-    """Load secrets from .env without ever printing key values."""
-    env_path = resolve_env_file()
-    if env_path is not None:
-        load_dotenv(env_path, override=False)
+    """Load layered secrets (monorepo root -> portfolio_manager -> v2) without printing values."""
+    merged: dict[str, str | None] = {}
+    for candidate in (MONOREPO_ROOT / ".env", PORTFOLIO_MANAGER_ROOT / ".env", V2_ROOT / ".env"):
+        if candidate.is_file():
+            merged.update(dotenv_values(candidate))
+    for k, v in merged.items():
+        if v is not None and k not in os.environ:
+            os.environ[k] = v
 
 
 def get_env_key(name: str) -> str | None:

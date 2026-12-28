@@ -1,0 +1,127 @@
+# Model P4: Commodity tracker (Mixture of Experts with dilated TCN experts)
+# Placeholder defaults for Wave 1; tuned after Dom signs reports/data_gate.json.
+
+model_id: P4
+output_names:
+  commodity: commodity_score
+  market: commodity_market_score
+market_asset_id: COMMODITIES
+label_name: scaled_5d_return
+purge_gap_trading_days: 10
+
+assets:
+  # Canonical order matching configs/assets.yaml commodities
+  commodities:
+    - XAUUSD  # Gold
+    - XAGUSD  # Silver
+    - USOIL   # Oil
+    - COPPER  # Copper
+    - COFFEE  # Coffee
+    - SUGAR   # Sugar
+  sp500_benchmark: SPY
+  crypto_core:
+    - BTC/USD
+    - ETH/USD
+    - SOL/USD
+  intl_etfs:
+    - MCHI
+    - EWJ
+    - VGK
+    - EWU
+    - EWG
+    - INDA
+    - EWY
+    - EWC
+    - EWT
+  earnings_symbols:
+    - SPY
+    - XLE
+    - XLB
+    - XLP
+
+sequence:
+  daily_len: 60
+  intraday_30m_len: 26
+  daily_feat_dim: 6       # log_ret_1d, hl_range, co_body, gap_open, log_vol_1d, is_missing
+  intraday_feat_dim: 3    # log_ret_30m, log_vol_30m, is_missing
+
+conditioning:
+  sp500_horizons_days: [1, 5, 20]
+  cross_market_horizons_days: [1, 5]
+  volume_short_window: 5
+  volume_long_window: 20
+  rate_short_horizon: 1
+  rate_mid_horizon: 5
+  rate_long_horizon: 20
+  liquidity_horizons_days: [5, 20]
+  # Value + binary missing-flag pairs for every raw conditioning block
+  dims:
+    sp500_change: 6            # 3 vals + 3 flags
+    crypto_changes: 12         # 3*2 vals + 3*2 flags
+    intl_changes: 36           # 9*2 vals + 9*2 flags
+    volume: 14                 # (1 SPY + 6 commodities) vals + 7 flags
+    earnings: 12               # (SPY, XLE, XLB, XLP, eq_mean, eq_std) vals + 6 flags
+    interest_rate_movement: 14 # 7 US rate/spread/SOFR vals + 7 flags
+    global_liquidity: 4        # 2 vals + 2 flags
+
+scaler:
+  clip_abs: 10.0
+  eps: 1.0e-6
+
+architecture:
+  # Default config (~315k params, squarely inside 50k-1M target)
+  n_experts: 6
+  top_k: null              # null -> dense softmax MoE; int -> sparse top-k routing
+  gate_temperature: 1.0
+  daily_channels: 32
+  daily_dilations: [1, 2, 4]
+  intraday_channels: 24
+  intraday_dilations: [1, 2, 4]
+  kernel_size: 3
+  d_cond: 64
+  d_id: 24
+  d_expert: 64
+  gate_hidden: 64
+  head_hidden: 32
+  dropout: 0.1
+
+tiny_architecture:
+  # Tiny CPU smoke/test config (~22k params)
+  n_experts: 4
+  top_k: null
+  gate_temperature: 1.0
+  daily_channels: 12
+  daily_dilations: [1, 2]
+  intraday_channels: 8
+  intraday_dilations: [1, 2]
+  kernel_size: 3
+  d_cond: 16
+  d_id: 8
+  d_expert: 16
+  gate_hidden: 16
+  head_hidden: 16
+  dropout: 0.0
+
+moe_logging:
+  load_balance_coef: 0.05
+  collapse_threshold: 0.75
+
+training:
+  loss: mse
+  huber_delta: 1.0
+  batch_size: 16
+  epochs: 40
+  learning_rate: 1.0e-3
+  weight_decay: 1.0e-4
+  grad_clip_norm: 1.0
+  upstream_missing_dropout: 0.1
+  seed: 42
+
+smoke_training:
+  batch_size: 8
+  epochs: 35
+  learning_rate: 8.0e-3
+  weight_decay: 0.0
+  grad_clip_norm: 1.0
+  upstream_missing_dropout: 0.0
+  seed: 42

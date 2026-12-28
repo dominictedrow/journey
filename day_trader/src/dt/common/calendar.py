@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, time, timedelta
+from functools import lru_cache
 from zoneinfo import ZoneInfo
 
 import exchange_calendars as xcals
 import pandas as pd
 
 ET = ZoneInfo("America/New_York")
+
+
+@lru_cache(maxsize=4)
+def _get_cached_xcal(exchange: str) -> xcals.ExchangeCalendar:
+    return xcals.get_calendar(exchange)
 
 
 def _parse_hhmm(hhmm: str) -> time:
@@ -26,7 +32,7 @@ class IntradaySessionCalendar:
         early_flat_by_et: str = "12:55",
         moc_cutoff_et: str = "15:50",
     ) -> None:
-        self.cal = xcals.get_calendar(exchange)
+        self.cal = _get_cached_xcal(exchange)
         self.flat_by_time = _parse_hhmm(flat_by_et)
         self.early_flat_by_time = _parse_hhmm(early_flat_by_et)
         self.moc_cutoff_time = _parse_hhmm(moc_cutoff_et)

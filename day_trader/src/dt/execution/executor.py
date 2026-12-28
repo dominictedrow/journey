@@ -13,6 +13,7 @@ from dt.common.config import (
     PaperLockCfg,
 )
 from dt.common.schemas import OrderMode, OrderTicket, PortfolioFeedbackState
+from dt.execution.alpaca_paper import AlpacaPaperExecutionClient, AlpacaPaperOrderPort
 from dt.execution.cbf_qp import CbfProjectionResult, CbfQpSafetyShield
 from dt.execution.scod_gate import FeedHealth, ScodFeedGate, ScodVerdict
 
@@ -59,6 +60,8 @@ class ExecutionAuditRecord:
     fee_usd: float
     realized_pnl_usd: float
     equity_usd: float
+    broker_symbol: str | None = None
+    broker_order_id: str | None = None
 
 
 class PaperOrderExecutor:
@@ -71,20 +74,24 @@ class PaperOrderExecutor:
         cbf_shield: CbfQpSafetyShield | None = None,
         contract_spec: ContractSpecCfg | None = None,
         calendar: IntradaySessionCalendar | None = None,
-        initial_cash_usd: float = 25000.0,
+        initial_cash_usd: float = 1000.0,
         api_key_id: str | None = None,
         account_id: str | None = None,
+        alpaca_broker: AlpacaPaperOrderPort | None = None,
     ) -> None:
         self.paper_lock = paper_lock or PaperLockCfg(
             execution_mode="PAPER_SIM_ONLY",
             alpaca_paper_url=ALPACA_PAPER_BASE_URL,
             required_key_prefix="PK",
             required_account_prefix="PA",
-            default_contract="MES",
-            mirror_spy_shadow=False,
+            default_contract="SPY",
+            mirror_spy_shadow=True,
+            route_alpaca_paper_orders=False,
+            inverse_etf_symbol="SH",
         )
         self._api_key_id = api_key_id
         self._account_id = account_id
+        self.alpaca_broker = alpaca_broker
 
         # Enforce hard paper-only lock at construction time
         assert_paper_only_lock(
@@ -95,11 +102,12 @@ class PaperOrderExecutor:
         )
 
         self.spec = contract_spec or ContractSpecCfg(
-            point_value_usd=5.0,
-            tick_size=0.25,
-            tick_value_usd=1.25,
-            exchange_fee_per_side_usd=0.35,
-            initial_margin_usd=1500.0,
+            unit_shares=0.30,
+            point_value_usd=0.30,
+            tick_size=0.01,
+            tick_value_usd=0.003,
+            exchange_fee_per_side_usd=0.002,
+            initial_margin_usd=180.0,
         )
         self.calendar = calendar or IntradaySessionCalendar()
         self.scod_gate = scod_gate or ScodFeedGate()
@@ -124,6 +132,9 @@ class PaperOrderExecutor:
         settings: DtSettings,
         api_key_id: str | None = None,
         account_id: str | None = None,
+        *,
+        connect_alpaca: bool = False,
+        alpaca_broker: AlpacaPaperOrderPort | None = None,
     ) -> PaperOrderExecutor:
         """Instantiate ``PaperOrderExecutor`` strictly from ``DtSettings``."""
         sym = settings.risk_exec.paper_lock.default_contract
@@ -143,6 +154,19 @@ class PaperOrderExecutor:
                 else None
             )
         )
+        broker = alpaca_broker
+        if (
+            broker is None
+            and connect_alpaca
+            and settings.risk_exec.paper_lock.route_alpaca_paper_orders
+            and secret_key
+            and settings.secrets.alpaca_api_secret_key is not None
+        ):
+            broker = AlpacaPaperExecutionClient(
+                api_key_id=secret_key,
+                api_secret_key=settings.secrets.alpaca_api_secret_key.get_secret_value(),
+                base_url=settings.risk_exec.paper_lock.alpaca_paper_url,
+            )
         return cls(
             paper_lock=settings.risk_exec.paper_lock,
             scod_gate=ScodFeedGate(settings.risk_exec.freshness),
@@ -156,6 +180,7 @@ class PaperOrderExecutor:
             initial_cash_usd=settings.rl_train.sim.initial_cash_usd,
             api_key_id=secret_key,
             account_id=account_id,
+            alpaca_broker=broker,
         )
 
     def _unrealized_pnl(self, mark_price: float) -> float:
@@ -327,6 +352,25 @@ class PaperOrderExecutor:
             spread_ticks=spread_ticks,
         )
 
+        broker_sym: str | None = None
+        broker_oid: str | None = None
+        if self.alpaca_broker is not None:
+            target_units = self.position_contracts
+            if cbf_res.ticket.mode == OrderMode.PASSIVE_LONG:
+                target_units = cbf_res.ticket.contracts
+            elif cbf_res.ticket.mode == OrderMode.PASSIVE_SHORT:
+                target_units = -cbf_res.ticket.contracts
+            route_out = self.alpaca_broker.sync_target_ticket(
+                cbf_res.ticket,
+                target_signed_units=target_units,
+                unit_shares=self.spec.unit_shares,
+                market_price=market_price,
+                tick_size=self.spec.tick_size,
+                inverse_etf_symbol=self.paper_lock.inverse_etf_symbol,
+            )
+            broker_sym = route_out.broker_symbol
+            broker_oid = route_out.broker_order_id
+
         eq = self._equity(market_price)
         self.peak_equity_usd = max(self.peak_equity_usd, eq)
         dd_pct = max(0.0, (self.peak_equity_usd - eq) / self.initial_cash_usd)
@@ -362,6 +406,8 @@ class PaperOrderExecutor:
             fee_usd=float(fee),
             realized_pnl_usd=float(self.realized_pnl_usd),
             equity_usd=float(eq),
+            broker_symbol=broker_sym,
+            broker_order_id=broker_oid,
         )
         self.audit_log.append(record)
         return record, feedback

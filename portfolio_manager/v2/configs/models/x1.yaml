@@ -1,0 +1,91 @@
+# Model X1: Crypto risk score (TabPFN + offline context-attention fallback)
+# License note:
+#   - tabpfn Python package code (v10.5.0) is Apache License 2.0 (Copyright Prior Labs GmbH).
+#   - TabPFN-3.5 (default), 3.5-Fast, 3, 2.6, and 2.5 weights are NON-COMMERCIAL licenses.
+#   - TabPFN-2 weights ("v2") use the Prior Labs License (Apache 2.0 + attribution requirement).
+#   Confirm licensing with Dom before trading real money (see reports/M8.md).
+
+model_id: X1
+output_name: crypto_macro_risk
+asset_id: BTC/USD
+label_name: scaled_20d_return
+purge_gap_trading_days: 20
+
+inputs:
+  cryptos:
+    - BTC/USD
+    - ETH/USD
+    - SOL/USD
+  commodities:
+    - XAUUSD
+    - XAGUSD
+    - USOIL
+    - COPPER
+    - COFFEE
+    - SUGAR
+  economies:
+    - CN
+    - JP
+    - EU
+    - UK
+    - DE
+    - IN
+    - KR
+    - CA
+    - US
+    - TW
+  dollar_field: dxy
+  move_field: move_index
+  etf_flow_field: crypto_etf_net_flow
+  inflation_field: us_cpi_yoy
+  unemployment_field: us_unemployment
+  global_liquidity_field: global_liquidity
+  foreign_cb_rate_field: foreign_cb_rate
+  foreign_cb_sentiment_field: foreign_cb_sentiment
+  policy_rate_field: policy_rate
+  n_features: 44
+
+backend: tabpfn
+
+tabpfn:
+  # Default to "v2" (Prior Labs License: Apache 2.0 + attribution) instead of non-commercial v3.5.
+  model_version: v2
+  n_estimators: 8
+  fit_mode: fit_preprocessors
+  random_state: 42
+  ignore_pretraining_limits: false
+  append_missing_mask: true
+
+architecture:
+  backend: context_attn
+  d_model: 64
+  n_heads: 4
+  d_ff: 128
+  dropout: 0.1
+  attn_temperature: 1.0
+
+tiny:
+  backend: context_attn
+  d_model: 16
+  n_heads: 2
+  d_ff: 32
+  dropout: 0.0
+  attn_temperature: 1.0
+
+training:
+  lr: 0.005
+  weight_decay: 0.001
+  max_epochs: 200
+  grad_clip_norm: 1.0
+  seed: 42
+  scaler_clip: 10.0
+  loo_loss_weight: 0.25
+
+smoke_training:
+  lr: 0.02
+  weight_decay: 0.0
+  max_epochs: 150
+  grad_clip_norm: 1.0
+  seed: 42
+  scaler_clip: 10.0
+  loo_loss_weight: 0.15

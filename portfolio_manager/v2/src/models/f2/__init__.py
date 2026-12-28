@@ -1,0 +1,63 @@
+"""Model F2: Investment amount — pure PyTorch SAC with PPO backup."""
+
+from src.models.f2.env import (
+    F2_GLOBAL_FEATURE_NAMES,
+    F2_PICK_FEATURE_NAMES,
+    F2_RAW_INPUT_KEYS,
+    F2_UPSTREAM_MODELS,
+    DifferentialSharpeTracker,
+    F2EnvConfig,
+    F2PortfolioEnv,
+    F2StepSnapshot,
+    PortfolioMeta,
+    SlotMeta,
+    build_episodes_from_tables,
+    compute_obs_dim,
+    encode_f2_observation,
+    extract_f2_inputs_at_time,
+    load_f2_config,
+    project_allocations,
+)
+from src.models.f2.model import (
+    F2InvestmentAmountModel,
+    PPOAgent,
+    ReplayBuffer,
+    RolloutBuffer,
+    SACAgent,
+    SquashedGaussianActor,
+    TwinQCritic,
+    ValueNetwork,
+)
+from src.models.f2.score import score_f2, write_f2_scores
+from src.models.f2.train import train_real, train_smoke
+
+__all__ = [
+    "DifferentialSharpeTracker",
+    "F2EnvConfig",
+    "F2InvestmentAmountModel",
+    "F2PortfolioEnv",
+    "F2StepSnapshot",
+    "F2_GLOBAL_FEATURE_NAMES",
+    "F2_PICK_FEATURE_NAMES",
+    "F2_RAW_INPUT_KEYS",
+    "F2_UPSTREAM_MODELS",
+    "PPOAgent",
+    "PortfolioMeta",
+    "ReplayBuffer",
+    "RolloutBuffer",
+    "SACAgent",
+    "SlotMeta",
+    "SquashedGaussianActor",
+    "TwinQCritic",
+    "ValueNetwork",
+    "build_episodes_from_tables",
+    "compute_obs_dim",
+    "encode_f2_observation",
+    "extract_f2_inputs_at_time",
+    "load_f2_config",
+    "project_allocations",
+    "score_f2",
+    "train_real",
+    "train_smoke",
+    "write_f2_scores",
+]

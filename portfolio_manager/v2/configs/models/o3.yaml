@@ -1,0 +1,107 @@
+# Model O3: Trajectory generator — Conditional Diffusion (CoFinDiff style) + GARCH(1,1) Jump Baseline
+# Pure PyTorch implementation inspired by CoFinDiff (controllable financial time-series diffusion)
+# and DiffWave (Kong et al., ICLR 2021, MIT-style dilated gated residual 1D WaveNet denoiser).
+# Baseline uses arch 9.0.0 (NCSA license) GARCH(1,1) + empirical overnight jump resampling.
+
+model_id: O3
+output_names:
+  - path_p10
+  - path_p50
+  - path_p90
+  - path_vol
+# Scores convention: path_p10/p50/p90/vol are terminal horizon SIMPLE RETURN quantiles & std
+# (scale-free across stocks and crypto). sample_paths() returns [n_paths, horizon_steps] prices.
+purge_gap_trading_days: 10
+
+horizons:
+  equity_steps: 130          # 10 trading days x 13 half-hour bars (9:30-16:00 ET)
+  equity_bars_per_session: 13
+  equity_bar_minutes: 30
+  crypto_steps: 168          # 14 calendar days x 12 two-hour bars (24/7 continuous)
+  crypto_bars_per_day: 12
+  crypto_bar_minutes: 120
+  max_horizon_steps: 168
+
+inputs:
+  daily_candle_len: 60
+  daily_feat_dim: 6          # [ret, hl_range, co_body, overnight_gap, log_vol, missing_flag]
+  intraday_candle_len: 64
+  intraday_feat_dim: 3       # [ret, log_vol, missing_flag]
+  ob_feat_dim: 13            # 10 continuous L1/L2 stats + depth_missing + ob_missing + is_full_depth
+  upstream_value_dim: 13     # F1(1), O1(3), N3(1), N4(1), P1(1), P2(1), P3(1), P4(2), P5(1), X1(1)
+  n_traj_channels: 2         # ch0 = intraday/continuous log-ret, ch1 = explicit overnight jump log-ret
+  n_struct_channels: 4       # [is_overnight_step, is_crypto, session_phase_sin, session_phase_cos]
+  max_abs_step_log_return: 0.35
+  min_step_vol_floor: 0.0001
+  scaler_clip: 10.0
+
+diffusion:
+  num_train_timesteps: 200
+  beta_schedule: cosine
+  cosine_s: 0.008
+  beta_start: 0.0001
+  beta_end: 0.02
+  default_n_paths: 100
+  default_ddim_steps: 25
+  default_eta: 0.0
+  default_guidance_scale: 1.0
+  cfg_drop_prob: 0.10
+  jump_loss_weight: 1.5
+
+architecture:
+  hidden_channels: 128
+  skip_channels: 128
+  cond_dim: 128
+  candle_hidden: 64
+  dilations: [1, 2, 4, 8, 16, 32, 1, 2, 4, 8]
+  kernel_size: 3
+  dropout: 0.1
+
+tiny:
+  diffusion:
+    num_train_timesteps: 50
+    default_n_paths: 100
+    default_ddim_steps: 10
+    default_eta: 0.0
+    default_guidance_scale: 1.0
+    cfg_drop_prob: 0.0
+    jump_loss_weight: 1.5
+  architecture:
+    hidden_channels: 24
+    skip_channels: 24
+    cond_dim: 32
+    candle_hidden: 16
+    dilations: [1, 2, 4, 8]
+    kernel_size: 3
+    dropout: 0.0
+
+garch_baseline:
+  p: 1
+  q: 1
+  mean: Constant
+  vol: GARCH
+  dist: t
+  return_scale: 100.0
+  min_obs: 30
+  max_persistence: 0.995
+  max_nu: 50.0
+  min_nu: 2.5
+  min_jumps_for_resample: 5
+  max_abs_step_log_return: 0.35
+
+training:
+  lr: 0.0003
+  weight_decay: 0.0001
+  batch_size: 32
+  max_epochs: 120
+  grad_clip_norm: 1.0
+  seed: 42
+  min_train_years: 3
+
+smoke_training:
+  lr: 0.008
+  weight_decay: 0.0
+  batch_size: 32
+  max_epochs: 350
+  grad_clip_norm: 1.0
+  seed: 42

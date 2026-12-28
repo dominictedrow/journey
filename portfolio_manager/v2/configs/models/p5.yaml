@@ -1,0 +1,133 @@
+# Model P5: Fat cap tracker (MASTER-style market-guided stock transformer)
+# Placeholder defaults for Wave 1; tuned after Dom signs reports/data_gate.json.
+
+model_id: P5
+output_name: fat_cap_score
+label_name: scaled_5d_excess_return
+purge_gap_trading_days: 10
+
+assets:
+  # Canonical order matching configs/assets.yaml fat_caps
+  fat_caps:
+    - NVDA
+    - GOOGL
+    - META
+    - AVGO
+    - AMZN
+    - MSFT
+    - TSLA
+    - AAPL
+    - MU
+    - AMD
+  sp500_benchmark: SPY
+  intl_etfs:
+    - MCHI
+    - EWJ
+    - VGK
+    - EWU
+    - EWG
+    - INDA
+    - EWY
+    - EWC
+    - EWT
+  commodities:
+    - XAUUSD
+    - XAGUSD
+    - USOIL
+    - COPPER
+    - COFFEE
+    - SUGAR
+  earnings_symbols:
+    - SPY
+    - XLK
+    - XLC
+    - XLY
+    - NVDA
+    - GOOGL
+    - META
+    - AVGO
+    - AMZN
+    - MSFT
+    - TSLA
+    - AAPL
+    - MU
+    - AMD
+
+sequence:
+  daily_len: 60
+  intraday_30m_len: 26
+  daily_feat_dim: 6       # log_ret_1d, hl_range, co_body, gap_open, log_vol_1d, is_missing
+  intraday_feat_dim: 3    # log_ret_30m, log_vol_30m, is_missing
+
+upstream:
+  p1_dim: 1               # sp500_score
+  p2_dim: 9               # 9 intl_etf_score entries (summary mean computed separately)
+  p4_comm_dim: 6          # 6 commodity_score entries
+  p4_market_dim: 1        # commodity_market_score
+
+conditioning:
+  sp500_horizons_days: [1, 5, 20]
+  cross_market_horizons_days: [1, 5]
+  volume_short_window: 5
+  volume_long_window: 20
+  rate_short_horizon: 1
+  rate_mid_horizon: 5
+  rate_long_horizon: 20
+  liquidity_horizons_days: [5, 20]
+  # Value + binary missing-flag pairs for every raw conditioning block
+  dims:
+    sp500_change: 6            # 3 vals + 3 flags
+    intl_changes: 36           # 9*2 vals + 9*2 flags
+    commodity_changes: 24      # 6*2 vals + 6*2 flags
+    volume: 22                 # (1 SPY + 10 fat caps) vals + 11 flags
+    earnings: 32               # (SPY, XLK, XLC, XLY, 10 fat caps, eq_mean, eq_std) vals + 16 flags
+    interest_rate_movement: 14 # 7 US rate/spread/SOFR vals + 7 flags
+    global_liquidity: 4        # 2 vals + 2 flags
+
+scaler:
+  clip_abs: 10.0
+  eps: 1.0e-6
+
+architecture:
+  # Default MASTER-style config (~320k params, squarely inside 50k-1M target)
+  d_model: 96
+  d_market: 64
+  n_heads: 4
+  n_temporal_layers: 2
+  n_spatial_layers: 1
+  d_ff: 256
+  head_hidden: 48
+  market_gate_temp: 1.0
+  dropout: 0.1
+
+tiny_architecture:
+  # Tiny CPU smoke/test config (~15k-25k params)
+  d_model: 16
+  d_market: 16
+  n_heads: 2
+  n_temporal_layers: 1
+  n_spatial_layers: 1
+  d_ff: 32
+  head_hidden: 16
+  market_gate_temp: 1.0
+  dropout: 0.0
+
+training:
+  loss: mse
+  huber_delta: 1.0
+  batch_size: 16
+  epochs: 40
+  learning_rate: 1.0e-3
+  weight_decay: 1.0e-4
+  grad_clip_norm: 1.0
+  upstream_missing_dropout: 0.1
+  seed: 42
+
+smoke_training:
+  batch_size: 8
+  epochs: 70
+  learning_rate: 8.0e-3
+  weight_decay: 0.0
+  grad_clip_norm: 1.0
+  upstream_missing_dropout: 0.0
+  seed: 42

@@ -4,7 +4,51 @@
 
 ---
 
-## CURRENT CHECKPOINT: v42 / 2026-12-24 (Session 37 Complete, D-101 — Monorepo Encapsulation `portfolio_manager/` & Full S&P 500 `day_trader/` 7-Specialist + 79-Node Graphormer + IQN-CVaR-PPO + CBF-QP Pipeline Built)
+## CURRENT CHECKPOINT: v44 / 2026-12-28 (Session 39 Complete, D-103 & D-104 — Multi-Account \$1k Isolation, `v1` Live + `EXP-031` Backtest, `v2` Data Gate `13/13 PASS` Unsigned, & `day_trader` `EXP-030` 7/7 Dual-GPU OOF Specialists)
+
+| | |
+|---|---|
+| **Phase** | **MULTI-ACCOUNT `\$1,000` ISOLATION (`D-103`), `v1` LIVE + `EXP-031` BACKTEST, `v2` `13/13 PASS` DATA GATE & `day_trader` `EXP-030` PHASES 1–4 COMPLETE (`D-104`):** (1) **Three Isolated `\$1,000` Paper Accounts & `v1` Live:** `portfolio_manager/v1` live & unattended on `PA3BKC...` (`\$1,000`, `epoch_start: 2026-12-28`, `fractional_equities: true`, 5-min `PolledStopIntent`, `\quant_trader\scheduler` `Running`, Docker `qt_db`/`qt_db_backup` `Up`, `26/26` feeds fresh); `v2` aligned on `PA3BRJ...` (`\$1,000`, hybrid whole-share bracket / sub-share `DAY` + RTH watcher); `day_trader` aligned on `PA3A19...` (`\$1,000`, `0.30`-share `SPY`/`SH` tranches via `AlpacaPaperExecutionClient`). (2) **`portfolio_manager/v1` `EXP-031` (`2021–2025` OOF `\$1,000` Backtest):** Bit-verified 19 OOF folds (`790,621` tokens) of `meta_learner@10` across `1,233` sessions (`2021-01-04..2025-11-28`, incl. `2022` bear): `\$1,000 -> \$1,228.63` (**`+22.86%`**, `+4.29%` CAGR, **Sharpe `+0.598`**, **Sortino `+0.817`**, **Max DD `21.67%`**, `ECE 0.0116`; `2021`: `+25.02%`, `2022`: `-19.49%`, `2023`: `+4.59%`, `2024`: `+9.42%`, `2025`: `+6.66%`). (3) **`portfolio_manager/v2` Data Gate `13 / 13 PASS` (Unsigned):** Fixed all 4 `C5` PIT leaks (`D9` revised `gdp_qoq` dropped, `D10` CFTC holiday/shutdowns + bond-close `move_index`, `D12` PIT 2018 & 2023 GICS reshuffles), backfilled `D1` (`15.65M` rows, `798` `1d` + `36` `30m`), `D2` (`50×60d` RTH L1/trades), `D4` (`35d` streamed OKX 10-lvl L2 in `0.101 GB`, `0 ns` drift), `D5` (`0` OHLC/neg errors), `D8` (`+INDPRO`), `D11` (`775` tickers, `1.74M` sanitized financial rows + `95,364` PIT `2016–2026` Form 8-K articles), unified `articles.parquet` (`429,573` `2016–2026` articles), and rebuilt `labels.parquet` (`7,345,250` rows, `30` label series); **`349 / 349` CPU `pytest` PASS**, `ruff` 0 errors, `contracts-v1` untouched, `data_gate.json` **`13/13 PASS` (`signed_by: null`)**. (4) **`day_trader` `EXP-030` (Phases 1–4 Complete on Dual GPUs):** Backfilled `65.96M` `1m` bars (`21` 5y ETFs + `529` 2026 SPX stocks + Yahoo `1m`), built `479,270`-bar (`1,250`-session) causal cache (`51/51` pytest PASS), and trained **all 7/7 Purged Walk-Forward OOF specialists** on `cuda:0` + `cuda:1` (`deltalag` OOF IC `+0.0130, t=+7.15`; `fredformer` OOF IC `+0.0070, t=+3.83` / OOS IC `+0.0210`; `mbo_fusion` OOS IC `+0.0349`; `macro_regime` OOS IC `+0.0198`); Phases 5–6 (`--skip-specialists`, ~4 min) ready on Dom's `"retry"` after a 60s prompt timeout. |
+| **Last session** | S39 ([handoff](docs/handoffs/2026-12-27_s39_multi_account_1k_alignment.md)) |
+| **DB / Live** | `qt_db` (`:54320`, `public` mig `18`, `dt` mig `001`) & `qt_db_backup` (`:54321`, mig `18`) **Up**. `\quant_trader\scheduler` **Running** (`portfolio_manager/v1` unattended on `PA3BKC...` `\$1,000`). `v2` Data Gate **`13/13 PASS` — UNSIGNED**. |
+| **Git** | Branch `vibe/quant_trader` — all S38 + S39 code, configs, tests, reports, `EXP-031`, and `EXP-030` Phases 1–4 committed and pushed to `origin/vibe/quant_trader` (all `.env` files & `D:` data/model junctions gitignored). |
+
+### Next exact task
+1. **Finish `day_trader` `EXP-030` Phases 5–6 (~4–5 min):** On Dom's `"retry"`, run `train_pipeline.py --real --skip-specialists` (reusing all 7 cached OOF specialists on `D:`) to complete dual-GPU `GrandOrderGenGraphormer` `IQL -> IQN-CVaR-PPO` training and untouched `2026-10-01..2026-12-24` OOS `Panel CPCV(6,2)` / `DSR` / `RAS` evaluation, then write `EXP-030/results.md`.
+2. **Sign `portfolio_manager/v2` Data Gate & start Wave 3 GPU training (on Dom's `"OK to train"`):** Review `portfolio_manager/v2/reports/data_gate.json` (`13/13 PASS`); when Dom says `"OK to train"`, sign `data_gate.json` and run Wave 3 real-data training across the 21 `v2` models.
+3. **Unattended `portfolio_manager/v1` 1-month benchmark:** Leave `\quant_trader\scheduler` + Docker `qt_db`/`qt_db_backup` running unattended on `PA3BKC...` (`\$1,000`).
+
+### Open questions for Dom
+- [ ] Reply **`"retry"`** to run the final ~4-minute `day_trader` `EXP-030` Phase 5–6 `Graphormer` RL + OOS evaluation (`--skip-specialists`).
+- [ ] Reply **`"OK to train"`** if you are ready to sign `portfolio_manager/v2/reports/data_gate.json` (`13/13 PASS`) and unlock `v2` Wave 3 GPU model training.
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v43 / 2026-12-27 (Session 38 Complete, D-102 — Portfolio Manager v2 Waves 0–2 Built & Verified, Stopped Unsigned at Data Gate)
+
+| | |
+|---|---|
+| **Phase** | **PORTFOLIO MANAGER v2 REDESIGN — WAVES 0–2 COMPLETE, STOPPED AT DATA GATE (D-102):** (1) **v1 Shutdown & Versioning:** Stopped `qt_db`/`qt_db_backup` Docker containers (volumes preserved), disabled/terminated `\quant_trader\scheduler`, flattened all 12 v1 paper positions on `PA3F45BHP` (final v1 equity `\$9,735.53`), reorganized into `portfolio_manager/{v1,v2}` with `Portfolio_Manager_build_plan.zip` saved, junctioned `v1`/`v2` `data/` & `models/` to `D:\quant_pipeline\...` (`49.4 GB` free on `C:`, `1.76 TiB` free on `D:`), and installed v2 packages into conda `ai`. (2) **Wave 0 (`contracts-v1` `112f20d`):** Frozen Parquet/DuckDB schemas, exact XNYS holiday purge gaps, int64-ns PIT joins, hard sealed-period lock, hard unsigned `src/lock.py`, synthetic `tests/fake_data/`, and `R0` v1 reuse audit — all independently verified & leak-audited. (3) **Wave 1 (31/31 tasks independently verified `PASS`):** All 12 data downloaders (`D1–D12`; `D13` skipped), all 15 model tasks (`M1–M15`, all 21 models + CatBoost/comparator baselines, CPU-only behind `require_data_gate()`), and all 4 trading-system modules (`S1` exact-to-cent simulator, `S2` 21-model runner, `S3` paper-locked Alpaca executor, `S4` 24/7 crypto exit watcher). (4) **Wave 2 (`C1–C10` complete):** Full suite **`334/334` pytest PASS** & `ruff` 0 errors (`C9`), end-to-end fake-data pipeline news → 21 models → paper orders → crypto watcher **PASS** (`C10`), `496,964` labels + `24/24` hand-checks **PASS** (`C6`), `5,000` price-blind relevance labels + `500`-article blind 2nd-agent agreement (`94.8%` within-1-tier, `r=0.611`) **PASS** (`C7`), PIT feature joiner + shuffled-label audit (`IC=-0.0046/-0.0010`) **PASS** (`C8`), and independent data/`known_time` audits (`C1–C5`) populated **unsigned** `portfolio_manager/v2/reports/data_gate.json` (`5/13 PASS`, `8/13 FAIL`). **GPUs untouched; training strictly locked until Dom signs.** |
+| **Last session** | S38 ([handoff](docs/handoffs/2026-12-27_s38_pm_v2_waves0_to_2_data_gate.md)) |
+| **DB / Live** | `qt_db` & `qt_db_backup` **stopped** (volumes preserved). `\quant_trader\scheduler` **disabled**. Alpaca paper `PA3F45BHP` flattened (3 crypto filled, 9 equity sells queued for Mon Dec 28 open). `v2` Data Gate **UNSIGNED**. |
+| **Git** | Wave 0 committed locally (`112f20d`, tagged `contracts-v1`); Wave 1–2 code/tests/reports uncommitted locally on `vibe/quant_trader` — NOT pushed. |
+
+### Next exact task
+1. **Resolve Data Gate blockers (`portfolio_manager/v2/reports/data_gate.json` & `waiting-for-dom.md`):** Fix the 4 `C5` timestamp leaks (`D9` revised `gdp_qoq`, `D10` CFTC holiday/shutdown Fridays & `move_index` bond early-close, `D12` backdated GICS sectors), run `D1` full S&P 500 + `D11` full 773-CIK EDGAR backfills (with XBRL outlier guard), and resolve Dom's choices on historical news (`D6`/`D7`), 30m commodities (`D5`), stock/crypto order books (`D2`/`D4`), AAII (`D10`), and `ALPHA_VANTAGE_API_KEY` (`D11`).
+2. **Commit Wave 1–2 locally & await Dom's `"OK to train"` sign-off** before unlocking Wave 3 GPU training.
+
+### Open questions for Dom
+- [ ] Data Gate Choice 1 (**Stock order books**): wait for contact's paid depth data, or approve free L1 top-of-book snapshots?
+- [ ] Data Gate Choice 2 (**Earnings estimates**): add `ALPHA_VANTAGE_API_KEY` and wait for estimates, or approve starting with SEC EDGAR actuals only?
+- [ ] Fix the 4 `C5` timestamp leaks + run the `D1`/`D11` full backfills next, and commit Wave 1–2 locally?
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v42 / 2026-12-24 (Session 37 Complete, D-101 — Monorepo Encapsulation `portfolio_manager/` & Full S&P 500 `day_trader/` 7-Specialist + 79-Node Graphormer + IQN-CVaR-PPO + CBF-QP Pipeline Built)
 
 | | |
 |---|---|

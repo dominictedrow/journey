@@ -1,0 +1,345 @@
+# M15: CatBoost tracker baselines, PLAN.md benchmark comparators, and shared scoring config.
+# Every threshold, window, keyword list, and hyperparameter lives in YAML.
+# License notes:
+#   - catboost (1.2.10): Apache-2.0
+#   - scipy / numpy / pandas / scikit-learn: BSD-3-Clause
+#   - pyarrow / duckdb: Apache-2.0 / MIT
+#   - All benchmark comparators are pure in-house Python.
+
+catboost:
+  default:
+    loss_function: RMSE
+    iterations: 300
+    learning_rate: 0.05
+    depth: 5
+    l2_leaf_reg: 3.0
+    random_seed: 42
+    thread_count: 1
+    task_type: CPU
+    allow_writing_files: false
+    verbose: false
+    nan_mode: Min
+
+  smoke:
+    loss_function: RMSE
+    iterations: 120
+    learning_rate: 0.15
+    depth: 4
+    l2_leaf_reg: 0.5
+    random_seed: 42
+    thread_count: 1
+    task_type: CPU
+    allow_writing_files: false
+    verbose: false
+    nan_mode: Min
+
+  feature_windows:
+    max_lookback_daily: 60
+    max_lookback_30m_equity: 26
+    max_lookback_30m_crypto: 96
+    daily_ret_horizons: [1, 2, 5, 10, 20, 60]
+    intraday_ret_horizons_equity: [1, 4, 13, 26]
+    intraday_ret_horizons_crypto: [1, 4, 16, 48, 96]
+    vol_windows: [5, 20, 60]
+    volume_windows: [5, 20]
+    rate_horizons: [1, 5, 20]
+    liquidity_horizons: [5, 20]
+
+  reference_assets:
+    sp500: SPY
+    intl_etfs:
+      - MCHI
+      - EWJ
+      - VGK
+      - EWU
+      - EWG
+      - INDA
+      - EWY
+      - EWC
+      - EWT
+    crypto_core:
+      - BTC/USD
+      - ETH/USD
+      - SOL/USD
+    commodities:
+      - XAUUSD
+      - XAGUSD
+      - USOIL
+      - COPPER
+      - COFFEE
+      - SUGAR
+    fat_caps:
+      - NVDA
+      - GOOGL
+      - META
+      - AVGO
+      - AMZN
+      - MSFT
+      - TSLA
+      - AAPL
+      - MU
+      - AMD
+    rate_fields:
+      - us_10y_yield
+      - us_2y_yield
+      - fed_funds_rate
+      - sofr
+    foreign_rate_field: policy_rate
+    gdp_economies_intl:
+      - CN
+      - JP
+      - EU
+      - UK
+      - DE
+      - IN
+      - KR
+      - CA
+      - TW
+    volume_field: volume_1d
+    earnings_field: eps_actual
+    global_liquidity_field: global_liquidity
+
+  trackers:
+    P1:
+      output_name: sp500_score
+      asset_id: SPY
+      target_assets: [SPY]
+      label_name: scaled_5d_return
+      horizon_days: 5
+      purge_gap_trading_days: 10
+      is_crypto: false
+      pooled: false
+    P2:
+      output_name: intl_etf_score
+      target_assets: [MCHI, EWJ, VGK, EWU, EWG, INDA, EWY, EWC, EWT]
+      label_name: scaled_5d_return
+      horizon_days: 5
+      purge_gap_trading_days: 10
+      is_crypto: false
+      pooled: true
+    P3:
+      output_name: crypto_market_score
+      asset_id: BTC/USD
+      target_assets: [BTC/USD, ETH/USD, SOL/USD]
+      label_name: scaled_7d_return
+      horizon_days: 7
+      purge_gap_trading_days: 10
+      is_crypto: true
+      pooled: false
+    P4:
+      output_name: commodity_score
+      market_output_name: commodity_market_score
+      market_asset_id: COMMODITIES
+      target_assets: [XAUUSD, XAGUSD, USOIL, COPPER, COFFEE, SUGAR]
+      label_name: scaled_5d_return
+      horizon_days: 5
+      purge_gap_trading_days: 10
+      is_crypto: false
+      pooled: true
+    P5:
+      output_name: fat_cap_score
+      target_assets: [NVDA, GOOGL, META, AVGO, AMZN, MSFT, TSLA, AAPL, MU, AMD]
+      label_name: scaled_5d_excess_return
+      base_label_name: scaled_5d_return
+      benchmark_asset_id: SPY
+      horizon_days: 5
+      purge_gap_trading_days: 10
+      is_crypto: false
+      pooled: true
+
+benchmarks:
+  n1_keyword_filter:
+    method: linear_clip   # linear_clip | saturating
+    norm_divisor: 5.0
+    keywords:
+      - fed
+      - federal reserve
+      - fomc
+      - rate
+      - interest rate
+      - cpi
+      - inflation
+      - gdp
+      - unemployment
+      - payroll
+      - earnings
+      - revenue
+      - guidance
+      - forecast
+      - profit
+      - margin
+      - liquidity
+      - treasury
+      - bond
+      - yield
+      - dollar
+      - oil
+      - gold
+      - copper
+      - commodity
+      - bitcoin
+      - btc
+      - ethereum
+      - eth
+      - solana
+      - sol
+      - crypto
+      - etf
+      - inflow
+      - outflow
+      - tariff
+      - sanction
+      - recession
+      - rally
+      - selloff
+      - volatility
+      - risk
+      - central bank
+      - sentiment
+
+  n2_always_both:
+    trade_equities_prob: 1.0
+    trade_crypto_prob: 1.0
+    equities_asset_id: SPY
+    crypto_asset_id: BTC/USD
+
+  n3_n6_lexicon_sentiment:
+    smoothing: 1.0
+    return_scale_n5: 0.02
+    return_scale_n6: 0.04
+    decider_threshold: 0.50
+    equity_benchmark: SPY
+    crypto_benchmark: BTC/USD
+    macro_sources:
+      - fed
+      - gdelt
+    positive_words:
+      - beat
+      - beats
+      - strong
+      - rise
+      - rises
+      - rising
+      - climb
+      - climbs
+      - rally
+      - surge
+      - gain
+      - gains
+      - growth
+      - expanding
+      - expands
+      - recovery
+      - accelerate
+      - accelerates
+      - inflow
+      - inflows
+      - bullish
+      - upgrade
+      - upside
+      - record
+      - steady
+      - moderating
+      - rebound
+      - resilient
+      - appetite
+      - boom
+      - outperform
+      - profit
+      - easing
+      - dovish
+      - stimulus
+    negative_words:
+      - miss
+      - misses
+      - weak
+      - weakens
+      - fall
+      - falls
+      - drop
+      - drops
+      - plunge
+      - selloff
+      - loss
+      - losses
+      - decline
+      - declines
+      - contraction
+      - softens
+      - slowing
+      - slowdown
+      - outflow
+      - outflows
+      - bearish
+      - downgrade
+      - downside
+      - recession
+      - crash
+      - default
+      - bankruptcy
+      - inflation
+      - spike
+      - risk-off
+      - hawkish
+      - tighten
+      - tightening
+      - tariff
+      - sanction
+      - war
+      - crisis
+      - unemployment
+      - higher claims
+      - slash
+      - warning
+
+  f1_momentum_ranker:
+    lookback_days: 20
+    min_observations: 2
+    decider_threshold: 0.50
+    alt_unlock_top_percentile: 0.40
+
+  f2_equal_size:
+    top_k_long: 5
+    bottom_k_short: 5
+    target_gross_frac: 1.0
+    max_single_long_nav_frac: 0.20
+    max_single_short_nav_frac: 0.03
+    min_account_equity_usd: 2000.0
+    crypto_allow_short: false
+    cash_buffer_frac: 0.0
+    skip_if_already_held: true
+    require_alpaca_easy_to_borrow: true
+    decider_threshold: 0.50
+    min_dollar_trade: 1.0
+
+  o4_fixed_vol_levels:
+    take_profit_daily_vol_mult: 2.8
+    stop_loss_daily_vol_mult: 1.4
+    default_horizon_days: 10.0
+    crypto_horizon_days: 14.0
+    default_daily_vol: 0.02
+    min_daily_vol: 0.0001
+    max_daily_vol: 0.50
+    min_price_frac: 0.0001
+    fallback_ref_price: 100.0
+    direction_prob_diff_eps: 0.0
+
+scoring:
+  direction_accuracy_leak_alarm: 0.60
+  ndcg_k: 10
+  min_years_for_decision: 1
+  strict_majority: true
+  metric_directions:
+    spearman_ic: higher
+    mean_run_ic: higher
+    icir: higher
+    direction_accuracy: higher
+    direction_accuracy_5d: higher
+    r2: higher
+    ndcg_at_k: higher
+    mean_ndcg_at_k: higher
+    mse: lower
+    rmse: lower
+    mae: lower
+    brier_score: lower
+    log_loss: lower

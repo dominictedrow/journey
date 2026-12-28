@@ -7,10 +7,15 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
-from dt.common.paths import CONFIG_DIR, ENV_FILE, visible_files
+from dt.common.paths import (
+    CONFIG_DIR,
+    LOCAL_ENV_FILE,
+    ROOT_ENV_FILE,
+    visible_files,
+)
 
 ALPACA_PAPER_BASE_URL = "https://paper-api.alpaca.markets"
 EXECUTION_MODE_LOCKED = "PAPER_SIM_ONLY"
@@ -78,11 +83,62 @@ class TierCFreeConfig(_Strict):
     yahoo: TierCYahooConfig
 
 
+class Exp030BackfillCfg(_Strict):
+    core_start_date: str = "2022-01-03"
+    core_end_date: str = "2026-12-24"
+    sp500_start_date: str = "2026-01-02"
+    sp500_end_date: str = "2026-12-24"
+    dev_end_date: str = "2026-09-30"
+    val_start_date: str = "2026-04-01"
+    oos_start_date: str = "2026-10-01"
+    core_etfs: list[str] = Field(
+        default_factory=lambda: [
+            "SPY",
+            "SH",
+            "IVV",
+            "VOO",
+            "RSP",
+            "TLT",
+            "IEF",
+            "HYG",
+            "FXY",
+            "VIXY",
+        ]
+    )
+    sector_etfs: list[str] = Field(
+        default_factory=lambda: [
+            "XLK",
+            "XLF",
+            "XLV",
+            "XLY",
+            "XLC",
+            "XLI",
+            "XLP",
+            "XLE",
+            "XLU",
+            "XLRE",
+            "XLB",
+        ]
+    )
+    db_insert_etfs: list[str] = Field(
+        default_factory=lambda: ["SPY", "SH", "TLT", "IEF", "HYG", "FXY", "RSP"]
+    )
+    alpaca_adjustment: Literal["raw", "split", "dividend", "all"] = "all"
+    max_rps: float = Field(default=1.28, gt=0.0, le=1.3)
+    multi_symbol_batch_size: int = Field(default=25, ge=1, le=100)
+    yahoo_range: str = "7d"
+    core_parquet_dir: str = "data/equity_1m_core"
+    yahoo_parquet_dir: str = "data/yahoo_1m"
+    sp500_parquet_dir: str = "data/sp500_1m_2026"
+    processed_dir: str = "data/processed_exp030"
+
+
 class DataFileCfg(_Strict):
     db: DbConfig
     calendar: CalendarConfig
     tier_b_databento: TierBDatabentoConfig
     tier_c_free: TierCFreeConfig
+    exp030_backfill: Exp030BackfillCfg = Field(default_factory=Exp030BackfillCfg)
 
 
 # ---------------------------------------------------------------- features.yaml
@@ -271,6 +327,7 @@ class ModelsFileCfg(_Strict):
 
 # ---------------------------------------------------------------- rl_train.yaml
 class ContractSpecCfg(_Strict):
+    unit_shares: float = Field(default=1.0, gt=0)
     point_value_usd: float = Field(gt=0)
     tick_size: float = Field(gt=0)
     tick_value_usd: float = Field(gt=0)
@@ -279,7 +336,7 @@ class ContractSpecCfg(_Strict):
 
 
 class SimCfg(_Strict):
-    default_symbol: Literal["MES", "ES"]
+    default_symbol: Literal["SPY", "MES", "ES"]
     initial_cash_usd: float = Field(gt=0)
     wire_latency_bars: int = Field(ge=0)
     queue_ahead_fraction: float = Field(ge=0, le=1)
@@ -325,8 +382,10 @@ class PaperLockCfg(_Strict):
     alpaca_paper_url: str
     required_key_prefix: Literal["PK"]
     required_account_prefix: Literal["PA"]
-    default_contract: Literal["MES", "ES"]
+    default_contract: Literal["SPY", "MES", "ES"]
     mirror_spy_shadow: bool
+    route_alpaca_paper_orders: bool = False
+    inverse_etf_symbol: str = "SH"
 
     @model_validator(mode="after")
     def _hard_paper_check(self) -> PaperLockCfg:
@@ -396,12 +455,25 @@ class DtSettings(_Strict):
     secrets: DtSecrets
 
 
+def _load_layered_env(root_env: Path, local_env: Path) -> None:
+    merged: dict[str, str | None] = {}
+    if root_env.exists():
+        merged.update(dotenv_values(root_env))
+    if local_env.exists() and local_env.resolve() != root_env.resolve():
+        merged.update(dotenv_values(local_env))
+    for k, v in merged.items():
+        if v is not None and k not in os.environ:
+            os.environ[k] = v
+
+
 def load_settings(config_dir: Path | None = None, env_file: Path | None = None) -> DtSettings:
     """Load all day_trader YAML configs and paper-validated secrets."""
     cdir = config_dir or CONFIG_DIR
-    efile = env_file or ENV_FILE
-    if efile.exists():
-        load_dotenv(efile, override=False)
+    if env_file is not None:
+        if env_file.exists():
+            load_dotenv(env_file, override=False)
+    else:
+        _load_layered_env(ROOT_ENV_FILE, LOCAL_ENV_FILE)
 
     raw: dict[str, Any] = {}
     for p in visible_files(cdir, "*.yaml"):

@@ -1,5 +1,10 @@
 """White-box SCOD freshness gate, sub-ms CBF-QP safety shield, and paper-only executor."""
 
+from dt.execution.alpaca_paper import (
+    AlpacaPaperExecutionClient,
+    AlpacaPaperOrderPort,
+    BrokerRouteOutcome,
+)
 from dt.execution.cbf_qp import (
     CbfProjectionResult,
     CbfQpSafetyShield,
@@ -16,6 +21,9 @@ from dt.execution.scod_gate import (
 )
 
 __all__ = [
+    "AlpacaPaperExecutionClient",
+    "AlpacaPaperOrderPort",
+    "BrokerRouteOutcome",
     "CbfProjectionResult",
     "CbfQpSafetyShield",
     "ExecutionAuditRecord",

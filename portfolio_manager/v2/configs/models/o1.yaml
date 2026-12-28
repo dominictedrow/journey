@@ -1,0 +1,106 @@
+# Model O1: Chart history (Pure PyTorch Kronos-small BSQ K-line Transformer + Fusion Head)
+# Reference concept: Kronos — A Foundation Model for the Language of Financial Markets
+# (arXiv:2508.02739; shiyu-coder/Kronos, MIT License).
+# ZERO internet downloads in Wave 1: full Kronos-small architecture (~24.7M params)
+# and tiny CPU-only config are implemented from scratch in pure PyTorch.
+# Placeholder defaults for Wave 1; tuned after Dom signs reports/data_gate.json.
+
+model_id: O1
+output_names:
+  - prob_bullish
+  - prob_bearish
+  - prob_neutral
+# Class index mapping matches output_names order verbatim:
+#   0 -> prob_bullish (triple_barrier_10d == +1.0)
+#   1 -> prob_bearish (triple_barrier_10d == -1.0)
+#   2 -> prob_neutral (triple_barrier_10d ==  0.0)
+label_name: triple_barrier_10d
+purge_gap_trading_days: 10
+
+upstream_scores:
+  - F1
+  - N3
+  - N4
+  - P1
+  - P2
+  - P3
+  - P4
+  - P5
+  - X1
+  - X2
+  - X3
+
+raw_inputs:
+  - asset_candles
+
+candles:
+  freq: 1d
+  # Strictly causal per-bar features:
+  # [log_ret_close, hl_range, oc_body, upper_wick, lower_wick, log_vol_rel]
+  feat_dim: 6
+  fields:
+    open: open_1d
+    high: high_1d
+    low: low_1d
+    close: close_1d
+    volume: volume_1d
+
+scaler:
+  clip_abs: 10.0
+  eps: 1.0e-6
+
+# Full Kronos-small scale (~24.7M parameters, up to 512 OHLCV candles).
+architecture:
+  max_seq_len: 512
+  d_model: 512
+  n_layers: 8
+  n_heads: 8
+  ff_dim: 1312
+  bsq_bits: 18
+  bsq_coarse_bits: 10
+  bsq_decoder_hidden: 128
+  score_hidden_dim: 128
+  fusion_hidden_dim: 256
+  dropout: 0.1
+  rope_base: 10000.0
+  norm_eps: 1.0e-6
+
+# Tiny CPU-only config for Wave 1 smoke tests and unit tests (~40K params).
+tiny_architecture:
+  max_seq_len: 64
+  d_model: 32
+  n_layers: 2
+  n_heads: 4
+  ff_dim: 64
+  bsq_bits: 12
+  bsq_coarse_bits: 6
+  bsq_decoder_hidden: 32
+  score_hidden_dim: 32
+  fusion_hidden_dim: 32
+  dropout: 0.0
+  rope_base: 10000.0
+  norm_eps: 1.0e-6
+
+training:
+  batch_size: 16
+  epochs: 30
+  learning_rate: 3.0e-4
+  weight_decay: 1.0e-2
+  grad_clip_norm: 1.0
+  bsq_commit_weight: 0.05
+  bsq_recon_weight: 0.05
+  upstream_missing_dropout: 0.15
+  label_smoothing: 0.0
+  seed: 42
+
+smoke_training:
+  batch_size: 8
+  epochs: 60
+  learning_rate: 8.0e-3
+  weight_decay: 0.0
+  grad_clip_norm: 1.0
+  bsq_commit_weight: 0.02
+  bsq_recon_weight: 0.02
+  upstream_missing_dropout: 0.0
+  label_smoothing: 0.0
+  seed: 42

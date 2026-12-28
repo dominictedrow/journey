@@ -1,0 +1,71 @@
+"""Model O3: Trajectory generator (CoFinDiff conditional diffusion + GARCH(1,1) jump baseline)."""
+
+from src.models.o3.dataset import (
+    O3_RAW_INPUT_KEYS,
+    O3_UPSTREAM_MODELS,
+    OB_FEAT_DIM,
+    UPSTREAM_CHANNEL_SPECS,
+    UPSTREAM_VALUE_DIM,
+    O3ScalerState,
+    build_o3_dataset_from_real_tables,
+    build_o3_smoke_dataset_from_fake_data,
+    build_overnight_mask,
+    build_structural_features,
+    extract_o3_inputs_at_time,
+    extract_order_book_features,
+    horizon_steps_for_type,
+    infer_asset_type,
+    load_o3_config,
+    make_synthetic_o3_dataset,
+)
+from src.models.o3.garch import (
+    GARCHFitParams,
+    GARCHJumpBaseline,
+    compare_diffusion_vs_garch,
+    empirical_crps,
+    evaluate_path_forecasts,
+    fit_causal_garch11,
+    simulate_garch_paths,
+)
+from src.models.o3.model import (
+    CoFinDiffWaveNetDenoiser,
+    O3DiffusionModel,
+    count_parameters,
+    make_beta_schedule,
+)
+from src.models.o3.score import score_o3, write_o3_scores
+from src.models.o3.train import train_real, train_smoke
+
+__all__ = [
+    "CoFinDiffWaveNetDenoiser",
+    "GARCHFitParams",
+    "GARCHJumpBaseline",
+    "O3DiffusionModel",
+    "O3ScalerState",
+    "O3_RAW_INPUT_KEYS",
+    "O3_UPSTREAM_MODELS",
+    "OB_FEAT_DIM",
+    "UPSTREAM_CHANNEL_SPECS",
+    "UPSTREAM_VALUE_DIM",
+    "build_o3_dataset_from_real_tables",
+    "build_o3_smoke_dataset_from_fake_data",
+    "build_overnight_mask",
+    "build_structural_features",
+    "compare_diffusion_vs_garch",
+    "count_parameters",
+    "empirical_crps",
+    "evaluate_path_forecasts",
+    "extract_o3_inputs_at_time",
+    "extract_order_book_features",
+    "fit_causal_garch11",
+    "horizon_steps_for_type",
+    "infer_asset_type",
+    "load_o3_config",
+    "make_beta_schedule",
+    "make_synthetic_o3_dataset",
+    "score_o3",
+    "simulate_garch_paths",
+    "train_real",
+    "train_smoke",
+    "write_o3_scores",
+]

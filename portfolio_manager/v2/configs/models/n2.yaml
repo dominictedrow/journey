@@ -1,0 +1,84 @@
+# Model N2: Market Decider (Hierarchical Transformer)
+# Level 1: article-level text encoder (mode="hf" or mode="tiny_cpu") -> article vector.
+# Weighting: article vector multiplied by N1's continuous relevance score (learned fallback + 0/1 flag if missing).
+# Level 2: time-ordered cross-article causal Transformer -> dual binary probabilities:
+#   - trade_equities_prob (S&P 500 scaled 5-trading-day move passes cutoff in either direction)
+#   - trade_crypto_prob   (BTC scaled 7-calendar-day move rises past cutoff)
+
+model_id: N2
+output_names:
+  - trade_equities_prob
+  - trade_crypto_prob
+equities_asset_id: SPY
+crypto_asset_id: BTC/USD
+equities_label_name: scaled_5d_return
+crypto_label_name: scaled_7d_return
+decider_cutoff_vol_units: 0.25  # mirrors configs/rules.yaml decider.move_cutoff_vol_units
+decision_threshold: 0.50
+purge_gap_trading_days: 10
+mode: hf
+
+inputs:
+  include_date: true
+  include_symbols: true
+  max_seq_len: 256
+  max_articles: 64
+  lookback_days: 2
+
+architecture:
+  hf_backbone: microsoft/deberta-v3-small
+  hf_alternatives:
+    - answerdotai/ModernBERT-base
+  load_pretrained: true
+  article_chunk_size: 16
+  d_model: 128
+  n_heads: 4
+  n_layers: 2
+  d_ff: 256
+  dropout: 0.1
+  head_hidden: 128
+  # Used only when mode="tiny_cpu"
+  vocab_size: 4096
+  article_d_model: 64
+  article_n_heads: 4
+  article_n_layers: 1
+  article_d_ff: 128
+
+tiny_cpu:
+  mode: tiny_cpu
+  max_seq_len: 32
+  max_articles: 12
+  vocab_size: 1024
+  article_d_model: 24
+  article_n_heads: 2
+  article_n_layers: 1
+  article_d_ff: 48
+  d_model: 24
+  n_heads: 2
+  n_layers: 1
+  d_ff: 48
+  dropout: 0.0
+  head_hidden: 32
+  load_pretrained: false
+
+training:
+  loss: bce
+  lr: 0.00003
+  weight_decay: 0.01
+  batch_size: 8
+  max_epochs: 8
+  grad_clip_norm: 1.0
+  seed: 42
+  pos_weight_equities: 1.0
+  pos_weight_crypto: 1.0
+
+smoke_training:
+  loss: bce
+  lr: 0.006
+  weight_decay: 0.0
+  batch_size: 16
+  max_epochs: 100
+  grad_clip_norm: 1.0
+  seed: 42
+  pos_weight_equities: 1.0
+  pos_weight_crypto: 1.0

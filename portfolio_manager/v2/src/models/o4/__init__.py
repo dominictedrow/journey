@@ -1,0 +1,61 @@
+"""Model O4: Combined verdict (multi-head MLP pricing entry, take profit, and stop loss)."""
+
+from src.models.o4.dataset import (
+    DEFAULT_O4_CONFIG_PATH,
+    O4_CHANNEL_SPECS,
+    O4_INPUT_FEAT_DIM,
+    O4_OUTPUT_NAMES,
+    O4_RAW_INPUT_KEYS,
+    O4_UPSTREAM_MODELS,
+    O4_VALUE_DIM,
+    O4ScalerState,
+    assert_strict_o4_wiring,
+    build_o4_dataset_from_real_tables,
+    build_o4_smoke_dataset_from_fake_data,
+    extract_o4_inputs_at_time,
+    infer_direction_sign,
+    load_o4_config,
+    load_rules_starting_levels,
+    normalize_direction,
+    parse_score_inputs_to_arrays,
+    starting_exit_levels,
+)
+from src.models.o4.model import (
+    O4Model,
+    O4MultiHeadMLP,
+    compute_distance_loss,
+    compute_pnl_surrogate_loss,
+    count_parameters,
+)
+from src.models.o4.score import score_o4, write_o4_scores
+from src.models.o4.train import train_real, train_smoke
+
+__all__ = [
+    "DEFAULT_O4_CONFIG_PATH",
+    "O4Model",
+    "O4MultiHeadMLP",
+    "O4ScalerState",
+    "O4_CHANNEL_SPECS",
+    "O4_INPUT_FEAT_DIM",
+    "O4_OUTPUT_NAMES",
+    "O4_RAW_INPUT_KEYS",
+    "O4_UPSTREAM_MODELS",
+    "O4_VALUE_DIM",
+    "assert_strict_o4_wiring",
+    "build_o4_dataset_from_real_tables",
+    "build_o4_smoke_dataset_from_fake_data",
+    "compute_distance_loss",
+    "compute_pnl_surrogate_loss",
+    "count_parameters",
+    "extract_o4_inputs_at_time",
+    "infer_direction_sign",
+    "load_o4_config",
+    "load_rules_starting_levels",
+    "normalize_direction",
+    "parse_score_inputs_to_arrays",
+    "score_o4",
+    "starting_exit_levels",
+    "train_real",
+    "train_smoke",
+    "write_o4_scores",
+]

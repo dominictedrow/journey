@@ -15,18 +15,21 @@ def _find_root() -> Path:
 
 
 def _find_monorepo_root(pkg_root: Path) -> Path:
-    if (pkg_root / "docker-compose.yml").exists() or (pkg_root / ".env").exists():
-        return pkg_root
-    parent = pkg_root.parent
-    if (parent / "docker-compose.yml").exists() or (parent / ".env").exists():
-        return parent
+    for candidate in (pkg_root, *pkg_root.parents):
+        if (candidate / "docker-compose.yml").exists():
+            return candidate
+    for candidate in (pkg_root, *pkg_root.parents):
+        if (candidate / ".env").exists():
+            return candidate
     return pkg_root
 
 
 DT_ROOT: Path = _find_root()
 MONOREPO_ROOT: Path = _find_monorepo_root(DT_ROOT)
 CONFIG_DIR: Path = DT_ROOT / "configs"
-ENV_FILE: Path = DT_ROOT / ".env" if (DT_ROOT / ".env").exists() else MONOREPO_ROOT / ".env"
+ROOT_ENV_FILE: Path = MONOREPO_ROOT / ".env"
+LOCAL_ENV_FILE: Path = DT_ROOT / ".env"
+ENV_FILE: Path = LOCAL_ENV_FILE if LOCAL_ENV_FILE.exists() else ROOT_ENV_FILE
 MIGRATIONS_DIR: Path = DT_ROOT / "src" / "dt" / "db" / "migrations"
 
 

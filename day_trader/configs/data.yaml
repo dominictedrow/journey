@@ -42,3 +42,23 @@ tier_c_free:
     interval: "1m"
     poll_timeout_s: 10.0
     basis_ratio_spy_to_es: 10.0
+
+exp030_backfill:
+  core_start_date: "2022-01-03"
+  core_end_date: "2026-12-24"
+  sp500_start_date: "2026-01-02"
+  sp500_end_date: "2026-12-24"
+  dev_end_date: "2026-09-30"
+  val_start_date: "2026-04-01"
+  oos_start_date: "2026-10-01"
+  core_etfs: ["SPY", "SH", "IVV", "VOO", "RSP", "TLT", "IEF", "HYG", "FXY", "VIXY"]
+  sector_etfs: ["XLK", "XLF", "XLV", "XLY", "XLC", "XLI", "XLP", "XLE", "XLU", "XLRE", "XLB"]
+  db_insert_etfs: ["SPY", "SH", "TLT", "IEF", "HYG", "FXY", "RSP"]
+  alpaca_adjustment: "all"
+  max_rps: 1.28
+  multi_symbol_batch_size: 25
+  yahoo_range: "7d"
+  core_parquet_dir: "data/equity_1m_core"
+  yahoo_parquet_dir: "data/yahoo_1m"
+  sp500_parquet_dir: "data/sp500_1m_2026"
+  processed_dir: "data/processed_exp030"

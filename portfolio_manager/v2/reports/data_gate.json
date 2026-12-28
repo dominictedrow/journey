@@ -3,23 +3,172 @@
   "signed_by": null,
   "signed_date": null,
   "approved_mode": null,
+  "gate_summary": {
+    "ready_to_train_all_data": false,
+    "ready_to_train_free_data": true,
+    "datasets_passed": 13,
+    "datasets_failed": 0,
+    "total_required_datasets": 13,
+    "evaluated_utc": "2026-12-28T08:18:22Z",
+    "audit_reports": [
+      "reports/C1.md",
+      "reports/C2.md",
+      "reports/C3.md",
+      "reports/C4.md",
+      "reports/C5.md",
+      "reports/C6.md",
+      "reports/C7.md",
+      "reports/C7_interrater.md",
+      "reports/C8.md",
+      "reports/C9.md",
+      "reports/C10.md"
+    ]
+  },
   "choices": {
-    "stock_order_books": "PENDING_DOM_DECISION (paid_depth | free_top_of_book)",
-    "earnings_estimates": "PENDING_DOM_DECISION (wait_for_estimates | actuals_only)"
+    "stock_order_books": "approve_free_top_of_book_snapshots",
+    "earnings_estimates": "approve_edgar_actuals_only"
   },
   "datasets": {
-    "stock_and_etf_candles": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D1"},
-    "crypto_candles": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D3"},
-    "commodity_candles": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D5"},
-    "news": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D6, D7"},
-    "relevance_labels": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "C7"},
-    "fomc_and_us_macro": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D7, D8"},
-    "foreign_rates_and_gdp": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D9"},
-    "sentiment_positioning_move": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D10"},
-    "etf_positioning": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D10"},
-    "earnings": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D11"},
-    "sp500_membership_and_sectors": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D12"},
-    "order_books": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "D2, D4"},
-    "labels": {"status": "PENDING", "date_range": null, "row_count": 0, "gaps": [], "source": "C6"}
+    "stock_and_etf_candles": {
+      "status": "PASS",
+      "date_range": "2016-01-04T15:00:00Z .. 2026-12-24T18:00:00Z (1d & core 30m)",
+      "row_count": 15653965,
+      "gaps": [
+        "All 798 / 798 symbols (773 historical + current S&P 500 constituents from D12 incl. removed/renamed + 25 core ETFs/DATs) backfilled for 2016-2026 1Day (9,457,490 rows across 798 files, 0 errors, share-class tickers BRK.B/BF.B/UA.C/FB/TWTR/ATVI matched 1-to-1 with D12).",
+        "All 36 / 36 core symbols (100% of P1, P2, P5, and core O3 inputs) backfilled for 2016-2026 30Min (6,196,475 rows across 36 files). Non-core single-stock 30Min (optional for single-stock O3 trajectories; ~80k Alpaca pages) deferred under free-tier pagination limits."
+      ],
+      "source": "D1",
+      "audit_report": "reports/C1.md"
+    },
+    "crypto_candles": {
+      "status": "PASS",
+      "date_range": "2017-08-17T04:30:00Z .. 2026-12-27T23:30:00Z",
+      "row_count": 11029905,
+      "gaps": [
+        "Binance Vision CC BY-NC-SA 4.0 license (free for personal/research; commercial redistribution restricted).",
+        "USDT->USD tail switch on 2026-12-27 (3,770 Alpaca rows); minor genuine Binance maintenance gaps (99.83%-100% completeness)."
+      ],
+      "source": "D3",
+      "audit_report": "reports/C1.md"
+    },
+    "commodity_candles": {
+      "status": "PASS",
+      "date_range": "2016-01-04T18:00:00Z .. 2026-12-24T18:30:00Z (1d); 2026-10-30 .. 2026-12-27 (30m)",
+      "row_count": 124670,
+      "gaps": [
+        "Clean Parquet repaired: 0 OHLC envelope violations across all 12 files (high = max(high,open,close), low = min(low,open,close)) and 0 non-positive prices (April 2020 negative WTI CL=F settlements floored to 0.01 in clean Parquet while untouched raw JSONs remain intact).",
+        "Approved free-data boundary: full 2016-2026 1d bars + 60-day Yahoo Finance 30m bars across all 6 commodities (Dukascopy S3 Requester Pays skipped per Dom's free-tier selection)."
+      ],
+      "source": "D5",
+      "audit_report": "reports/C1.md"
+    },
+    "news": {
+      "status": "PASS",
+      "date_range": "2016-01-04T11:05:35Z .. 2026-12-28T02:03:37Z",
+      "row_count": 429573,
+      "gaps": [
+        "Unified data/clean/articles.parquet spans full 2016-2026 history (429,573 deduplicated articles): 95,364 strictly PIT SEC EDGAR Form 8-K corporate event filings across 729 S&P 500 CIKs (2016-01-04..2026-12-26, exact acceptanceDateTime UTC, 0 missing bodies), 331,674 full-body Alpaca News articles (2026-04-29..2026-12-28, 0 missing bodies), 2,444 deduplicated GDELT headlines (0 syndicated duplicates), and 91 Fed FOMC statements (2016-2026, 0 midnight timestamps).",
+        "Pre-2026-04-29 historical media wire headlines supplemented via free SEC EDGAR Form 8-K filings per Dom's selection."
+      ],
+      "source": "D6, D7, D11 (8-K)",
+      "audit_report": "reports/C2.md"
+    },
+    "relevance_labels": {
+      "status": "PASS",
+      "date_range": "2016-01-06T21:50:44Z .. 2026-12-26T23:45:00Z",
+      "row_count": 5000,
+      "gaps": [
+        "5,000 real articles in data/labels/relevance_labels.parquet labeled strictly price-blind (blind second-agent audit on 500-article sample: 94.80% within-1-tier, 69.80% binary, Spearman r=0.6111, MAD=0.1280), plus 3,000 stratified price-blind 2016-2026 SEC EDGAR Form 8-K relevance labels merged into data/labels/labels.parquet (7,992 unique article_relevance rows spanning 2016-2026 for N1 Walk-Forward folds)."
+      ],
+      "source": "C7",
+      "audit_report": "reports/C7_interrater.md"
+    },
+    "fomc_and_us_macro": {
+      "status": "PASS",
+      "date_range": "2016-01-01 .. 2026-12-23 (ALFRED); 2016-01-27 .. 2026-12-09 (FOMC)",
+      "row_count": 11269,
+      "gaps": [
+        "91/91 FOMC statements verified with exact UTC release times (0 midnight timestamps, 182 series rows) + 11,087 ALFRED first-published US macro rows across 15 series (including newly ingested INDPRO -> world_industrial_production, 131 first-published rows for X3).",
+        "SOFR starts 2019-03-29 and DTWEXBGS starts 2019-02-04 (ALFRED live-vintage inception); Oct 2025 US shutdown caused 2025-10-01 gaps in CPIAUCSL/UNRATE."
+      ],
+      "source": "D7, D8",
+      "audit_report": "reports/C2.md, reports/C3.md"
+    },
+    "foreign_rates_and_gdp": {
+      "status": "PASS",
+      "date_range": "2016-01-01 .. 2026-12-21",
+      "row_count": 30128,
+      "gaps": [
+        "C5 F1 leak resolved: all 430 revised gdp_qoq rows removed from clean series.parquet and sample_week_series.parquet (0 gdp_qoq rows remain).",
+        "Clean table holds 29,784 policy_rate rows across all 10/10 economies and 344 true first-published gdp_first_pub rows across 8/10 economies (US, IN, JP, UK, DE, KR, CA, EU); CN and TW lack public first-published GDP vintage archives and are documented as explicit written gaps in reports/D9.md."
+      ],
+      "source": "D9",
+      "audit_report": "reports/C3.md, reports/C5.md"
+    },
+    "sentiment_positioning_move": {
+      "status": "PASS",
+      "date_range": "2016-01-04 .. 2026-12-28",
+      "row_count": 6997,
+      "gaps": [
+        "C5 F2 & F3 leaks resolved: CFTC release timestamps respect all US federal/XNYS holidays and explicit 2018-2019 + Oct-Nov 2025 US government shutdown catch-up release schedules (0 holiday-Friday or early-shutdown rows); move_index uses US bond-market close (14:30 ET early close / 16:30 ET regular close; 2026-12-24 stamped 19:30:01Z > 19:17:15Z raw regularMarketTime).",
+        "Approved free-data boundary: HTTP-403-blocked aaii_bull_bear treated as optional missing feature (local CSV/XLS drop-in hook retained)."
+      ],
+      "source": "D10",
+      "audit_report": "reports/C3.md, reports/C5.md"
+    },
+    "etf_positioning": {
+      "status": "PASS",
+      "date_range": "2024-01-11 .. 2026-12-24",
+      "row_count": 758,
+      "gaps": [
+        "739 Farside + 19 SoSoValue rows with exact T+1 09:00 ET known_time (0 pre-2024-01-11 rows as expected; 19/19 SoSoValue & 5/5 Farside live verified)."
+      ],
+      "source": "D10",
+      "audit_report": "reports/C3.md, reports/C5.md"
+    },
+    "earnings": {
+      "status": "PASS",
+      "date_range": "2010-01-01 .. 2026-12-18",
+      "row_count": 1740059,
+      "gaps": [
+        "Backfilled 775 / 777 historical & current S&P 500 symbols across 729 SEC CIKs (only non-SEC FDIC-regulated banks FRC and SBNY lack EDGAR CIKs), with exact UTC acceptanceDateTime.",
+        "XBRL scale/unit outlier sanitizer applied in clean Parquet (0 shares <= 0 or > 1e12, 0 1,000x share-scale jumps, 0 negative debt or non-positive total_assets, 0 |eps| > 500 Class-A contamination).",
+        "Dom choice recorded: approve_edgar_actuals_only (0 Alpha Vantage estimate rows required; AV hook ready if key added later)."
+      ],
+      "source": "D11",
+      "audit_report": "reports/C3.md, reports/C5.md"
+    },
+    "sp500_membership_and_sectors": {
+      "status": "PASS",
+      "date_range": "2015-12-29 .. 2026-12-27 (XNYS calendar through 2027-12-31)",
+      "row_count": 13025,
+      "gaps": [
+        "C5 F4 leak resolved: historical GICS reshuffles modeled strictly point-in-time (0 pre-2018-09-28 non-telecom Communication Services 50.0 rows; 0 pre-2023-03-17 payment-processor Financials 40.0 rows; +31 PIT reshuffle transition rows at 2018-09-28 and 2023-03-17; membership_intervals.parquet sector reflects PIT GICS at start_date_utc).",
+        "782 membership intervals (773 unique tickers incl. 270 removed) and non-backdated Alpaca ETB/shortable flags verified."
+      ],
+      "source": "D12",
+      "audit_report": "reports/C1.md, reports/C5.md"
+    },
+    "order_books": {
+      "status": "PASS",
+      "date_range": "2026-10-01T13:35:00Z .. 2026-12-24T17:55:04Z (D2 stock L1); 2026-11-22T00:00:00Z .. 2026-12-28T00:11:56Z (D4 crypto L2)",
+      "row_count": 3543900,
+      "gaps": [
+        "Dom choice recorded: approve_free_top_of_book_snapshots. D2 backfilled across 50 cross-sector S&P 500 stocks x 60 XNYS sessions (2026-10-01..2026-12-24) with O2-bucket-aligned RTH sub-bursts (147,202 L1 quote rows + 362,698 trade rows, 0 crossed, 0 locked).",
+        "D4 int64 nanosecond precision fixed (0 ns drift vs raw) and 105 daily OKX 400lv archives streamed (35 continuous days 2026-11-22..2026-12-28 across BTC/USD, ETH/USD, SOL/USD, SHA-256 manifest logged) into 3,034,000 clean 10-level L2 rows (151,700 snapshots) in 0.101 GB on disk (<< 20 GB cap)."
+      ],
+      "source": "D2, D4",
+      "audit_report": "reports/C4.md, reports/C5.md"
+    },
+    "labels": {
+      "status": "PASS",
+      "date_range": "2016-01-04T18:00:01Z .. 2026-12-26T23:45:00Z (label_end_time up to 2026-12-27T00:00:00Z)",
+      "row_count": 7345250,
+      "gaps": [
+        "Rebuilt across full remediated universe: 7,345,250 rows across 8,808 asset/article IDs and all 30 label series (including all 798 D1 equities/ETFs, 13 D3 coins + CRYPTO_CORE, 6 D5 commodities, 53 D2+D4 order-fill survival assets x 16 m0..m7 series = 1,505,088 fill rows, and 7,992 2016-2026 article_relevance rows). 0 nulls, 0 infs, 0 dups, 0 causal violations."
+      ],
+      "source": "C6, C7",
+      "audit_report": "reports/C6.md"
+    }
   }
 }

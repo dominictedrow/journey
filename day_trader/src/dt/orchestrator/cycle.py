@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -95,6 +96,8 @@ class DayTraderEnsemble:
         settings: DtSettings | None = None,
         *,
         device: torch.device | str | None = None,
+        connect_alpaca: bool = False,
+        checkpoint_dir: Path | str | None = None,
     ) -> None:
         self.settings = settings or load_settings()
         self.device = (
@@ -128,8 +131,72 @@ class DayTraderEnsemble:
         ).to(self.device, dtype=self.dtype)
 
         # White-Box SCOD + CBF-QP + Paper-Locked Order Executor
-        self.executor = PaperOrderExecutor.from_settings(self.settings)
+        self.executor = PaperOrderExecutor.from_settings(
+            self.settings, connect_alpaca=connect_alpaca
+        )
         self.feedback = self.initial_feedback()
+        if checkpoint_dir is not None:
+            self.load_checkpoint_bundle(Path(checkpoint_dir))
+
+    def save_checkpoint_bundle(self, bundle_dir: Path) -> Path:
+        """Save all 7 specialists, 79-node Graphormer, and fitted SCOD gate to ``bundle_dir``."""
+        bdir = Path(bundle_dir)
+        sp_dir = bdir / "specialists"
+        sp_dir.mkdir(parents=True, exist_ok=True)
+        for name, mod in (
+            ("mbo_fusion", self.mbo_fusion),
+            ("tlob", self.tlob),
+            ("deltalag", self.deltalag),
+            ("fredformer", self.fredformer),
+            ("sundial_flow", self.sundial_flow),
+            ("cgcma", self.cgcma),
+            ("macro_regime", self.macro_regime),
+        ):
+            torch.save(mod.state_dict(), sp_dir / f"{name}_full_dev.pt")
+
+        torch.save(self.graphormer.state_dict(), bdir / "graphormer.pt")
+        gate = self.executor.scod_gate
+        if gate.is_fitted and gate._mean is not None and gate._precision is not None:
+            np.savez(
+                bdir / "scod_gate.npz",
+                mean=gate._mean,
+                precision=gate._precision,
+            )
+        return bdir
+
+    def load_checkpoint_bundle(self, bundle_dir: Path) -> DayTraderEnsemble:
+        """Load trained specialist, Graphormer, and SCOD gate weights from ``bundle_dir``."""
+        bdir = Path(bundle_dir)
+        sp_dir = bdir / "specialists"
+        for name, mod in (
+            ("mbo_fusion", self.mbo_fusion),
+            ("tlob", self.tlob),
+            ("deltalag", self.deltalag),
+            ("fredformer", self.fredformer),
+            ("sundial_flow", self.sundial_flow),
+            ("cgcma", self.cgcma),
+            ("macro_regime", self.macro_regime),
+        ):
+            ckpt_p = sp_dir / f"{name}_full_dev.pt"
+            if ckpt_p.exists():
+                state = torch.load(ckpt_p, map_location=self.device, weights_only=True)
+                mod.load_state_dict(state)
+                mod.eval()
+        self.macro_regime.freeze_for_upstream()
+
+        g_p = bdir / "graphormer.pt"
+        if g_p.exists():
+            g_state = torch.load(g_p, map_location=self.device, weights_only=True)
+            self.graphormer.load_state_dict(g_state)
+            self.graphormer.eval()
+
+        scod_p = bdir / "scod_gate.npz"
+        if scod_p.exists():
+            npz = np.load(scod_p)
+            self.executor.scod_gate._mean = np.asarray(npz["mean"], dtype=np.float64)
+            self.executor.scod_gate._precision = np.asarray(npz["precision"], dtype=np.float64)
+            self.executor.scod_gate._is_fitted = True
+        return self
 
     def initial_feedback(self) -> PortfolioFeedbackState:
         return PortfolioFeedbackState(

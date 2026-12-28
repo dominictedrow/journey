@@ -1,0 +1,129 @@
+# Model F2: Investment amount (SAC reinforcement learning with PPO backup)
+# License notes:
+#   - PyTorch is distributed under the BSD-3-Clause License.
+#   - Pure PyTorch Soft Actor-Critic (Haarnoja et al., 2018) and PPO (Schulman et al., 2017)
+#     implemented in-house with zero external RL library dependencies (no GPL/AGPL code).
+#   - NumPy (BSD-3-Clause), pandas (BSD-3-Clause), PyYAML (MIT).
+
+model_id: F2
+output_name: target_dollars
+purge_gap_trading_days: 10
+
+# Supported algorithms: "sac" (primary) | "ppo" (backup)
+algorithm: sac
+
+# Fixed candidate-pick slots per decision step (top longs + bottom shorts)
+max_picks: 10
+
+sizing:
+  max_single_long_nav_frac: 0.20
+  max_single_short_nav_frac: 0.03  # Matches configs/rules.yaml shorts.max_single_short_nav_frac
+  cash_buffer_frac: 0.0
+  short_margin_requirement: 1.0
+  allow_fractional_shares: true
+  short_cap_mode: clip
+  min_account_equity_usd: 2000.0   # Matches configs/rules.yaml shorts.min_account_equity_usd
+  default_initial_equity: 100000.0 # Sim training baseline (learns long+short; live $1k passed via raw_inputs['cash'])
+  default_daily_vol: 0.02
+  max_open_positions: 20
+  bearish_crypto_threshold: 0.0
+  decider_prob_threshold: 0.5
+  alt_unlock_top_percentile: 0.40
+  min_dollar_trade: 1.0
+  close_open_at_end: true
+  use_starting_exit_levels: true   # Uses 2.8x TP / 1.4x SL daily vol until O4 is trained
+
+reward:
+  return_weight: 1.0
+  dsr_weight: 0.25
+  drawdown_penalty: 0.50
+  turnover_penalty: 0.05
+  dsr_eta: 0.10
+  dsr_eps: 1.0e-6
+  dsr_clip: 10.0
+  reward_scale: 100.0
+
+features:
+  benchmark_asset: SPY
+  return_windows: [1, 5, 20]
+  vol_window: 20
+  missing_fill_value: 0.0
+  score_clip_abs: 10.0
+  nav_log_scale: 6.0
+
+sac:
+  hidden_dims: [256, 256]
+  actor_lr: 3.0e-4
+  critic_lr: 3.0e-4
+  alpha_lr: 3.0e-4
+  gamma: 0.99
+  tau: 0.005
+  batch_size: 128
+  buffer_size: 100000
+  warmup_steps: 256
+  updates_per_step: 1
+  total_env_steps: 50000
+  log_std_min: -5.0
+  log_std_max: 2.0
+  max_grad_norm: 5.0
+  auto_alpha: true
+  init_alpha: 0.2
+  target_entropy_scale: 1.0
+  seed: 42
+
+ppo:
+  hidden_dims: [256, 256]
+  actor_lr: 3.0e-4
+  critic_lr: 1.0e-3
+  gamma: 0.99
+  gae_lambda: 0.95
+  clip_ratio: 0.2
+  value_coef: 0.5
+  entropy_coef: 0.01
+  ppo_epochs: 10
+  batch_size: 64
+  rollout_steps: 128
+  total_env_steps: 50000
+  log_std_min: -5.0
+  log_std_max: 2.0
+  max_grad_norm: 0.5
+  seed: 42
+
+tiny:
+  max_picks: 6
+  sac:
+    hidden_dims: [64, 64]
+    actor_lr: 3.0e-3
+    critic_lr: 3.0e-3
+    alpha_lr: 1.0e-3
+    gamma: 0.95
+    tau: 0.05
+    batch_size: 32
+    buffer_size: 4096
+    warmup_steps: 32
+    updates_per_step: 2
+    total_env_steps: 256
+    log_std_min: -5.0
+    log_std_max: 2.0
+    max_grad_norm: 5.0
+    auto_alpha: true
+    init_alpha: 0.2
+    target_entropy_scale: 1.0
+    seed: 42
+  ppo:
+    hidden_dims: [64, 64]
+    actor_lr: 3.0e-3
+    critic_lr: 5.0e-3
+    gamma: 0.95
+    gae_lambda: 0.95
+    clip_ratio: 0.2
+    value_coef: 0.5
+    entropy_coef: 0.01
+    ppo_epochs: 6
+    batch_size: 32
+    rollout_steps: 32
+    total_env_steps: 256
+    log_std_min: -5.0
+    log_std_max: 2.0
+    max_grad_norm: 0.5
+    seed: 42

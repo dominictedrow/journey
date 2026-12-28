@@ -1,0 +1,62 @@
+# Model N1: News Filter (Text Encoder)
+# Predicts continuous relevance score in [0, 1] per article.
+# Keep every score — downstream models (N2..N6) use it as a weight, not a hard cutoff.
+# Supports mode="hf" (ModernBERT / DeBERTa backbone) for real training after data gate sign-off
+# and mode="tiny_cpu" (pure-PyTorch hashed-token Transformer) for offline CPU smoke tests.
+
+model_id: N1
+output_name: relevance
+label_name: article_relevance
+purge_gap_trading_days: 10
+mode: hf
+
+inputs:
+  include_date: true
+  include_symbols: true
+  max_seq_len: 512
+  lookback_days: 2
+
+architecture:
+  hf_backbone: answerdotai/ModernBERT-base
+  hf_alternatives:
+    - microsoft/deberta-v3-small
+    - microsoft/deberta-v3-base
+  load_pretrained: true
+  dropout: 0.1
+  head_hidden: 128
+  # Used only when mode="tiny_cpu"
+  vocab_size: 4096
+  d_model: 64
+  n_heads: 4
+  n_layers: 2
+  d_ff: 128
+
+tiny_cpu:
+  mode: tiny_cpu
+  max_seq_len: 48
+  vocab_size: 1024
+  d_model: 32
+  n_heads: 2
+  n_layers: 1
+  d_ff: 64
+  dropout: 0.0
+  head_hidden: 32
+  load_pretrained: false
+
+training:
+  loss: bce
+  lr: 0.00002
+  weight_decay: 0.01
+  batch_size: 16
+  max_epochs: 5
+  grad_clip_norm: 1.0
+  seed: 42
+
+smoke_training:
+  loss: bce
+  lr: 0.005
+  weight_decay: 0.0
+  batch_size: 16
+  max_epochs: 80
+  grad_clip_norm: 1.0
+  seed: 42

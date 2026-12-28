@@ -1,0 +1,76 @@
+# Model P1: S&P 500 Tracker (TimeXer)
+# Reference: Wang et al. (2024), "TimeXer: Empowering Transformers for Time Series
+# Forecasting with Exogenous Variables", NeurIPS 2024 (arXiv:2402.19072).
+
+model_id: P1
+output_name: sp500_score
+asset_id: SPY
+label_name: scaled_5d_return
+purge_gap_trading_days: 10
+
+inputs:
+  len_30m: 26
+  len_1d: 60
+  exog_len: 60
+  patch_len_30m: 2
+  stride_30m: 2
+  patch_len_1d: 5
+  stride_1d: 5
+  in_features_30m: 2
+  in_features_1d: 5
+  commodities:
+    - XAUUSD
+    - XAGUSD
+    - USOIL
+    - COPPER
+    - COFFEE
+    - SUGAR
+  cryptos:
+    - BTC/USD
+    - ETH/USD
+    - SOL/USD
+  rate_fields:
+    - us_10y_yield
+    - us_2y_yield
+    - fed_funds_rate
+    - sofr
+  global_liquidity_field: global_liquidity
+  volume_field: volume_1d
+  earnings_field: eps_actual
+  n_exog: 16
+
+architecture:
+  d_model: 96
+  n_heads: 4
+  n_layers: 3
+  d_ff: 256
+  dropout: 0.1
+  head_hidden: 128
+
+tiny:
+  d_model: 16
+  n_heads: 2
+  n_layers: 1
+  d_ff: 32
+  dropout: 0.0
+  head_hidden: 32
+
+training:
+  loss: mse
+  huber_delta: 1.0
+  lr: 0.001
+  weight_decay: 0.0001
+  batch_size: 32
+  max_epochs: 100
+  grad_clip_norm: 1.0
+  seed: 42
+  scaler_clip: 10.0
+
+smoke_training:
+  lr: 0.01
+  weight_decay: 0.0
+  batch_size: 16
+  max_epochs: 80
+  grad_clip_norm: 1.0
+  seed: 42
+  scaler_clip: 10.0

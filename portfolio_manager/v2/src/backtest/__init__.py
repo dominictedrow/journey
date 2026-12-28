@@ -1,1 +1,51 @@
-"""Backtest trade simulator and cost model."""
+"""Backtest trade simulator and cost model (Wave 1, Task S1)."""
+
+from src.backtest.costs import (
+    AssetClass,
+    CostModel,
+    CostModelConfig,
+    ExecutionFill,
+    OrderSide,
+    count_borrow_days,
+    ensure_utc_timestamp,
+)
+from src.backtest.simulator import (
+    BacktestMetrics,
+    ClosedTrade,
+    Direction,
+    ExitReason,
+    OpenPosition,
+    PortfolioSimulator,
+    RejectedOrder,
+    SimulationResult,
+    SimulatorConfig,
+    TradeOrder,
+    TradingRules,
+    bars_from_series_df,
+    compute_day14_exit_time,
+    compute_starting_exit_levels,
+)
+
+__all__ = [
+    "AssetClass",
+    "BacktestMetrics",
+    "ClosedTrade",
+    "CostModel",
+    "CostModelConfig",
+    "Direction",
+    "ExecutionFill",
+    "ExitReason",
+    "OpenPosition",
+    "OrderSide",
+    "PortfolioSimulator",
+    "RejectedOrder",
+    "SimulationResult",
+    "SimulatorConfig",
+    "TradeOrder",
+    "TradingRules",
+    "bars_from_series_df",
+    "compute_day14_exit_time",
+    "compute_starting_exit_levels",
+    "count_borrow_days",
+    "ensure_utc_timestamp",
+]
