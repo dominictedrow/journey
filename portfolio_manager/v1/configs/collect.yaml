@@ -480,6 +480,16 @@ crypto_l2:
   depth_levels: 10
   symbols: [BTC, ETH, SOL]
 
+# Intraday day_trader RTH subprocess supervisor (runs isolated in MONOREPO_ROOT/day_trader).
+day_trader_rth:
+  enabled: true
+  check_every_min: 1
+  warmup_start_et: "09:25"
+  shutdown_after_close_min: 2
+  stop_timeout_s: 15
+  device: "cpu"
+  checkpoint_dir: "models/exp032"
+
 schedule:
   news_every_min: 15
   crypto_utc: "00:15"

@@ -9,11 +9,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import subprocess
+import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from qt.collect.aliases import AliasesCollector
 from qt.collect.assets import AlpacaAssetsCollector, CryptoAssetsCollector
@@ -33,12 +36,13 @@ from qt.collect.fred import FredCollector, HyArchiveCollector
 from qt.collect.http import HttpClient
 from qt.collect.membership import MembershipCollector
 from qt.collect.news.collector import NewsCollector
+from qt.collect.pit import parse_hhmm
 from qt.collect.polymarket import PolymarketCollector
 from qt.collect.sosovalue import SosovalueCollector
 from qt.collect.yfin import YfinanceCollector
 from qt.common.calendar import ET, TradingCalendar
 from qt.common.config import Settings
-from qt.common.paths import repo_path
+from qt.common.paths import MONOREPO_ROOT, repo_path
 from qt.common.reports import write_daily_summary
 from qt.orchestrator.controls import is_component_enabled
 
@@ -72,7 +76,53 @@ def known_collectors() -> list[str]:
 _EQUITY_EXEC_LOCK = threading.Lock()  # equity exec jobs share equity positions and stops
 _CRYPTO_EXEC_LOCK = threading.Lock()  # crypto exec jobs run independently of equity/rules_daily
 _BROKER_LOCK = threading.Lock()  # guards lazy broker construction / live-mode re-check
+_DAY_TRADER_LOCK = threading.Lock()  # guards isolated day_trader RTH child process lifecycle
 _EXEC_LOCK = _EQUITY_EXEC_LOCK  # backwards-compatible alias
+
+_STRIPPED_DAY_TRADER_ENV_KEYS: frozenset[str] = frozenset({
+    "ALPACA_API_KEY_ID",
+    "ALPACA_API_SECRET_KEY",
+    "ALPACA_SECRET_KEY",
+    "ALPACA_PAPER",
+    "ALPACA_BASE_URL",
+    "APCA_API_KEY_ID",
+    "APCA_API_SECRET_KEY",
+    "APCA_API_BASE_URL",
+    "QT_PROFILE",
+    "QT_HOME",
+})
+
+
+def build_isolated_day_trader_env(base_env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Build a sanitized environment for ``day_trader`` so ``v1`` Alpaca keys never leak across."""
+    src = os.environ if base_env is None else base_env
+    env = {
+        k: v
+        for k, v in src.items()
+        if k.upper() not in _STRIPPED_DAY_TRADER_ENV_KEYS
+        and not k.upper().startswith(("ALPACA_", "APCA_"))
+    }
+    env["PYTHONUNBUFFERED"] = "1"
+    return env
+
+
+def is_day_trader_rth_window(
+    cal: TradingCalendar,
+    now: datetime,
+    warmup_start_et: str,
+    shutdown_after_close_min: int,
+) -> bool:
+    """Return True when ``now`` falls inside ``[warmup_start_et, session_close + shutdown]``."""
+    now_et = now.astimezone(ET)
+    d = now_et.date()
+    if not cal.is_session(d):
+        return False
+    warmup_t = parse_hhmm(warmup_start_et)
+    start_utc = datetime(
+        d.year, d.month, d.day, warmup_t.hour, warmup_t.minute, warmup_t.second, tzinfo=ET
+    ).astimezone(UTC)
+    end_utc = cal.session_close(d) + timedelta(minutes=shutdown_after_close_min)
+    return start_utc <= now.astimezone(UTC) <= end_utc
 
 
 @dataclass
@@ -83,6 +133,8 @@ class JobRunner:
     cal: TradingCalendar
     _stale: set[str] = field(default_factory=set)  # feeds already alerted as stale
     _broker: object = None  # Broker, built on the first exec job via make_broker
+    _dt_proc: Any = field(default=None, repr=False)
+    _dt_log_handle: Any = field(default=None, repr=False)
 
     def _is_enabled(self, component: str) -> bool:
         try:
@@ -285,6 +337,116 @@ class JobRunner:
         from qt.db.backup import backup_job
 
         return backup_job(self.settings, self.connect)
+
+    # ------------------------------------------------------------ day_trader RTH supervisor
+    def _close_dt_log_locked(self) -> None:
+        fh = self._dt_log_handle
+        self._dt_log_handle = None
+        if fh is not None:
+            try:
+                fh.close()
+            except Exception:
+                log.debug("day_trader_log_close_failed", exc_info=True)
+
+    def _stop_day_trader_locked(self) -> str:
+        proc = self._dt_proc
+        if proc is None:
+            self._close_dt_log_locked()
+            return "not_running"
+        pid = getattr(proc, "pid", None)
+        if proc.poll() is None:
+            timeout_s = self.settings.config.collect.day_trader_rth.stop_timeout_s
+            proc.terminate()
+            try:
+                proc.wait(timeout=timeout_s)
+            except subprocess.TimeoutExpired:
+                log.warning(
+                    "day_trader_kill_after_timeout",
+                    extra={"pid": pid, "timeout_s": timeout_s},
+                )
+                proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    log.debug("day_trader_wait_after_kill_failed", exc_info=True)
+        returncode = proc.poll()
+        self._dt_proc = None
+        self._close_dt_log_locked()
+        log.info("day_trader_stopped", extra={"pid": pid, "returncode": returncode})
+        return "stopped"
+
+    def stop_day_trader(self) -> str:
+        """Terminate any active ``day_trader`` child subprocess cleanly."""
+        with _DAY_TRADER_LOCK:
+            return self._stop_day_trader_locked()
+
+    def day_trader_rth(self, now: datetime | None = None) -> str:
+        """Supervise the isolated ``day_trader`` RTH worker subprocess (never raises)."""
+        try:
+            dt_cfg = self.settings.config.collect.day_trader_rth
+            if not dt_cfg.enabled:
+                self.stop_day_trader()
+                return "disabled_config"
+            if not self._is_enabled("day_trader"):
+                self.stop_day_trader()
+                return "skipped_maintenance"
+            now = now or datetime.now(UTC)
+            with _DAY_TRADER_LOCK:
+                if self._dt_proc is not None:
+                    rc = self._dt_proc.poll()
+                    if rc is not None:
+                        pid = getattr(self._dt_proc, "pid", None)
+                        emit = log.warning if rc != 0 else log.info
+                        emit("day_trader_exited", extra={"pid": pid, "returncode": rc})
+                        self._dt_proc = None
+                        self._close_dt_log_locked()
+                if not is_day_trader_rth_window(
+                    self.cal, now, dt_cfg.warmup_start_et, dt_cfg.shutdown_after_close_min
+                ):
+                    if self._dt_proc is not None:
+                        self._stop_day_trader_locked()
+                        return "stopped_post_rth"
+                    return "outside_rth"
+                if self._dt_proc is not None and self._dt_proc.poll() is None:
+                    return "already_running"
+                dt_dir = MONOREPO_ROOT / "day_trader"
+                script_path = dt_dir / "scripts" / "run_live_paper.py"
+                if not script_path.exists():
+                    log.warning("day_trader_missing_script", extra={"path": str(script_path)})
+                    return "missing_script"
+                log_dir = dt_dir / "logs"
+                log_dir.mkdir(parents=True, exist_ok=True)
+                log_path = log_dir / f"live_rth_{now.astimezone(ET):%Y%m%d}.log"
+                log_fh = log_path.open("a", encoding="utf-8")
+                try:
+                    proc = subprocess.Popen(
+                        [
+                            sys.executable,
+                            "scripts/run_live_paper.py",
+                            "--live-rth",
+                            "--device",
+                            dt_cfg.device,
+                            "--checkpoint-dir",
+                            dt_cfg.checkpoint_dir,
+                        ],
+                        cwd=dt_dir,
+                        env=build_isolated_day_trader_env(),
+                        stdout=log_fh,
+                        stderr=subprocess.STDOUT,
+                    )
+                except Exception:
+                    log_fh.close()
+                    raise
+                self._dt_proc = proc
+                self._dt_log_handle = log_fh
+                log.info(
+                    "day_trader_spawned",
+                    extra={"pid": proc.pid, "cwd": str(dt_dir), "log": str(log_path)},
+                )
+                return "spawned"
+        except Exception:
+            log.exception("day_trader_supervisor_error")
+            return "error_isolated"
 
 
 # ---------------------------------------------------------------- heartbeat

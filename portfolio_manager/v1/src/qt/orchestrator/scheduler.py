@@ -142,6 +142,10 @@ def build_scheduler(
     if l2.enabled:
         add(runner.run_job, IntervalTrigger(minutes=l2.every_min), "crypto_l2",
             ["crypto_l2"], first=now)  # fmt: skip
+    dt_rth = settings.config.collect.day_trader_rth
+    if dt_rth.enabled:
+        add(runner.day_trader_rth, IntervalTrigger(minutes=dt_rth.check_every_min),
+            "day_trader_rth", first=now)  # fmt: skip
     add(
         heartbeat,
         IntervalTrigger(minutes=sc.heartbeat_min),
@@ -245,7 +249,7 @@ def build_scheduler(
     return sched
 
 
-_LOW_PRIORITY_JOBS = frozenset({"dashboard_commands"})
+_LOW_PRIORITY_JOBS = frozenset({"dashboard_commands", "day_trader_rth"})
 
 
 def _on_event(event: Any) -> None:
@@ -362,6 +366,7 @@ def main(
         pool = dbconn.make_pool(settings)
         connect = _pooled_connect(pool)
     http: HttpClient | None = None
+    runner: JobRunner | None = None
     try:
         qtlog.setup(settings, connect=connect)
         if settings.profile != "paper":
@@ -384,6 +389,11 @@ def main(
         log.info("scheduler_started", extra={"jobs": sorted(j.id for j in sched.get_jobs())})
         sched.start()
     finally:
+        if runner is not None:
+            try:
+                runner.stop_day_trader()
+            except Exception:
+                log.debug("day_trader_stop_on_exit_failed", exc_info=True)
         if http is not None:
             http.close()
         a = alerts.get()

@@ -42,8 +42,8 @@ def test_build_scheduler_jobs(settings, cal):
     sched = build_scheduler(settings, _runner(settings, cal), cal, BackgroundScheduler(), now)
     js = {j.id: j for j in sched.get_jobs()}
     assert set(js) == {
-        "news_loop", "fed_rss", "crypto_l2", "heartbeat", "freshness", "crypto_daily",
-        "congress_daily", "earnings_daily", "weekly", "backup", "daily_summary",
+        "news_loop", "fed_rss", "crypto_l2", "day_trader_rth", "heartbeat", "freshness",
+        "crypto_daily", "congress_daily", "earnings_daily", "weekly", "backup", "daily_summary",
         "stock_daily_replan", "stock_daily", "features_daily", "hmm_refit", "labels_daily",
         "rules_daily", "exec_preopen", "exec_preopen_watch", "exec_place", "exec_place_watch",
         "exec_fills", "exec_crypto", "exec_crypto_watch", "exec_sweep_replan", "exec_sweep",
@@ -51,6 +51,7 @@ def test_build_scheduler_jobs(settings, cal):
     }  # fmt: skip
     sc = settings.config.collect.schedule
     l2 = settings.config.collect.crypto_l2
+    dt_rth = settings.config.collect.day_trader_rth
     assert isinstance(js["news_loop"].trigger, IntervalTrigger)
     assert js["news_loop"].trigger.interval == timedelta(minutes=sc.news_every_min)
     assert js["news_loop"].next_run_time == now  # runs immediately at startup
@@ -60,6 +61,9 @@ def test_build_scheduler_jobs(settings, cal):
     assert isinstance(js["crypto_l2"].trigger, IntervalTrigger)
     assert js["crypto_l2"].trigger.interval == timedelta(minutes=l2.every_min)
     assert js["crypto_l2"].next_run_time == now
+    assert isinstance(js["day_trader_rth"].trigger, IntervalTrigger)
+    assert js["day_trader_rth"].trigger.interval == timedelta(minutes=dt_rth.check_every_min)
+    assert js["day_trader_rth"].next_run_time == now
     assert js["heartbeat"].kwargs == {"retention_days": settings.config.app.logging.retention_days}
     assert js["stock_daily_replan"].misfire_grace_time == sc.replan_misfire_grace_s
     assert js["stock_daily_replan"].kwargs == {"catch_up": True}
@@ -256,6 +260,22 @@ def test_crypto_l2_disabled_skips_job(settings, cal):
     )
     ids = {j.id for j in sched.get_jobs()}
     assert "crypto_l2" not in ids
+    assert {"news_loop", "fed_rss"} <= ids
+
+
+def test_day_trader_rth_disabled_skips_job(settings, cal):
+    dt_off = settings.config.collect.day_trader_rth.model_copy(update={"enabled": False})
+    collect_off = settings.config.collect.model_copy(update={"day_trader_rth": dt_off})
+    cfg_off = settings.config.model_copy(update={"collect": collect_off})
+    s_off = type(settings)(
+        profile=settings.profile, config=cfg_off, secrets=settings.secrets,
+        config_hash=settings.config_hash,
+    )
+    sched = build_scheduler(
+        s_off, _runner(s_off, cal), cal, BackgroundScheduler(), utc(2026, 11, 24, 15, 0)
+    )
+    ids = {j.id for j in sched.get_jobs()}
+    assert "day_trader_rth" not in ids
     assert {"news_loop", "fed_rss"} <= ids
 
 

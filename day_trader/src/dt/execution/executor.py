@@ -62,6 +62,8 @@ class ExecutionAuditRecord:
     equity_usd: float
     broker_symbol: str | None = None
     broker_order_id: str | None = None
+    client_order_id: str | None = None
+    broker_action: str | None = None
 
 
 class PaperOrderExecutor:
@@ -355,6 +357,8 @@ class PaperOrderExecutor:
 
         broker_sym: str | None = None
         broker_oid: str | None = None
+        broker_cid: str | None = None
+        broker_act: str | None = None
         if self.alpaca_broker is not None:
             target_units = self.position_contracts
             if cbf_res.ticket.mode == OrderMode.PASSIVE_LONG:
@@ -371,6 +375,8 @@ class PaperOrderExecutor:
             )
             broker_sym = route_out.broker_symbol
             broker_oid = route_out.broker_order_id
+            broker_cid = route_out.client_order_id
+            broker_act = route_out.action
 
         eq = self._equity(market_price)
         self.peak_equity_usd = max(self.peak_equity_usd, eq)
@@ -409,6 +415,8 @@ class PaperOrderExecutor:
             equity_usd=float(eq),
             broker_symbol=broker_sym,
             broker_order_id=broker_oid,
+            client_order_id=broker_cid,
+            broker_action=broker_act,
         )
         self.audit_log.append(record)
         return record, feedback

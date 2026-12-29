@@ -87,3 +87,18 @@ exp032_backfill:
   v2_articles_parquet: "../portfolio_manager/v2/data/clean/articles.parquet"
   processed_dir: "data/processed_exp032"
   model_bundle_dir: "models/exp032"
+
+live_session:
+  warmup_start_et: "09:25"
+  shutdown_delay_min: 1
+  history_bars_warmup: 160
+  l1_symbols: ["SPY", "SH", "IVV", "VOO", "RSP", "TLT", "IEF", "HYG", "FXY", "VIXY"]
+  bar_poll_etfs: ["SPY", "SH", "IVV", "VOO", "RSP", "TLT", "IEF", "HYG", "FXY", "VIXY", "XLK", "XLF", "XLV", "XLY", "XLC", "XLI", "XLP", "XLE", "XLU", "XLRE", "XLB"]
+  tick_flush_batch_size: 200
+  tick_flush_every_s: 5.0
+  l1_ring_max_events: 4096
+  bar_poll_offset_s: 2.0
+  ws_reconnect_backoff_s: 3.0
+  inference_device: "cpu"
+  default_checkpoint_dir: "models/exp032"
+  forbidden_account_prefixes: ["PA3BKC", "PA3BRJ"]

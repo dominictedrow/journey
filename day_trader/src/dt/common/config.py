@@ -190,6 +190,59 @@ class Exp032BackfillCfg(_Strict):
     model_bundle_dir: str = "models/exp032"
 
 
+class LiveSessionCfg(_Strict):
+    warmup_start_et: str = "09:25"
+    shutdown_delay_min: int = Field(default=1, ge=0, le=30)
+    history_bars_warmup: int = Field(default=160, ge=32, le=2000)
+    l1_symbols: list[str] = Field(
+        default_factory=lambda: [
+            "SPY",
+            "SH",
+            "IVV",
+            "VOO",
+            "RSP",
+            "TLT",
+            "IEF",
+            "HYG",
+            "FXY",
+            "VIXY",
+        ]
+    )
+    bar_poll_etfs: list[str] = Field(
+        default_factory=lambda: [
+            "SPY",
+            "SH",
+            "IVV",
+            "VOO",
+            "RSP",
+            "TLT",
+            "IEF",
+            "HYG",
+            "FXY",
+            "VIXY",
+            "XLK",
+            "XLF",
+            "XLV",
+            "XLY",
+            "XLC",
+            "XLI",
+            "XLP",
+            "XLE",
+            "XLU",
+            "XLRE",
+            "XLB",
+        ]
+    )
+    tick_flush_batch_size: int = Field(default=200, ge=1, le=10000)
+    tick_flush_every_s: float = Field(default=5.0, gt=0.1, le=60.0)
+    l1_ring_max_events: int = Field(default=4096, ge=256, le=65536)
+    bar_poll_offset_s: float = Field(default=2.0, ge=0.0, le=30.0)
+    ws_reconnect_backoff_s: float = Field(default=3.0, gt=0.1, le=60.0)
+    inference_device: str = "cpu"
+    default_checkpoint_dir: str = "models/exp032"
+    forbidden_account_prefixes: list[str] = Field(default_factory=lambda: ["PA3BKC", "PA3BRJ"])
+
+
 class DataFileCfg(_Strict):
     db: DbConfig
     calendar: CalendarConfig
@@ -197,6 +250,7 @@ class DataFileCfg(_Strict):
     tier_c_free: TierCFreeConfig
     exp030_backfill: Exp030BackfillCfg = Field(default_factory=Exp030BackfillCfg)
     exp032_backfill: Exp032BackfillCfg = Field(default_factory=Exp032BackfillCfg)
+    live_session: LiveSessionCfg = Field(default_factory=LiveSessionCfg)
 
 
 # ---------------------------------------------------------------- features.yaml
@@ -514,25 +568,45 @@ class DtSettings(_Strict):
     secrets: DtSecrets
 
 
-def _load_layered_env(root_env: Path, local_env: Path) -> None:
+def _load_layered_env(
+    root_env: Path,
+    local_env: Path,
+    *,
+    override_local: bool = False,
+) -> None:
     merged: dict[str, str | None] = {}
     if root_env.exists():
         merged.update(dotenv_values(root_env))
+    local_vals: dict[str, str | None] = {}
     if local_env.exists() and local_env.resolve() != root_env.resolve():
-        merged.update(dotenv_values(local_env))
+        local_vals = dict(dotenv_values(local_env))
+        merged.update(local_vals)
     for k, v in merged.items():
-        if v is not None and k not in os.environ:
+        if v is None:
+            continue
+        if override_local and k in local_vals and local_vals[k] is not None:
+            os.environ[k] = str(local_vals[k])
+        elif k not in os.environ:
             os.environ[k] = v
 
 
-def load_settings(config_dir: Path | None = None, env_file: Path | None = None) -> DtSettings:
+def load_settings(
+    config_dir: Path | None = None,
+    env_file: Path | None = None,
+    *,
+    prefer_local_env: bool = False,
+) -> DtSettings:
     """Load all day_trader YAML configs and paper-validated secrets."""
     cdir = config_dir or CONFIG_DIR
     if env_file is not None:
         if env_file.exists():
-            load_dotenv(env_file, override=False)
+            load_dotenv(env_file, override=prefer_local_env)
     else:
-        _load_layered_env(ROOT_ENV_FILE, LOCAL_ENV_FILE)
+        _load_layered_env(
+            ROOT_ENV_FILE,
+            LOCAL_ENV_FILE,
+            override_local=prefer_local_env,
+        )
 
     raw: dict[str, Any] = {}
     for p in visible_files(cdir, "*.yaml"):

@@ -284,11 +284,19 @@ class DayTraderEnsemble:
         feed_health: FeedHealth,
         *,
         spy_close: np.ndarray | None = None,
+        zn_close: np.ndarray | None = None,
+        jpy_close: np.ndarray | None = None,
+        vix: np.ndarray | None = None,
+        vix1d: np.ndarray | None = None,
+        vix9d: np.ndarray | None = None,
+        sector_returns: np.ndarray | None = None,
         stock_panel_raw: np.ndarray | None = None,
         pm_regime: dict[str, Any] | None = None,
         pm_priors: Sequence[dict[str, Any]] | None = None,
         polymarket: dict[str, dict[str, float]] | None = None,
         news_events: Sequence[dict[str, Any]] | None = None,
+        execution_market_price: float | None = None,
+        execution_spread_ticks: float | None = None,
         deterministic: bool = True,
     ) -> CycleDecisionResult:
         """Execute one full synced 1-minute candle-close pass with portfolio feedback loop."""
@@ -296,6 +304,12 @@ class DayTraderEnsemble:
             es_bars,
             bar_idx,
             spy_close=spy_close,
+            zn_close=zn_close,
+            jpy_close=jpy_close,
+            vix=vix,
+            vix1d=vix1d,
+            vix9d=vix9d,
+            sector_returns=sector_returns,
             stock_panel_raw=stock_panel_raw,
             pm_regime=pm_regime,
             pm_priors=pm_priors,
@@ -325,11 +339,37 @@ class DayTraderEnsemble:
             cvar_alpha=self.settings.rl_train.iqn_cvar_ppo.cvar_alpha,
         )
 
+        eff_health = feed_health
+        gate = self.executor.scod_gate
+        if (
+            eff_health.feature_vector is None
+            and gate.is_fitted
+            and gate._mean is not None
+            and bundle.graphormer_candles.ndim == 2
+            and gate._mean.shape == (bundle.graphormer_candles.shape[1],)
+        ):
+            eff_health = FeedHealth(
+                quote_age_s=eff_health.quote_age_s,
+                bar_age_s=eff_health.bar_age_s,
+                feature_vector=bundle.graphormer_candles[-1],
+                critical_feed_missing=eff_health.critical_feed_missing,
+            )
+
+        mkt_px = (
+            float(execution_market_price)
+            if execution_market_price is not None
+            else float(book_snapshot.mid_price)
+        )
+        spr_ticks = (
+            float(execution_spread_ticks)
+            if execution_spread_ticks is not None
+            else float(book_snapshot.spread_ticks)
+        )
         record, next_fb = self.executor.process_ticket(
             ticket=raw_ticket,
-            feed_health=feed_health,
-            market_price=book_snapshot.mid_price,
-            spread_ticks=book_snapshot.spread_ticks,
+            feed_health=eff_health,
+            market_price=mkt_px,
+            spread_ticks=spr_ticks,
         )
         self.feedback = next_fb
         return CycleDecisionResult(

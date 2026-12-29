@@ -560,6 +560,21 @@ class CryptoL2CollectCfg(_Strict):
     symbols: list[str] = Field(min_length=1)
 
 
+class DayTraderRthCfg(_Strict):
+    enabled: bool = True
+    check_every_min: int = Field(default=1, ge=1, le=30)
+    warmup_start_et: str = "09:25"
+    shutdown_after_close_min: int = Field(default=2, ge=0, le=30)
+    stop_timeout_s: int = Field(default=15, ge=1, le=120)
+    device: str = "cpu"
+    checkpoint_dir: str = "models/exp032"
+
+    @field_validator("warmup_start_et")
+    @classmethod
+    def _time(cls, v: str) -> str:
+        return _check_hhmm(v)
+
+
 class CollectCfg(_Strict):
     pit: PitCfg
     http: HttpCfg
@@ -583,6 +598,7 @@ class CollectCfg(_Strict):
     calendars: CalendarsCfg
     polymarket: PolymarketCollectCfg
     crypto_l2: CryptoL2CollectCfg
+    day_trader_rth: DayTraderRthCfg = Field(default_factory=DayTraderRthCfg)
     schedule: ScheduleCfg
     identity_overrides: list[IdentityOverrideCfg] = []
     identity_check: IdentityCheckCfg

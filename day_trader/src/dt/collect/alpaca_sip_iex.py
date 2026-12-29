@@ -208,8 +208,13 @@ class AlpacaSipCollector:
                 ]
             )
 
+        use_feed = feed or self.cfg.hist_feed
         start_t = _ensure_utc(start_utc)
-        eff_end = self.clamped_end_utc(end_utc, now_utc=now_utc)
+        if use_feed == "sip":
+            eff_end = self.clamped_end_utc(end_utc, now_utc=now_utc)
+        else:
+            ref_now = _ensure_utc(now_utc) if now_utc is not None else datetime.now(UTC)
+            eff_end = min(_ensure_utc(end_utc), ref_now)
         if eff_end <= start_t:
             return pd.DataFrame(
                 columns=[
@@ -226,8 +231,6 @@ class AlpacaSipCollector:
                     "released_at",
                 ]
             )
-
-        use_feed = feed or self.cfg.hist_feed
         rows: list[dict[str, Any]] = []
         page_token: str | None = None
         headers = self._headers()

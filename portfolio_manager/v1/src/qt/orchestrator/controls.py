@@ -37,6 +37,7 @@ MANAGED_COMPONENTS: tuple[str, ...] = (
     "exec_sweep",
     "exec_crypto",
     "backup",
+    "day_trader",
     "model:svm",
     "model:llm",
     "model:delta_mlp",

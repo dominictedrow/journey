@@ -4,7 +4,29 @@
 
 ---
 
-## CURRENT CHECKPOINT: v46 / 2026-12-28 (Session 40 Complete, D-105 — `day_trader` `EXP-032` Full 7-Year `372.38M`-Bar Expansion, `1.0 bps` Notional CBF & Dual-GPU Retrain Complete)
+## CURRENT CHECKPOINT: v47 / 2026-12-28 (Session 41 Complete, D-106 — Unified `v1` + `day_trader` RTH Live Paper Scheduler Active on Single `qt_db` Container)
+
+| | |
+|---|---|
+| **Phase** | **UNIFIED `portfolio_manager/v1` + `day_trader` (`EXP-032`) LIVE RTH SCHEDULER ACTIVE (`D-106`):** (1) **Live RTH `day_trader` Session Daemon (`live_session.py` + `run_live_paper.py`):** Built `LiveRthSessionDaemon` loading `day_trader/.env` (`prefer_local_env=True` -> isolated `\$1,000` paper account `PA3A19AIG`, hard `PAPER_SIM_ONLY` / `PK*` / `PA*` lock + `PA3BKC*`/`PA3BRJ*` cross-account contamination guard) and the `EXP-032` risk-averse PPO checkpoint (`models/exp032/` on CPU so GPUs stay 100% free). During XNYS RTH (`09:25 ET` warmup -> `09:31..15:55 ET` 1-minute candle closes, `12:55 ET` early closes -> `close + 1m` exit), it streams sub-second free IEX L1 quotes/trades (`IexL1StreamParser`) into append-only `dt.raw_l1_ticks`, polls closed `1m` IEX/SIP ETF bars & Yahoo `1m` futures/VIX bars into `dt.raw_equity_1m` / `dt.raw_futures_1m`, reads PIT context from `public.*` (`pm_bridge`), runs all 7 specialists + 79-node `GrandOrderGenGraphormer` + 48-dim `ScodFeedGate` + `1.0 bps` `CbfQpSafetyShield` at true `SPY` price scale, audits orders/fills in `dt.paper_orders` / `dt.paper_fills`, enforces hard `15:55 ET` (`12:55 ET` early-close) + shutdown broker flatten on `PA3A19AIG`, and exits cleanly after market close (`0 MB` overnight RAM/GPU). (2) **Isolated `v1` APScheduler Supervision (`jobs.py`, `scheduler.py`, `controls.py`):** Added `day_trader_rth` (`1m` interval supervisor) gated by `is_component_enabled(conn, "day_trader")` in `public.pipeline_controls`, spawning `day_trader` with `cwd=day_trader/` and stripped `ALPACA_*`/`APCA_*`/`QT_*` env vars so `v1`'s `PA3BKC...` benchmark is 100% isolated (`69/69` `day_trader` + `99/99` `v1` orchestrator/config/safety `pytest` PASS, `ruff` 0 errors). Restarted `\quant_trader\scheduler` (`Running`, PID `41260`) on single `qt_db` (`:54320`). |
+| **Last session** | S41 ([handoff](docs/handoffs/2026-12-28_s41_unified_v1_day_trader_rth_scheduler.md)) |
+| **DB / Live** | `qt_db` (`:54320`, `public` mig `18`, `dt` mig `001` w/ `5.72M` 7Y ETF `1m` rows) & `qt_db_backup` (`:54321`) **Up (healthy)**. `\quant_trader\scheduler` **Running** (supervising BOTH `portfolio_manager/v1` unattended on `PA3BKC...` `\$1,000` AND `day_trader` RTH daemon on `PA3A19AIG` `\$1,000` with `models/exp032/`). `v2` Data Gate **`13/13 PASS` — UNSIGNED**. |
+| **Git** | Branch `vibe/quant_trader` — `EXP-032` (`1b29420`) pushed to `origin/vibe/quant_trader`; S41 unified scheduler & live RTH daemon changes verified locally awaiting Dom's commit/push OK. |
+
+### Next exact task
+1. **Commit & push S41 unified RTH scheduler (`D-106`, on Dom's OK):** Secret-scan and commit explicit `day_trader` + `portfolio_manager/v1` + `v47` ledger files on `vibe/quant_trader`.
+2. **Sign `portfolio_manager/v2` Data Gate & start Wave 3 GPU training (on Dom's `"OK to train"`):** Sign `portfolio_manager/v2/reports/data_gate.json` (`13/13 PASS`) and train the 21 `v2` multi-day swing models across `cuda:0` + `cuda:1` (both GPUs remain 100% free because `day_trader_rth` runs inference on `cpu`).
+3. **Accumulate live sub-second IEX L1 ticks & monitor unattended benchmarks:** Let `\quant_trader\scheduler` run `v1` (`PA3BKC...`) + `day_trader` (`PA3A19AIG`, recording live `dt.raw_l1_ticks` & `1m` bars every RTH session) unattended; once tick history accumulates (or for `EXP-033` `60m–240m` horizon test), retrain `day_trader`.
+
+### Open questions for Dom
+- [ ] Ready to commit (and push) the S41 unified `v1` + `day_trader` RTH scheduler integration (`D-106`) on `vibe/quant_trader`?
+- [ ] Reply **`"OK to train"`** whenever you want to unlock `portfolio_manager/v2` Wave 3 dual-GPU training (`cuda:0` + `cuda:1` are completely free).
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v46 / 2026-12-28 (Session 40 Complete, D-105 — `day_trader` `EXP-032` Full 7-Year `372.38M`-Bar Expansion, `1.0 bps` Notional CBF & Dual-GPU Retrain Complete)
 
 | | |
 |---|---|
