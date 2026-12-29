@@ -903,23 +903,26 @@ class P4Model(BaseV2Model):
         torch_device = torch.device(enforce_cpu_when_locked(device))
         self.network.to(torch_device)
         self.network.eval()
+        daily_np = scaled_raw["commodity_candles"]["daily"]
+        intra_np = scaled_raw["commodity_candles"]["intraday_30m"]
+        miss_np = scaled_raw["commodity_candles"]["commodity_missing_flag"]
+        chunks: list[np.ndarray] = []
         with torch.no_grad():
-            preds = self.network(
-                daily=torch.as_tensor(scaled_raw["commodity_candles"]["daily"], dtype=torch.float32, device=torch_device),
-                intraday_30m=torch.as_tensor(
-                    scaled_raw["commodity_candles"]["intraday_30m"], dtype=torch.float32, device=torch_device
-                ),
-                commodity_missing_flag=torch.as_tensor(
-                    scaled_raw["commodity_candles"]["commodity_missing_flag"], dtype=torch.float32, device=torch_device
-                ),
-                p1_value=torch.as_tensor(p1_val, dtype=torch.float32, device=torch_device),
-                p1_missing_flag=torch.as_tensor(p1_flag, dtype=torch.float32, device=torch_device),
-                p3_value=torch.as_tensor(p3_val, dtype=torch.float32, device=torch_device),
-                p3_missing_flag=torch.as_tensor(p3_flag, dtype=torch.float32, device=torch_device),
-                cond_raw=torch.as_tensor(cond_np, dtype=torch.float32, device=torch_device),
-                track_usage=track_usage,
-            )
-        out = preds.detach().cpu().numpy().astype(np.float32)
+            for s in range(0, bsz, 128):
+                e = min(bsz, s + 128)
+                p_chunk = self.network(
+                    daily=torch.as_tensor(daily_np[s:e], dtype=torch.float32, device=torch_device),
+                    intraday_30m=torch.as_tensor(intra_np[s:e], dtype=torch.float32, device=torch_device),
+                    commodity_missing_flag=torch.as_tensor(miss_np[s:e], dtype=torch.float32, device=torch_device),
+                    p1_value=torch.as_tensor(p1_val[s:e], dtype=torch.float32, device=torch_device),
+                    p1_missing_flag=torch.as_tensor(p1_flag[s:e], dtype=torch.float32, device=torch_device),
+                    p3_value=torch.as_tensor(p3_val[s:e], dtype=torch.float32, device=torch_device),
+                    p3_missing_flag=torch.as_tensor(p3_flag[s:e], dtype=torch.float32, device=torch_device),
+                    cond_raw=torch.as_tensor(cond_np[s:e], dtype=torch.float32, device=torch_device),
+                    track_usage=track_usage,
+                )
+                chunks.append(p_chunk.detach().cpu().numpy().astype(np.float32))
+        out = np.concatenate(chunks, axis=0) if chunks else np.empty((0, len(self.commodities)), dtype=np.float32)
         if not np.isfinite(out).all():
             raise RuntimeError("P4Network produced non-finite output values.")
         return out

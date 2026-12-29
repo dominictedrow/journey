@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "signed_by": null,
-  "signed_date": null,
-  "approved_mode": null,
+  "signed_by": "Dom",
+  "signed_date": "2026-12-28",
+  "approved_mode": "free_data",
   "gate_summary": {
     "ready_to_train_all_data": false,
     "ready_to_train_free_data": true,

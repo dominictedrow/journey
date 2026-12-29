@@ -1,0 +1,440 @@
+{
+  "verdict": "PASS",
+  "stage": "Wave 3 Stage 1",
+  "audited_scope": "N1 (News Filter)",
+  "auditor_compute_device": "cpu (CUDA_VISIBLE_DEVICES=\"\")",
+  "sealed_start": "2026-06-28T00:00:00Z",
+  "usable_end": "2026-06-11T20:00:00+00:00",
+  "sealed_data_opened": false,
+  "leak_findings": [],
+  "non_leak_observations": [
+    {
+      "id": "OBS-N1-01",
+      "severity": "INFO",
+      "file": "src/labels/build.py",
+      "lines": "80-137",
+      "summary": "Pre-2026-04-29 vs 2026 source domain shift explains 2019-2025 RMSE (0.0087..0.0253, IC 0.43..0.69) vs 2026 RMSE (0.3916, IC 0.1585) with zero leakage.",
+      "detail": "Under the approved free-data boundary (reports/data_gate.json), 2016-2025 labeled articles (~280/yr) consist purely of sec_edgar_8k (272/yr) and fed_fomc (8-10/yr), whose deterministic price-blind rubric targets take 3-7 discrete values per year (primarily 0.3225 for non-core S&P 500 8-Ks, 0.3720 for MAJOR_SP500_TICKERS 8-Ks, and 0.92-0.99 for FOMC). ModernBERT with include_symbols=True learns that rubric almost exactly OOF in wf_2019..wf_2025. In wf_2026 (trained_through=2025-12-16), 2,851/2,982 validation labels are free-form alpaca_news wire articles (starting 2026-04-29, spanning 44 target values in [0.14, 0.99]), an unseen source domain during wf_2026 training, causing zero-shot degradation to IC=0.1585 vs KeywordFilterBaseline IC=0.2261. Final live checkpoint models/wave3/N1 trains through usable_end=2026-06-11T20:00:00+00:00 (5,785 pre-sealed labels including alpaca_news + gdelt)."
+    }
+  ],
+  "code_audit": {
+    "target_file": "src/training/wave3_n1.py",
+    "require_data_gate_first": {
+      "run_vram_gate_cuda0": {
+        "line": 666,
+        "statement": "gate = require_data_gate(gate_path=gate_path)",
+        "passed": true
+      },
+      "run_stage1_n1": {
+        "line": 1095,
+        "statement": "gate = require_data_gate(gate_path=gate_path)",
+        "passed": true
+      }
+    },
+    "presealed_duckdb_filters": {
+      "articles_query_line": 808,
+      "articles_predicate": "WHERE known_time < TIMESTAMPTZ '2026-06-28T00:00:00Z'",
+      "labels_query_line": 816,
+      "labels_predicate": "WHERE label_name = ? AND label_end_time < TIMESTAMPTZ '2026-06-28T00:00:00Z' AND run_time < TIMESTAMPTZ '2026-06-28T00:00:00Z'",
+      "post_load_assertions_lines": "832-835",
+      "zero_sealed_rows_read": true
+    },
+    "walk_forward_fold_causality": {
+      "n_folds": 8,
+      "folds": [
+        "wf_2019",
+        "wf_2020",
+        "wf_2021",
+        "wf_2022",
+        "wf_2023",
+        "wf_2024",
+        "wf_2025",
+        "wf_2026"
+      ],
+      "train_filter": "label_end_time <= fold.train_end and article.known_time <= label.run_time",
+      "val_filter": "fold.val_start <= article.known_time <= fold.val_end",
+      "min_xnys_sessions_across_all_folds": 10,
+      "article_id_overlap_across_all_folds": 0,
+      "exact_body_overlap_across_all_folds": 0,
+      "norm_body_overlap_across_all_folds": 0,
+      "exact_headline_body_pair_overlap_across_all_folds": 0,
+      "near_dup_body_4gram_jaccard_ge_090_across_all_folds": 0,
+      "near_dup_body_4gram_jaccard_ge_080_across_all_folds": 1,
+      "near_dup_ge_080_note": "Single pair (Jaccard=0.8320 in wf_2020) is two distinct consecutive Federal Reserve FOMC statements (fed_fomc:monetary20191211a on 2019-12-11 vs fed_fomc:monetary20200129a on 2020-01-29); max SEC 8-K body 4-gram Jaccard across all folds is 0.6596.",
+      "per_fold_disjointness": [
+        {
+          "fold_id": "wf_2019",
+          "train_end": "2018-12-14T21:18:10+00:00",
+          "val_start": "2019-01-03T13:30:42+00:00",
+          "val_end": "2019-12-23T17:48:42+00:00",
+          "min_xnys_purge_sessions": 11,
+          "n_train_labeled": 829,
+          "n_val_labeled": 281,
+          "n_val_all_articles": 8772,
+          "article_id_overlap_all": 0,
+          "article_id_overlap_labeled": 0,
+          "exact_headline_overlap_val_labeled": 62,
+          "exact_body_overlap_val_labeled": 0,
+          "exact_body_overlap_val_all": 0,
+          "exact_hl_body_pair_overlap_val_all": 0,
+          "near_dup_4gram_jaccard_ge_090": 0,
+          "max_body_4gram_jaccard": 0.6512
+        },
+        {
+          "fold_id": "wf_2020",
+          "train_end": "2019-12-16T12:46:26+00:00",
+          "val_start": "2020-01-02T14:01:03+00:00",
+          "val_end": "2020-12-16T21:43:52+00:00",
+          "min_xnys_purge_sessions": 10,
+          "n_train_labeled": 1115,
+          "n_val_labeled": 282,
+          "n_val_all_articles": 9554,
+          "article_id_overlap_all": 0,
+          "article_id_overlap_labeled": 0,
+          "exact_headline_overlap_val_labeled": 46,
+          "exact_body_overlap_val_labeled": 0,
+          "exact_body_overlap_val_all": 0,
+          "exact_hl_body_pair_overlap_val_all": 0,
+          "near_dup_4gram_jaccard_ge_090": 0,
+          "max_body_4gram_jaccard": 0.832
+        },
+        {
+          "fold_id": "wf_2021",
+          "train_end": "2020-12-16T21:43:52+00:00",
+          "val_start": "2021-01-05T13:30:47+00:00",
+          "val_end": "2021-12-30T21:15:36+00:00",
+          "min_xnys_purge_sessions": 11,
+          "n_train_labeled": 1402,
+          "n_val_labeled": 280,
+          "n_val_all_articles": 8789,
+          "article_id_overlap_all": 0,
+          "article_id_overlap_labeled": 0,
+          "exact_headline_overlap_val_labeled": 63,
+          "exact_body_overlap_val_labeled": 0,
+          "exact_body_overlap_val_all": 0,
+          "exact_hl_body_pair_overlap_val_all": 0,
+          "near_dup_4gram_jaccard_ge_090": 0,
+          "max_body_4gram_jaccard": 0.6552
+        },
+        {
+          "fold_id": "wf_2022",
+          "train_end": "2021-12-17T21:15:38+00:00",
+          "val_start": "2022-01-05T22:24:12+00:00",
+          "val_end": "2022-12-23T21:13:15+00:00",
+          "min_xnys_purge_sessions": 11,
+          "n_train_labeled": 1678,
+          "n_val_labeled": 280,
+          "n_val_all_articles": 7998,
+          "article_id_overlap_all": 0,
+          "article_id_overlap_labeled": 0,
+          "exact_headline_overlap_val_labeled": 84,
+          "exact_body_overlap_val_labeled": 0,
+          "exact_body_overlap_val_all": 0,
+          "exact_hl_body_pair_overlap_val_all": 0,
+          "near_dup_4gram_jaccard_ge_090": 0,
+          "max_body_4gram_jaccard": 0.6104
+        },
+        {
+          "fold_id": "wf_2023",
+          "train_end": "2022-12-14T22:08:53+00:00",
+          "val_start": "2023-01-05T13:27:03+00:00",
+          "val_end": "2023-12-29T20:49:37+00:00",
+          "min_xnys_purge_sessions": 13,
+          "n_train_labeled": 1959,
+          "n_val_labeled": 280,
+          "n_val_all_articles": 8044,
+          "article_id_overlap_all": 0,
+          "article_id_overlap_labeled": 0,
+          "exact_headline_overlap_val_labeled": 83,
+          "exact_body_overlap_val_labeled": 0,
+          "exact_body_overlap_val_all": 0,
+          "exact_hl_body_pair_overlap_val_all": 0,
+          "near_dup_4gram_jaccard_ge_090": 0,
+          "max_body_4gram_jaccard": 0.6386
+        },
+        {
+          "fold_id": "wf_2024",
+          "train_end": "2023-12-14T02:34:27+00:00",
+          "val_start": "2024-01-04T22:15:14+00:00",
+          "val_end": "2024-12-31T12:48:51+00:00",
+          "min_xnys_purge_sessions": 13,
+          "n_train_labeled": 2240,
+          "n_val_labeled": 280,
+          "n_val_all_articles": 8092,
+          "article_id_overlap_all": 0,
+          "article_id_overlap_labeled": 0,
+          "exact_headline_overlap_val_labeled": 95,
+          "exact_body_overlap_val_labeled": 0,
+          "exact_body_overlap_val_all": 0,
+          "exact_hl_body_pair_overlap_val_all": 0,
+          "near_dup_4gram_jaccard_ge_090": 0,
+          "max_body_4gram_jaccard": 0.6386
+        },
+        {
+          "fold_id": "wf_2025",
+          "train_end": "2024-12-16T11:58:34+00:00",
+          "val_start": "2025-01-02T11:08:14+00:00",
+          "val_end": "2025-12-30T11:03:09+00:00",
+          "min_xnys_purge_sessions": 10,
+          "n_train_labeled": 2514,
+          "n_val_labeled": 280,
+          "n_val_all_articles": 8195,
+          "article_id_overlap_all": 0,
+          "article_id_overlap_labeled": 0,
+          "exact_headline_overlap_val_labeled": 97,
+          "exact_body_overlap_val_labeled": 0,
+          "exact_body_overlap_val_all": 0,
+          "exact_hl_body_pair_overlap_val_all": 0,
+          "near_dup_4gram_jaccard_ge_090": 0,
+          "max_body_4gram_jaccard": 0.625
+        },
+        {
+          "fold_id": "wf_2026",
+          "train_end": "2025-12-16T13:00:22+00:00",
+          "val_start": "2026-01-05T11:00:51+00:00",
+          "val_end": "2026-06-10T20:54:23+00:00",
+          "min_xnys_purge_sessions": 11,
+          "n_train_labeled": 2795,
+          "n_val_labeled": 2982,
+          "n_val_all_articles": 87055,
+          "article_id_overlap_all": 0,
+          "article_id_overlap_labeled": 0,
+          "exact_headline_overlap_val_labeled": 60,
+          "exact_body_overlap_val_labeled": 0,
+          "exact_body_overlap_val_all": 0,
+          "exact_hl_body_pair_overlap_val_all": 0,
+          "near_dup_4gram_jaccard_ge_090": 0,
+          "max_body_4gram_jaccard": 0.6596
+        }
+      ]
+    }
+  },
+  "models": {
+    "N1": {
+      "decision": "KEEP",
+      "baseline_comparator": "n1_keyword_filter (data/scores/baselines/N1_baseline_oof.parquet)",
+      "primary_metric": "spearman_ic",
+      "oof_parquet": "data/scores/oof/N1_oof.parquet",
+      "live_checkpoint_dir": "models/wave3/N1",
+      "fold_checkpoints_dir": "models/wave3_folds/N1",
+      "oof_validation": {
+        "validate_oof_scores_passed": true,
+        "oof_rows": 146499,
+        "unique_asset_ids": 146499,
+        "duplicate_score_keys": 0,
+        "duplicate_asset_ids": 0,
+        "min_run_time": "2019-01-03T13:30:42+00:00",
+        "max_run_time": "2026-06-10T20:54:23+00:00",
+        "max_trained_through": "2025-12-16T13:00:22+00:00",
+        "sealed_run_time_rows": 0,
+        "sealed_trained_through_rows": 0,
+        "exceeds_usable_end_rows": 0,
+        "min_value": 0.299105,
+        "max_value": 0.979036,
+        "all_values_in_0_1": true,
+        "nan_count": 0,
+        "inf_count": 0,
+        "min_xnys_sessions": 10
+      },
+      "checkpoint_validation": {
+        "live_trained_through": "2026-06-11T20:00:00+00:00",
+        "live_strictly_pre_sealed": true,
+        "live_matches_usable_end": true,
+        "cpu_reload_and_predict_passed": true,
+        "live_rejects_retroactive_run_time": true,
+        "all_8_fold_checkpoints_verified": true
+      },
+      "shuffled_label_null_check": {
+        "n_eval_rows": 4945,
+        "seeds": [
+          42,
+          101,
+          202,
+          303,
+          404
+        ],
+        "overall_spearman_ic_per_seed": [
+          -0.020692,
+          -0.011711,
+          0.005264,
+          0.013632,
+          -0.000496
+        ],
+        "overall_mean_spearman_ic": -0.002801,
+        "overall_max_abs_spearman_ic": 0.020692,
+        "per_year_5seed_mean_ic": {
+          "2019": 0.017622,
+          "2020": 0.03041,
+          "2021": 0.056738,
+          "2022": 0.007723,
+          "2023": 0.031166,
+          "2024": -0.01462,
+          "2025": 0.064308,
+          "2026": -0.006615
+        },
+        "collapsed_near_zero": true
+      },
+      "overall_metrics": {
+        "n_samples": 4945,
+        "N1": {
+          "spearman_ic": 0.358523,
+          "rmse": 0.304278,
+          "mae": 0.212074,
+          "r2": -3.296083
+        },
+        "baseline": {
+          "spearman_ic": 0.115405,
+          "rmse": 0.333624,
+          "mae": 0.290273,
+          "r2": -4.164702
+        }
+      },
+      "keep_decisions": {
+        "spearman_ic": {
+          "decision": "KEEP",
+          "beats_baseline_majority": true,
+          "leak_alarm": false,
+          "years_compared": 8,
+          "years_model_won": 7,
+          "years_baseline_won": 1,
+          "years_tied": 0,
+          "reason": "Model beat baseline on 'spearman_ic' in 7/8 years (ties=0, losses=1)."
+        },
+        "rmse": {
+          "decision": "KEEP",
+          "beats_baseline_majority": true,
+          "leak_alarm": false,
+          "years_compared": 8,
+          "years_model_won": 7,
+          "years_baseline_won": 1,
+          "years_tied": 0,
+          "reason": "Model beat baseline on 'rmse' in 7/8 years (ties=0, losses=1)."
+        },
+        "mae": {
+          "decision": "KEEP",
+          "beats_baseline_majority": true,
+          "leak_alarm": false,
+          "years_compared": 8,
+          "years_model_won": 7,
+          "years_baseline_won": 1,
+          "years_tied": 0,
+          "reason": "Model beat baseline on 'mae' in 7/8 years (ties=0, losses=1)."
+        }
+      },
+      "yearly_comparison": [
+        {
+          "year": 2019,
+          "n_samples": 281,
+          "n1_spearman_ic": 0.433826,
+          "baseline_spearman_ic": 0.046135,
+          "delta_spearman_ic": 0.387691,
+          "ic_winner": "N1",
+          "n1_rmse": 0.019119,
+          "baseline_rmse": 0.269063,
+          "delta_rmse": -0.249944,
+          "rmse_winner": "N1",
+          "n1_mae": 0.012073,
+          "baseline_mae": 0.228144
+        },
+        {
+          "year": 2020,
+          "n_samples": 282,
+          "n1_spearman_ic": 0.516467,
+          "baseline_spearman_ic": 0.103283,
+          "delta_spearman_ic": 0.413184,
+          "ic_winner": "N1",
+          "n1_rmse": 0.019943,
+          "baseline_rmse": 0.262634,
+          "delta_rmse": -0.242692,
+          "rmse_winner": "N1",
+          "n1_mae": 0.011056,
+          "baseline_mae": 0.221867
+        },
+        {
+          "year": 2021,
+          "n_samples": 280,
+          "n1_spearman_ic": 0.591492,
+          "baseline_spearman_ic": 0.09874,
+          "delta_spearman_ic": 0.492752,
+          "ic_winner": "N1",
+          "n1_rmse": 0.014921,
+          "baseline_rmse": 0.280956,
+          "delta_rmse": -0.266036,
+          "rmse_winner": "N1",
+          "n1_mae": 0.010468,
+          "baseline_mae": 0.238546
+        },
+        {
+          "year": 2022,
+          "n_samples": 280,
+          "n1_spearman_ic": 0.691743,
+          "baseline_spearman_ic": 0.149848,
+          "delta_spearman_ic": 0.541895,
+          "ic_winner": "N1",
+          "n1_rmse": 0.014359,
+          "baseline_rmse": 0.25951,
+          "delta_rmse": -0.245151,
+          "rmse_winner": "N1",
+          "n1_mae": 0.009291,
+          "baseline_mae": 0.214634
+        },
+        {
+          "year": 2023,
+          "n_samples": 280,
+          "n1_spearman_ic": 0.625429,
+          "baseline_spearman_ic": 0.117801,
+          "delta_spearman_ic": 0.507628,
+          "ic_winner": "N1",
+          "n1_rmse": 0.025271,
+          "baseline_rmse": 0.281279,
+          "delta_rmse": -0.256009,
+          "rmse_winner": "N1",
+          "n1_mae": 0.008675,
+          "baseline_mae": 0.237541
+        },
+        {
+          "year": 2024,
+          "n_samples": 280,
+          "n1_spearman_ic": 0.629034,
+          "baseline_spearman_ic": 0.222034,
+          "delta_spearman_ic": 0.407,
+          "ic_winner": "N1",
+          "n1_rmse": 0.008689,
+          "baseline_rmse": 0.255778,
+          "delta_rmse": -0.247089,
+          "rmse_winner": "N1",
+          "n1_mae": 0.004629,
+          "baseline_mae": 0.212216
+        },
+        {
+          "year": 2025,
+          "n_samples": 280,
+          "n1_spearman_ic": 0.64698,
+          "baseline_spearman_ic": 0.120338,
+          "delta_spearman_ic": 0.526642,
+          "ic_winner": "N1",
+          "n1_rmse": 0.0088,
+          "baseline_rmse": 0.253736,
+          "delta_rmse": -0.244936,
+          "rmse_winner": "N1",
+          "n1_mae": 0.005662,
+          "baseline_mae": 0.20907
+        },
+        {
+          "year": 2026,
+          "n_samples": 2982,
+          "n1_spearman_ic": 0.158511,
+          "baseline_spearman_ic": 0.226069,
+          "delta_spearman_ic": -0.067558,
+          "ic_winner": "baseline",
+          "n1_rmse": 0.391594,
+          "baseline_rmse": 0.371318,
+          "delta_rmse": 0.020275,
+          "rmse_winner": "baseline",
+          "n1_mae": 0.34586,
+          "baseline_mae": 0.334461
+        }
+      ]
+    }
+  }
+}

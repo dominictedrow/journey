@@ -202,26 +202,54 @@ def extract_o1_score_arrays(
             if sub.empty:
                 continue
             validate_scores(sub, enforce_oof_gap=enforce_oof_gap, allow_live=allow_live)
-            for i in range(batch_size):
-                cand = sub if run_times is None else sub.loc[sub["run_time"] <= run_times[i]]
-                if cand.empty:
+            q_ns = (
+                pd.to_datetime(pd.Index(run_times), utc=True).astype("int64").to_numpy()
+                if run_times is not None
+                else None
+            )
+
+            for out_name in expected_outputs:
+                s_idx = slot_index[(model_id, out_name)]
+                c_out = sub.loc[sub["output_name"] == out_name]
+                if c_out.empty:
                     continue
-                for out_name in expected_outputs:
-                    s_idx = slot_index[(model_id, out_name)]
-                    c_out = cand.loc[cand["output_name"] == out_name]
-                    if c_out.empty:
+
+                def _build_rt_lookup(df_slice: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                    v_num = df_slice["value"].to_numpy(dtype=np.float64)
+                    m_num = df_slice["missing_flag"].to_numpy(dtype=np.int64)
+                    ok = (m_num == 0) & np.isfinite(v_num)
+                    tmp = pd.DataFrame(
+                        {
+                            "rt_ns": pd.to_datetime(df_slice["run_time"], utc=True).astype("int64").to_numpy(),
+                            "v": np.where(ok, v_num, 0.0),
+                            "cnt": ok.astype(np.int64),
+                        }
+                    )
+                    agg = tmp.groupby("rt_ns", sort=True).sum()
+                    rt_u = agg.index.to_numpy(dtype=np.int64)
+                    cnt_u = agg["cnt"].to_numpy(dtype=np.int64)
+                    mean_u = np.where(cnt_u > 0, agg["v"].to_numpy(dtype=np.float64) / np.maximum(cnt_u, 1), 0.0)
+                    return rt_u, mean_u.astype(np.float32), (cnt_u > 0)
+
+                g_rt, g_val, g_ok = _build_rt_lookup(c_out)
+                by_asset: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+                if model_id in O1_ASSET_SPECIFIC_MODELS and asset_ids is not None:
+                    want_aids = set(asset_ids)
+                    c_rel = c_out.loc[c_out["asset_id"].isin(want_aids)]
+                    for aid_k, grp_a in c_rel.groupby("asset_id", sort=False):
+                        by_asset[str(aid_k)] = _build_rt_lookup(grp_a)
+
+                for i in range(batch_size):
+                    rt_u, mean_u, ok_u = g_rt, g_val, g_ok
+                    if by_asset and asset_ids is not None and asset_ids[i] in by_asset:
+                        a_rt, a_val, a_ok = by_asset[asset_ids[i]]
+                        if q_ns is None or (a_rt.size > 0 and a_rt[0] <= q_ns[i]):
+                            rt_u, mean_u, ok_u = a_rt, a_val, a_ok
+                    if rt_u.size == 0:
                         continue
-                    if model_id in O1_ASSET_SPECIFIC_MODELS and asset_ids is not None:
-                        c_asset = c_out.loc[c_out["asset_id"] == asset_ids[i]]
-                        if not c_asset.empty:
-                            c_out = c_asset
-                    latest_rt = c_out["run_time"].max()
-                    c_latest = c_out.loc[c_out["run_time"] == latest_rt]
-                    valid_rows = c_latest.loc[
-                        (c_latest["missing_flag"] == 0) & np.isfinite(c_latest["value"].to_numpy(dtype=float))
-                    ]
-                    if not valid_rows.empty:
-                        vals[i, s_idx] = np.float32(valid_rows["value"].astype(float).mean())
+                    pos = (rt_u.size - 1) if q_ns is None else (int(np.searchsorted(rt_u, q_ns[i], side="right")) - 1)
+                    if pos >= 0 and bool(ok_u[pos]):
+                        vals[i, s_idx] = mean_u[pos]
                         flags[i, s_idx] = 0.0
             continue
 
@@ -316,11 +344,20 @@ def normalize_o1_candles_input(
             asset_ids = inferred
         n_items = len(asset_ids)
         rt_list = run_times if len(run_times) == n_items else [run_times[0]] * n_items
+        by_aid: dict[str, pd.DataFrame] = {}
+        if not candles_input.empty:
+            fmap_vals = set((fields or {"open": "open_1d", "high": "high_1d", "low": "low_1d", "close": "close_1d", "volume": "volume_1d"}).values())
+            rel_c = candles_input.loc[
+                candles_input["asset_id"].isin(set(asset_ids)) & candles_input["field"].isin(fmap_vals)
+            ]
+            for aid_k, grp_c in rel_c.groupby("asset_id", sort=False):
+                by_aid[str(aid_k)] = grp_c.sort_values("known_time", kind="mergesort").reset_index(drop=True)
+        empty_c = candles_input.iloc[:0]
         seq_list: list[np.ndarray] = []
         mask_list: list[np.ndarray] = []
         for aid, rt in zip(asset_ids, rt_list):
             arr, m = extract_o1_candle_array_for_asset(
-                candles_input,
+                by_aid.get(str(aid), empty_c),
                 asset_id=aid,
                 run_time=rt,
                 max_seq_len=max_seq_len,

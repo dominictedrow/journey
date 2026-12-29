@@ -586,13 +586,19 @@ class O1Model(BaseV2Model):
         ohlcv_s = self.scaler.transform(ohlcv_raw, vmask) if self.scaler is not None else ohlcv_raw
         torch_device = torch.device(safe_device)
         self.network.to(torch_device).eval()
+        logit_chunks: list[torch.Tensor] = []
+        n_tot = ohlcv_s.shape[0]
         with torch.no_grad():
-            logits, _, _ = self.network(
-                ohlcv=torch.from_numpy(ohlcv_s).to(torch_device),
-                valid_mask=torch.from_numpy(vmask).to(torch_device),
-                score_values=torch.from_numpy(sv).to(torch_device),
-                score_flags=torch.from_numpy(sf).to(torch_device),
-            )
+            for s in range(0, n_tot, 128):
+                e = min(n_tot, s + 128)
+                l_chunk, _, _ = self.network(
+                    ohlcv=torch.from_numpy(ohlcv_s[s:e]).to(torch_device),
+                    valid_mask=torch.from_numpy(vmask[s:e]).to(torch_device),
+                    score_values=torch.from_numpy(sv[s:e]).to(torch_device),
+                    score_flags=torch.from_numpy(sf[s:e]).to(torch_device),
+                )
+                logit_chunks.append(l_chunk)
+        logits = torch.cat(logit_chunks, dim=0) if logit_chunks else torch.empty((0, 3), device=torch_device)
         logits_v = logits[torch.from_numpy(valid).to(torch_device)]
         y_v = torch.from_numpy(targets_np[valid]).to(torch_device)
 
@@ -620,14 +626,19 @@ class O1Model(BaseV2Model):
         safe_device = enforce_cpu_when_locked(device)
         torch_device = torch.device(safe_device)
         self.network.to(torch_device).eval()
+        prob_chunks: list[np.ndarray] = []
+        n_tot = ohlcv_scaled.shape[0]
         with torch.no_grad():
-            logits, _, _ = self.network(
-                ohlcv=torch.from_numpy(ohlcv_scaled).to(torch_device),
-                valid_mask=torch.from_numpy(vmask).to(torch_device),
-                score_values=torch.from_numpy(sv).to(torch_device),
-                score_flags=torch.from_numpy(sf).to(torch_device),
-            )
-            probs = self.network.predict_probs(logits).cpu().numpy().astype(np.float64)
+            for s in range(0, n_tot, 128):
+                e = min(n_tot, s + 128)
+                l_chunk, _, _ = self.network(
+                    ohlcv=torch.from_numpy(ohlcv_scaled[s:e]).to(torch_device),
+                    valid_mask=torch.from_numpy(vmask[s:e]).to(torch_device),
+                    score_values=torch.from_numpy(sv[s:e]).to(torch_device),
+                    score_flags=torch.from_numpy(sf[s:e]).to(torch_device),
+                )
+                prob_chunks.append(self.network.predict_probs(l_chunk).cpu().numpy().astype(np.float64))
+        probs = np.concatenate(prob_chunks, axis=0) if prob_chunks else np.empty((0, 3), dtype=np.float64)
         probs = np.nan_to_num(probs, nan=1.0 / 3.0, posinf=1.0, neginf=0.0)
         probs = np.clip(probs, 0.0, 1.0)
         row_sums = probs.sum(axis=-1, keepdims=True)

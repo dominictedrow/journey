@@ -951,28 +951,29 @@ class P5Model(BaseV2Model):
         torch_device = torch.device(enforce_cpu_when_locked(device))
         self.network.to(torch_device)
         self.network.eval()
+        daily_np = scaled_raw["fat_cap_candles"]["daily"]
+        intra_np = scaled_raw["fat_cap_candles"]["intraday_30m"]
+        miss_np = scaled_raw["fat_cap_candles"]["stock_missing_flag"]
+        chunks: list[np.ndarray] = []
         with torch.no_grad():
-            preds = self.network(
-                daily=torch.as_tensor(
-                    scaled_raw["fat_cap_candles"]["daily"], dtype=torch.float32, device=torch_device
-                ),
-                intraday_30m=torch.as_tensor(
-                    scaled_raw["fat_cap_candles"]["intraday_30m"], dtype=torch.float32, device=torch_device
-                ),
-                stock_missing_flag=torch.as_tensor(
-                    scaled_raw["fat_cap_candles"]["stock_missing_flag"], dtype=torch.float32, device=torch_device
-                ),
-                p1_value=torch.as_tensor(p1_val, dtype=torch.float32, device=torch_device),
-                p1_missing_flag=torch.as_tensor(p1_flag, dtype=torch.float32, device=torch_device),
-                p2_value=torch.as_tensor(p2_val, dtype=torch.float32, device=torch_device),
-                p2_missing_flag=torch.as_tensor(p2_flag, dtype=torch.float32, device=torch_device),
-                p2_summary_value=torch.as_tensor(p2_sv, dtype=torch.float32, device=torch_device),
-                p2_summary_missing_flag=torch.as_tensor(p2_sf, dtype=torch.float32, device=torch_device),
-                p4_value=torch.as_tensor(p4_val, dtype=torch.float32, device=torch_device),
-                p4_missing_flag=torch.as_tensor(p4_flag, dtype=torch.float32, device=torch_device),
-                cond_raw=torch.as_tensor(cond_np, dtype=torch.float32, device=torch_device),
-            )
-        out = preds.detach().cpu().numpy().astype(np.float32)
+            for s in range(0, bsz, 128):
+                e = min(bsz, s + 128)
+                p_chunk = self.network(
+                    daily=torch.as_tensor(daily_np[s:e], dtype=torch.float32, device=torch_device),
+                    intraday_30m=torch.as_tensor(intra_np[s:e], dtype=torch.float32, device=torch_device),
+                    stock_missing_flag=torch.as_tensor(miss_np[s:e], dtype=torch.float32, device=torch_device),
+                    p1_value=torch.as_tensor(p1_val[s:e], dtype=torch.float32, device=torch_device),
+                    p1_missing_flag=torch.as_tensor(p1_flag[s:e], dtype=torch.float32, device=torch_device),
+                    p2_value=torch.as_tensor(p2_val[s:e], dtype=torch.float32, device=torch_device),
+                    p2_missing_flag=torch.as_tensor(p2_flag[s:e], dtype=torch.float32, device=torch_device),
+                    p2_summary_value=torch.as_tensor(p2_sv[s:e], dtype=torch.float32, device=torch_device),
+                    p2_summary_missing_flag=torch.as_tensor(p2_sf[s:e], dtype=torch.float32, device=torch_device),
+                    p4_value=torch.as_tensor(p4_val[s:e], dtype=torch.float32, device=torch_device),
+                    p4_missing_flag=torch.as_tensor(p4_flag[s:e], dtype=torch.float32, device=torch_device),
+                    cond_raw=torch.as_tensor(cond_np[s:e], dtype=torch.float32, device=torch_device),
+                )
+                chunks.append(p_chunk.detach().cpu().numpy().astype(np.float32))
+        out = np.concatenate(chunks, axis=0) if chunks else np.empty((0, len(self.fat_caps)), dtype=np.float32)
         if not np.isfinite(out).all():
             raise RuntimeError("P5Network produced non-finite output values.")
         return out

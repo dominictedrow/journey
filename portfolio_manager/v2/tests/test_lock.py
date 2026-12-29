@@ -12,8 +12,10 @@ from src.lock import (
     DataGateLockedError,
     enforce_cpu_when_locked,
     is_gate_signed,
+    load_data_gate,
     require_data_gate,
 )
+from src.paths import DATA_GATE_PATH
 
 
 def _make_gate(all_pass: bool = True, signed_by: str | None = "Dom", signed_date: str | None = "2026-12-27") -> dict:
@@ -73,3 +75,11 @@ def test_gpu_blocked_while_gate_unsigned(tmp_path: Path) -> None:
     assert enforce_cpu_when_locked("cpu", p) == "cpu"
     with pytest.raises(DataGateLockedError):
         enforce_cpu_when_locked("cuda", p)
+
+
+def test_live_repo_data_gate_file_schema_valid() -> None:
+    gate = load_data_gate(DATA_GATE_PATH)
+    assert isinstance(gate.get("datasets"), dict)
+    for ds in REQUIRED_DATASETS:
+        assert ds in gate["datasets"]
+        assert str(gate["datasets"][ds].get("status", "")).upper() == "PASS"

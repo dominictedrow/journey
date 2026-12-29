@@ -833,6 +833,178 @@ class O3DiffusionModel(BaseV2Model):
         validate_scores(df, enforce_oof_gap=True, allow_live=is_live)
         return paths, df
 
+    def predict_paths_and_scores_batch(
+        self,
+        *,
+        run_time: pd.Timestamp,
+        arrs: dict[str, Any],
+        fold_id: str = "live",
+        trained_through: pd.Timestamp | None = None,
+        n_paths: int | None = None,
+        ddim_steps: int | None = None,
+        eta: float | None = None,
+        guidance_scale: float | None = None,
+        seed: int | None = None,
+    ) -> tuple[list[np.ndarray], pd.DataFrame]:
+        """Batched DDIM sampling across homogenous-horizon assets at `run_time` (bit-identical to single calls)."""
+        rt = _to_utc_ts(run_time)
+        is_live = str(fold_id).lower() == "live"
+        tt = (
+            _to_utc_ts(trained_through)
+            if trained_through is not None
+            else (self.trained_through if self.trained_through is not None else rt)
+        )
+        bsz = int(arrs["batch_size"])
+        if bsz == 0:
+            return [], pd.DataFrame(columns=list(SCORES_COLUMNS))
+
+        diff_cfg = self.config["diffusion"]
+        m_paths = int(n_paths if n_paths is not None else diff_cfg.get("default_n_paths", 100))
+        steps_ddim = int(ddim_steps if ddim_steps is not None else diff_cfg.get("default_ddim_steps", 25))
+        eff_eta = float(eta if eta is not None else diff_cfg.get("default_eta", 0.0))
+        eff_gs = float(guidance_scale if guidance_scale is not None else diff_cfg.get("default_guidance_scale", 1.0))
+        eff_seed = int(seed if seed is not None else self.config.get("training", {}).get("seed", 42))
+
+        resolved_type = infer_asset_type(arrs["asset_ids"][0], arrs["asset_types"][0])
+        is_crypto = resolved_type == "crypto"
+        horizon_steps = horizon_steps_for_type(resolved_type, self.config)
+
+        dev = next(self.denoiser.parameters()).device
+        self.denoiser.eval()
+        bars_per_session = int(self.config["horizons"]["equity_bars_per_session"])
+        bars_per_day = int(self.config["horizons"]["crypto_bars_per_day"])
+        ov_mask_np = build_overnight_mask(horizon_steps, resolved_type, bars_per_session=bars_per_session)
+        sf_np = build_structural_features(
+            horizon_steps,
+            resolved_type,
+            bars_per_session=bars_per_session,
+            bars_per_day=bars_per_day,
+        )
+        lm_np = np.zeros((2, horizon_steps), dtype=np.float32)
+        if is_crypto:
+            lm_np[0, :] = 1.0
+        else:
+            lm_np[0, :] = 1.0 - ov_mask_np
+            lm_np[1, :] = ov_mask_np
+        vs_np = np.ones((horizon_steps,), dtype=np.float32)
+
+        scaler = self.scaler if self.scaler is not None else O3ScalerState()
+        daily_np = scaler.transform_daily(arrs["daily"])
+        intra_np = scaler.transform_intraday(arrs["intraday"])
+        ob_np = scaler.transform_ob(arrs["ob_features"])
+        tot = bsz * m_paths
+
+        with torch.no_grad():
+            cond_b = self.denoiser.encode_condition(
+                {
+                    "upstream_values": torch.from_numpy(arrs["upstream_values"]).to(dev),
+                    "upstream_flags": torch.from_numpy(arrs["upstream_flags"]).to(dev),
+                    "daily": torch.from_numpy(daily_np).to(dev),
+                    "intraday": torch.from_numpy(intra_np).to(dev),
+                    "ob_features": torch.from_numpy(ob_np).to(dev),
+                    "candles_missing": torch.from_numpy(arrs["candles_missing"]).to(dev),
+                    "is_crypto": torch.from_numpy(arrs["is_crypto"]).to(dev),
+                    "causal_daily_vol": torch.from_numpy(arrs["causal_daily_vol"]).to(dev),
+                }
+            )
+            cond_exp = cond_b.repeat_interleave(m_paths, dim=0)
+            null_exp = self.denoiser.cond_encoder.null_cond_emb.unsqueeze(0).expand(tot, -1)
+            sf_t = torch.from_numpy(sf_np).to(dev).unsqueeze(0).expand(tot, -1, -1)
+            lm_t = torch.from_numpy(lm_np).to(dev).unsqueeze(0).expand(tot, -1, -1)
+            vs_t = torch.from_numpy(vs_np).to(dev).unsqueeze(0).expand(tot, -1)
+
+            gens = [torch.Generator(device="cpu").manual_seed(eff_seed) for _ in range(bsz)]
+            x_init = torch.cat(
+                [torch.randn((m_paths, 2, horizon_steps), generator=g) for g in gens],
+                dim=0,
+            ).to(dev)
+            x = x_init * lm_t
+
+            n_steps = max(1, min(steps_ddim, self.num_timesteps))
+            step_seq = np.linspace(self.num_timesteps - 1, 0, n_steps, dtype=int).tolist()
+            alphas_bar = self._alphas_cumprod.to(dev)
+
+            for i, t_idx in enumerate(step_seq):
+                t_tensor = torch.full((tot,), int(t_idx), dtype=torch.long, device=dev)
+                eps_cond = self.denoiser(x, t_tensor, sf_t, vs_t, lm_t, cond_exp)
+                if abs(eff_gs - 1.0) > 1e-6:
+                    eps_uncond = self.denoiser(x, t_tensor, sf_t, vs_t, lm_t, null_exp)
+                    eps_hat = eps_uncond + eff_gs * (eps_cond - eps_uncond)
+                else:
+                    eps_hat = eps_cond
+
+                ab_t = alphas_bar[t_idx]
+                ab_prev = alphas_bar[step_seq[i + 1]] if (i + 1 < len(step_seq)) else torch.tensor(1.0, device=dev)
+                sqrt_ab_t = torch.sqrt(ab_t)
+                sqrt_1m_ab_t = torch.sqrt((1.0 - ab_t).clamp(min=1e-12))
+
+                x0_pred = ((x - sqrt_1m_ab_t * eps_hat) / sqrt_ab_t.clamp(min=1e-6)).clamp(-10.0, 10.0)
+                if i + 1 < len(step_seq):
+                    sigma = (
+                        eff_eta
+                        * torch.sqrt(
+                            ((1.0 - ab_prev) / (1.0 - ab_t).clamp(min=1e-12)).clamp(min=0.0)
+                            * (1.0 - ab_t / ab_prev.clamp(min=1e-12)).clamp(min=0.0)
+                        )
+                    )
+                    dir_coeff = torch.sqrt((1.0 - ab_prev - sigma ** 2).clamp(min=0.0))
+                    if eff_eta > 0.0:
+                        noise = (
+                            torch.cat(
+                                [torch.randn((m_paths, 2, horizon_steps), generator=g) for g in gens],
+                                dim=0,
+                            ).to(dev)
+                            * lm_t
+                        )
+                    else:
+                        noise = 0.0
+                    x = torch.sqrt(ab_prev) * x0_pred + dir_coeff * eps_hat + sigma * noise
+                else:
+                    x = x0_pred
+                x = x * lm_t
+
+        z_all = x.detach().cpu().numpy().reshape(bsz, m_paths, 2, horizon_steps)
+        max_abs_ret = float(self.config["inputs"].get("max_abs_step_log_return", 0.35))
+        paths_out: list[np.ndarray] = []
+        rows: list[dict[str, Any]] = []
+        for b in range(bsz):
+            aid = str(arrs["asset_ids"][b])
+            p0 = float(arrs["anchor_price"][b])
+            if not math.isfinite(p0) or p0 <= 0.0:
+                p0 = 1.0
+            step_rets = scaler.denormalize_trajectory(
+                z_all[b],
+                overnight_mask=ov_mask_np,
+                is_crypto=is_crypto,
+                step_vol_scale=float(arrs["step_vol_scales"][b]),
+                max_abs_log_ret=max_abs_ret,
+            )
+            cum_log_ret = np.clip(np.cumsum(step_rets, axis=-1), -10.0, 10.0)
+            p_b = (p0 * np.exp(cum_log_ret)).astype(np.float64)
+            paths_out.append(p_b)
+            term_ret = (p_b[:, -1] / p0) - 1.0
+            p10, p50, p90 = np.percentile(term_ret, [10.0, 50.0, 90.0])
+            pvol = float(np.std(term_ret, ddof=0))
+            mflag = int(arrs["candles_missing"][b] >= 0.5)
+            for out_name, val in zip(self.spec.output_names, (float(p10), float(p50), float(p90), pvol)):
+                rows.append(
+                    {
+                        "run_time": rt,
+                        "model_id": self.model_id,
+                        "output_name": out_name,
+                        "asset_id": aid,
+                        "value": val,
+                        "missing_flag": mflag,
+                        "fold_id": str(fold_id),
+                        "trained_through": tt,
+                    }
+                )
+        df = pd.DataFrame(rows, columns=list(SCORES_COLUMNS))
+        df = coerce_utc_timestamps(df, ("run_time", "trained_through"))
+        df["missing_flag"] = df["missing_flag"].astype("int8")
+        validate_scores(df, enforce_oof_gap=True, allow_live=is_live)
+        return paths_out, df
+
     def predict(
         self,
         *,

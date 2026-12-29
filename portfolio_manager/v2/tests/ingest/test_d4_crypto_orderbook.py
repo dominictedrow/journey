@@ -446,7 +446,13 @@ def test_nanosecond_timestamp_exact_int64_precision() -> None:
         assert actual_ns - exact_ns == 0
 
 
-def test_okx_stream_backfill_discards_temp_tar_and_logs_manifest(tmp_path: Path) -> None:
+def test_okx_stream_backfill_discards_temp_tar_and_logs_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import src.ingest.d4_crypto_orderbook.downloader as d4_dl
+
+    monkeypatch.setattr(d4_dl, "check_disk_budget", lambda *_a, **_kw: (True, 500.0, "OK"))
+    monkeypatch.setattr(d4_dl, "log_waiting_for_dom", lambda *_a, **_kw: None)
     sol_tar = _make_okx_tar_gz(
         "SOL-USDT-L2orderbook-400lv-2026-12-20.data",
         [

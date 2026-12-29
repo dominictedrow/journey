@@ -506,6 +506,7 @@ def pack_upstream_scores(
     run_times: list[pd.Timestamp] | None = None,
     enforce_oof_gap: bool = False,
     allow_live: bool = True,
+    skip_validate: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Pack exact O3 upstream scores into (values [B, 13], missing_flags [B, 13])."""
     vals = np.zeros((batch_size, UPSTREAM_VALUE_DIM), dtype=np.float32)
@@ -513,6 +514,30 @@ def pack_upstream_scores(
     if not score_inputs:
         return vals, flags
 
+    q_ns = (
+        pd.to_datetime(pd.Index(run_times), utc=True).astype("int64").to_numpy()
+        if run_times is not None
+        else None
+    )
+
+    def _build_rt_lookup(df_slice: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        v_num = pd.to_numeric(df_slice["value"], errors="coerce").to_numpy(dtype=np.float64)
+        m_num = df_slice["missing_flag"].to_numpy(dtype=np.int64)
+        ok = (m_num == 0) & np.isfinite(v_num)
+        tmp = pd.DataFrame(
+            {
+                "rt_ns": pd.to_datetime(df_slice["run_time"], utc=True).astype("int64").to_numpy(),
+                "v": np.where(ok, v_num, 0.0),
+                "cnt": ok.astype(np.int64),
+            }
+        )
+        agg = tmp.groupby("rt_ns", sort=True).sum()
+        rt_u = agg.index.to_numpy(dtype=np.int64)
+        cnt_u = agg["cnt"].to_numpy(dtype=np.int64)
+        mean_u = np.where(cnt_u > 0, agg["v"].to_numpy(dtype=np.float64) / np.maximum(cnt_u, 1), 0.0)
+        return rt_u, mean_u.astype(np.float32), (cnt_u > 0)
+
+    validated_mids: set[str] = set()
     for ch_idx, (mid, out_name, per_asset) in enumerate(UPSTREAM_CHANNEL_SPECS):
         inp = score_inputs.get(mid)
         if inp is None:
@@ -535,18 +560,47 @@ def pack_upstream_scores(
                 vals[:, ch_idx] = np.where(bad, 0.0, raw_v).astype(np.float32)
                 flags[:, ch_idx] = np.where(bad, 1.0, 0.0).astype(np.float32)
                 continue
+        if isinstance(inp, pd.DataFrame) and batch_size > 1:
+            if inp.empty:
+                continue
+            sub = inp.loc[(inp["model_id"] == mid) & (inp["output_name"] == out_name)]
+            if sub.empty:
+                continue
+            if not skip_validate and mid not in validated_mids:
+                validate_scores(inp.loc[inp["model_id"] == mid], enforce_oof_gap=enforce_oof_gap, allow_live=allow_live)
+                validated_mids.add(mid)
+            g_rt, g_val, g_ok = _build_rt_lookup(sub)
+            by_asset: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+            if per_asset and asset_ids is not None:
+                want_aids = set(asset_ids)
+                c_rel = sub.loc[sub["asset_id"].isin(want_aids)]
+                for aid_k, grp_a in c_rel.groupby("asset_id", sort=False):
+                    by_asset[str(aid_k)] = _build_rt_lookup(grp_a)
+            for b in range(batch_size):
+                rt_u, mean_u, ok_u = g_rt, g_val, g_ok
+                if by_asset and asset_ids is not None and asset_ids[b] in by_asset:
+                    a_rt, a_val, a_ok = by_asset[asset_ids[b]]
+                    if q_ns is None or (a_rt.size > 0 and a_rt[0] <= q_ns[b]):
+                        rt_u, mean_u, ok_u = a_rt, a_val, a_ok
+                if rt_u.size == 0:
+                    continue
+                pos = (rt_u.size - 1) if q_ns is None else (int(np.searchsorted(rt_u, q_ns[b], side="right")) - 1)
+                if pos >= 0 and bool(ok_u[pos]):
+                    vals[b, ch_idx] = mean_u[pos]
+                    flags[b, ch_idx] = 0.0
+            continue
         for b in range(batch_size):
             aid = asset_ids[b] if asset_ids is not None else None
             rt = run_times[b] if run_times is not None else None
             v, f = _extract_single_upstream_value(
-                inp,
+                inp if not skip_validate else (inp.loc[(inp["model_id"] == mid) & (inp["output_name"] == out_name)] if isinstance(inp, pd.DataFrame) else inp),
                 mid,
                 out_name,
                 asset_id=aid,
                 per_asset=per_asset,
                 run_time=rt,
-                enforce_oof_gap=enforce_oof_gap,
-                allow_live=allow_live,
+                enforce_oof_gap=enforce_oof_gap if not skip_validate else False,
+                allow_live=allow_live if not skip_validate else True,
             )
             vals[b, ch_idx] = float(v)
             flags[b, ch_idx] = float(f)
@@ -564,6 +618,7 @@ def extract_o3_inputs_at_time(
     asset_type: str | None = None,
     enforce_oof_gap: bool = True,
     allow_live: bool = False,
+    skip_validate: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build strictly causal (score_inputs, raw_inputs) for O3 at a single UTC run_time."""
     cfg = config if config is not None else load_o3_config()
@@ -575,7 +630,8 @@ def extract_o3_inputs_at_time(
     intra_len = int(inp_cfg["intraday_candle_len"])
     intra_dim = int(inp_cfg["intraday_feat_dim"])
 
-    validate_series(series)
+    if not skip_validate:
+        validate_series(series)
     pit_series = _collapse_latest_vintage(filter_pit(series, rt, time_col="known_time", reject_future=False))
 
     daily_arr, last_daily_c, causal_daily_vol, daily_gaps, daily_miss = _extract_daily_features(
@@ -617,10 +673,10 @@ def extract_o3_inputs_at_time(
         if scores is None or scores.empty:
             score_inputs[mid] = None
         else:
-            sub = scores.loc[(scores["model_id"] == mid) & (scores["run_time"] <= rt)].copy()
-            if not sub.empty:
+            sub = scores.loc[(scores["model_id"] == mid) & (scores["run_time"] <= rt)]
+            if not sub.empty and not skip_validate:
                 validate_scores(sub, enforce_oof_gap=enforce_oof_gap, allow_live=allow_live)
-            score_inputs[mid] = sub if not sub.empty else None
+            score_inputs[mid] = sub.copy() if not sub.empty else None
 
     raw_inputs: dict[str, Any] = {
         "asset_candles": {
@@ -1236,6 +1292,8 @@ def build_o3_dataset_from_real_tables(
     log-return trajectory ending at or before ``max_label_end_time``.
     """
     validate_series(series)
+    if scores is not None and not scores.empty:
+        validate_scores(scores.loc[scores["model_id"].isin(O3_UPSTREAM_MODELS)], enforce_oof_gap=True, allow_live=False)
     h_eq = int(config["horizons"]["equity_steps"])
     h_cr = int(config["horizons"]["crypto_steps"])
     h_max = max(h_eq, h_cr)
@@ -1243,17 +1301,25 @@ def build_o3_dataset_from_real_tables(
     bars_per_day = int(config["horizons"]["crypto_bars_per_day"])
     max_end = _to_utc_ts(max_label_end_time) if max_label_end_time is not None else None
 
+    series_by_aid: dict[str, tuple[pd.DataFrame, np.ndarray]] = {}
+    for aid_k, grp in series.loc[series["asset_id"].isin(asset_ids)].groupby("asset_id", sort=False):
+        s_ord = grp.sort_values("known_time", kind="mergesort").reset_index(drop=True)
+        kt_ns = pd.to_datetime(s_ord["known_time"], utc=True).astype("int64").to_numpy()
+        series_by_aid[str(aid_k)] = (s_ord, kt_ns)
+
     daily_list, intra_list, ob_list = [], [], []
-    up_v_list, up_f_list = [], []
     anchor_list, vol_list, cm_list, ic_list, sv_list = [], [], [], [], []
-    kept_ids, kept_types = [], []
+    kept_ids, kept_types, kept_rts = [], [], []
     traj_list, lmask_list, sfeat_list, vstep_list = [], [], [], []
 
     for aid in asset_ids:
+        if str(aid) not in series_by_aid:
+            continue
+        aid_ser, aid_kt_ns = series_by_aid[str(aid)]
         atype = infer_asset_type(aid)
         h_req = h_cr if atype == "crypto" else h_eq
         field_name = "close_2h" if atype == "crypto" else "close_30m"
-        asset_bars = series.loc[(series["asset_id"] == aid) & (series["field"] == field_name)].sort_values("event_time")
+        asset_bars = aid_ser.loc[aid_ser["field"] == field_name].sort_values("event_time")
         if asset_bars.empty:
             continue
         bar_times = pd.DatetimeIndex(asset_bars["event_time"])
@@ -1279,25 +1345,30 @@ def build_o3_dataset_from_real_tables(
                 continue
             rets = np.log(seq_prices[1:] / seq_prices[:-1]).astype(np.float32)
 
-            sc_in, raw_in = extract_o3_inputs_at_time(
+            pit_hi = int(np.searchsorted(aid_kt_ns, rt.value, side="right"))
+            pit_lo = int(np.searchsorted(aid_kt_ns, (rt - pd.Timedelta(days=150)).value, side="left"))
+            aid_pit_slice = aid_ser.iloc[pit_lo:pit_hi]
+
+            _, raw_in = extract_o3_inputs_at_time(
                 run_time=rt,
                 asset_id=aid,
-                series=series,
+                series=aid_pit_slice,
                 order_book=order_book,
-                scores=scores,
+                scores=None,
                 config=config,
                 asset_type=atype,
                 enforce_oof_gap=True,
                 allow_live=False,
+                skip_validate=True,
             )
             arrs = inputs_to_arrays(
-                score_inputs=sc_in,
+                score_inputs={m: None for m in O3_UPSTREAM_MODELS},
                 raw_inputs=raw_in,
                 config=config,
                 run_time=rt,
                 asset_type_override=atype,
-                enforce_oof_gap=True,
-                allow_live=False,
+                enforce_oof_gap=False,
+                allow_live=True,
             )
 
             tr = np.zeros((2, h_max), dtype=np.float32)
@@ -1330,8 +1401,6 @@ def build_o3_dataset_from_real_tables(
             daily_list.append(arrs["daily"][0])
             intra_list.append(arrs["intraday"][0])
             ob_list.append(arrs["ob_features"][0])
-            up_v_list.append(arrs["upstream_values"][0])
-            up_f_list.append(arrs["upstream_flags"][0])
             anchor_list.append(float(p0))
             vol_list.append(float(arrs["causal_daily_vol"][0]))
             cm_list.append(float(arrs["candles_missing"][0]))
@@ -1339,6 +1408,7 @@ def build_o3_dataset_from_real_tables(
             sv_list.append(float(arrs["step_vol_scales"][0]))
             kept_ids.append(aid)
             kept_types.append(atype)
+            kept_rts.append(rt)
             traj_list.append(tr)
             lmask_list.append(lm)
             sfeat_list.append(sf)
@@ -1347,8 +1417,19 @@ def build_o3_dataset_from_real_tables(
     if not traj_list:
         raise ValueError("No valid realized full-horizon trajectories found for O3 real-data training.")
 
-    up_vals = np.stack(up_v_list, axis=0)
-    up_flags = np.stack(up_f_list, axis=0)
+    raw_score_map = {
+        mid: (scores.loc[scores["model_id"] == mid] if (scores is not None and not scores.empty) else None)
+        for mid in O3_UPSTREAM_MODELS
+    }
+    up_vals, up_flags = pack_upstream_scores(
+        raw_score_map,
+        batch_size=len(kept_ids),
+        asset_ids=kept_ids,
+        run_times=kept_rts,
+        enforce_oof_gap=True,
+        allow_live=False,
+        skip_validate=True,
+    )
     score_inputs: dict[str, Any] = {}
     for mid in O3_UPSTREAM_MODELS:
         idxs = [k for k, (m, _, _) in enumerate(UPSTREAM_CHANNEL_SPECS) if m == mid]

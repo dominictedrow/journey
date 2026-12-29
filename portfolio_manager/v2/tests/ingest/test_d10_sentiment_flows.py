@@ -363,6 +363,7 @@ def test_run_download_resume_idempotency(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(d10, "log_waiting_for_dom", lambda *_a, **_kw: None)
+    monkeypatch.setattr(d10, "check_disk_budget", lambda *_a, **_kw: (True, 500.0, "OK"))
     monkeypatch.setattr(
         d10,
         "get_env_key",

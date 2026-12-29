@@ -553,6 +553,16 @@ def load_pipeline_models_from_dir(checkpoint_dir: Path | str, *, device: str = "
     models["O2"] = O2Model.load(root / "O2")
     models["O3"] = O3DiffusionModel.load(root / "O3")
     models["O4"] = O4Model.load(root / "O4")
+
+    if safe_device != "cpu":
+        import torch
+
+        torch_dev = torch.device(safe_device)
+        models["N1"].net.to(torch_dev).eval()
+        models["N2"].net.to(torch_dev).eval()
+        models["P1"].net.to(torch_dev).eval()
+        models["O3"].denoiser.to(torch_dev).eval()
+        models["O4"].net.to(torch_dev).eval()
     return models
 
 

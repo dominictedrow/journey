@@ -685,6 +685,34 @@ def build_o4_smoke_dataset_from_fake_data(
     }
 
 
+def _build_fast_o4_channel_lookup(
+    scores: pd.DataFrame | None,
+    *,
+    asset_ids: list[str],
+    enforce_oof_gap: bool,
+    allow_live: bool,
+) -> dict[tuple[str, str, str], tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Pre-index `(model_id, output_name, asset_id) -> (rt_ns, values, valid_mask)` for O(log U) PIT lookup."""
+    from contracts.validators import validate_scores
+
+    if scores is None or scores.empty:
+        return {}
+    sub = scores.loc[scores["model_id"].isin(O4_UPSTREAM_MODELS) & scores["asset_id"].astype(str).isin(asset_ids)]
+    if sub.empty:
+        return {}
+    validate_scores(sub, enforce_oof_gap=enforce_oof_gap, allow_live=allow_live)
+    ordered = sub.sort_values("run_time", kind="mergesort")
+    lookup: dict[tuple[str, str, str], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    for (mid, out_name, aid), grp in ordered.groupby(["model_id", "output_name", "asset_id"], sort=False):
+        dedup = grp.drop_duplicates(subset=["run_time"], keep="last")
+        rt_ns = pd.to_datetime(dedup["run_time"], utc=True).astype("int64").to_numpy()
+        v = pd.to_numeric(dedup["value"], errors="coerce").to_numpy(dtype=np.float64)
+        mf = dedup["missing_flag"].to_numpy(dtype=np.float64)
+        ok = np.isfinite(v) & np.isfinite(mf) & (mf < 0.5)
+        lookup[(str(mid), str(out_name), str(aid))] = (rt_ns, v, ok)
+    return lookup
+
+
 def build_o4_dataset_from_real_tables(
     *,
     scores: pd.DataFrame,
@@ -702,6 +730,14 @@ def build_o4_dataset_from_real_tables(
     """
     cfg = config if config is not None else load_o4_config(tiny=False)
     cutoff = _to_utc_ts(max_label_end_time) if max_label_end_time is not None else None
+    aid_list = [str(a) for a in asset_ids]
+    rt_list = [_to_utc_ts(r) for r in run_times]
+    lookup = _build_fast_o4_channel_lookup(
+        scores,
+        asset_ids=aid_list,
+        enforce_oof_gap=enforce_oof_gap,
+        allow_live=False,
+    )
 
     rows_v: list[np.ndarray] = []
     rows_m: list[np.ndarray] = []
@@ -721,10 +757,9 @@ def build_o4_dataset_from_real_tables(
             if math.isfinite(val):
                 lbl_idx[(_to_utc_ts(row.run_time), str(row.asset_id), str(row.label_name))] = val
 
-    for rt_raw in run_times:
-        rt = _to_utc_ts(rt_raw)
-        for aid in asset_ids:
-            aid_s = str(aid)
+    for rt in rt_list:
+        q_ns = int(rt.value)
+        for aid_s in aid_list:
             if labels is not None:
                 e_val = lbl_idx.get((rt, aid_s, "optimal_entry_offset_frac"))
                 tp_val = lbl_idx.get((rt, aid_s, "optimal_tp_distance_frac"))
@@ -736,21 +771,29 @@ def build_o4_dataset_from_real_tables(
                 t_entry.append(e_val)
                 t_tp.append(tp_val)
                 t_sl.append(sl_val)
-            sc_map, _ = extract_o4_inputs_at_time(
-                run_time=rt,
-                asset_id=aid_s,
-                scores=scores,
-                enforce_oof_gap=enforce_oof_gap,
-                allow_live=False,
-            )
+            raw_v = np.zeros((O4_VALUE_DIM,), dtype=np.float64)
+            miss_f = np.ones((O4_VALUE_DIM,), dtype=np.float64)
+            for j, (mid, out_name) in enumerate(O4_CHANNEL_SPECS):
+                ent = lookup.get((mid, out_name, aid_s))
+                if ent is None:
+                    continue
+                rt_arr, v_arr, ok_arr = ent
+                pos = int(np.searchsorted(rt_arr, q_ns, side="right")) - 1
+                if pos >= 0 and bool(ok_arr[pos]):
+                    raw_v[j] = float(v_arr[pos])
+                    miss_f[j] = 0.0
             explicit_dir = direction_map.get((rt, aid_s)) if direction_map else None
-            parsed = parse_score_inputs_to_arrays(
-                sc_map, asset_id=aid_s, direction=explicit_dir, config=cfg
+            dir_s = infer_direction_sign(
+                float(raw_v[0]),
+                float(raw_v[1]),
+                float(miss_f[0]),
+                float(miss_f[1]),
+                explicit=explicit_dir,
             )
-            rows_v.append(parsed["raw_values"][0])
-            rows_m.append(parsed["missing_flags"][0])
-            rows_d.append(float(parsed["direction_sign"][0]))
-            rows_h.append(float(parsed["horizon_days"][0]))
+            rows_v.append(raw_v)
+            rows_m.append(miss_f)
+            rows_d.append(float(dir_s))
+            rows_h.append(float(horizon_days_for_asset(aid_s, cfg)))
 
     if not rows_v:
         raise ValueError("No usable O4 training samples constructed from scores/labels.")

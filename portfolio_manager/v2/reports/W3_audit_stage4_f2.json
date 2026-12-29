@@ -1,0 +1,410 @@
+{
+  "report_id": "W3_audit_stage4_f2",
+  "verdict": "PASS",
+  "stage": "Wave 3 Stage 4",
+  "audited_scope": "F2 (SAC Continuous Investment Sizing RL)",
+  "audited_utc": "2026-12-29T14:35:00Z",
+  "auditor_compute_device": "cpu (CUDA_VISIBLE_DEVICES='-1'; torch.cuda.is_available() == False)",
+  "sealed_start_utc": "2026-06-28T00:00:00Z",
+  "usable_end_utc": "2026-06-11T20:00:00+00:00",
+  "sealed_data_opened": false,
+  "summary": "PASS (0 lookahead, next-bar-open, episode-end close_open_at_end, fold-bleed, XNYS purge-gap, simulator-divergence, or sealed-period leaks detected). Across all 1,870 pre-sealed episodes/steps (1,113 OOF steps across 2022-2026, 131,613 F2_oof.parquet rows, 130,500 F2_baseline_oof.parquet rows), observations use strictly known_time <= run_time and score.run_time <= run_time (max_abs_diff = 0.0 vs reference extractor across 4 stratified timestamps), all 10,531 explicit_entry_prices satisfy aid_entry_ts > run_time and aid_entry_ts <= fold.train_end in tr_env (<= usable_end in fin_env, < 2026-06-28T00:00:00Z in va_env), tr_bars is strictly capped at timestamp <= fold.train_end (0 episode-end trade exits past fold.train_end across 7,855 random-policy rollout trades), and F2PortfolioEnv matches PortfolioSimulator to $0.000000 exact cent-level parity. F2 beat EqualSizeBaseline (f2_equal_size) on net Sharpe after costs in only 2/5 years (2024, 2026; lost 2022, 2023, 2025) with leak_alarm=False -> authoritative decision: FALLBACK_TO_BASELINE.",
+  "leak_findings": [],
+  "non_leak_observations": [
+    {
+      "id": "OBS-F2-01",
+      "severity": "INFO",
+      "file": "src/training/wave3_stage4_6.py",
+      "lines": "3007-3011",
+      "summary": "Fold F2_y2022 training window (2019-01-02..2021-12-15) precedes min_f1_rt (2022-01-01T00:00:01Z), so F2_y2022 trains on 746 cold-start steps where F1 is unpopulated (f1_missing=1, 0 trades), whereas F2_y2023..F2_y2026 train on 240..992 F1-populated OOF steps.",
+      "detail": "Because Stage 4-F1 produces walk-forward OOF predictions starting in 2022 (min_f1_rt = 2022-01-01T00:00:01Z), F2_y2022 has zero F1 OOF rows <= train_end (2021-12-15T21:00:01Z). Rather than leaking in-sample F1 predictions from 2019-2021, run_stage_4_f2 preserves strict OOF chaining by keeping F1 missing prior to 2022-01-01; F2_y2023, F2_y2024, F2_y2025, F2_y2026, and fin_env train strictly on real out-of-fold F1 rank scores (240, 490, 742, 992, and 1,113 steps respectively)."
+    },
+    {
+      "id": "OBS-F2-02",
+      "severity": "INFO",
+      "file": "src/training/wave3_stage4_6.py",
+      "lines": "1836-1841, 2857-2916",
+      "summary": "_simulate_f2_policy_on_env evaluates equal_baseline in va_env_b using a fixed equal-weight slot vector act=[0.25,...,0.25,-0.85] on the top-10 |F1| slots, while F2_baseline_oof.parquet records EqualSizeBaseline.compute_equal_sizes across all 119 candidate assets; both are 100% causal and F2 receives FALLBACK_TO_BASELINE.",
+      "detail": "In va_env_b, act=[0.25,...,0.25,-0.85] passes through the identical project_allocations + F2PortfolioEnv simulator engine as F2 (5% NAV long on active slots 0..8, -2.55% NAV short on active equity slot 9), reproducing W3_stage4_F2.json bitwise across all 5 folds. Both F2_oof.parquet ( signed target_dollars + CASH row ) and F2_baseline_oof.parquet ( signed target_dollars from EqualSizeBaseline.compute_equal_sizes ) pass validate_oof_scores and all rules.yaml caps."
+    },
+    {
+      "id": "OBS-F2-03",
+      "severity": "INFO",
+      "file": "src/training/wave3_stage4_6.py",
+      "lines": "2218-2450",
+      "summary": "Across all 1,870 pre-sealed snapshots, crypto assets appeared in the top-10 |F1| slots 26 times with active=0 (all 26 gated off by bearish_crypto_skip, alts_locked_x1, or crypto_market_off), resulting in 0 crypto trades and 100% next-session equity open execution (21h..99h after run_time).",
+      "detail": "Every decision run_time in elig_rts occurs at XNYS equity close + 1s (20:00:01Z / 21:00:01Z). snap.entry_time is the next UTC midnight bar (00:00:00Z, 3h..4h > run_time), where zero equity bars exist (so _build_obs_at_current applies zero open_overrides to open equity marks), and all 10,505 equity explicit_entry_prices resolve strictly to the next XNYS session's open_1d (aid_entry_ts 21.0h..99.0h > run_time)."
+    }
+  ],
+  "code_audit": {
+    "target_files": [
+      "src/training/wave3_stage4_6.py",
+      "src/training/wave3_stage2_3.py",
+      "src/models/f2/env.py",
+      "src/models/f2/model.py",
+      "src/models/f2/score.py",
+      "src/backtest/simulator.py",
+      "src/baselines/benchmarks.py"
+    ],
+    "require_data_gate_enforced": {
+      "passed": true,
+      "verified_call_sites": [
+        {
+          "file": "src/training/wave3_stage4_6.py",
+          "function": "run_stage_4_f2",
+          "line": 2925
+        },
+        {
+          "file": "src/training/wave3_stage4_6.py",
+          "function": "main",
+          "line": 5170
+        },
+        {
+          "file": "contracts/model_base.py",
+          "function": "BaseV2Model.fit",
+          "line": 49
+        }
+      ]
+    },
+    "presealed_duckdb_filters": {
+      "passed": true,
+      "sealed_cutoff": "2026-06-28T00:00:00Z",
+      "tables": {
+        "series_daily.parquet": {
+          "loader": "load_presealed_series (src/training/wave3_stage2_3.py:185-221)",
+          "sql_where": "WHERE known_time < ? AND event_time < ? AND field IN ('open_1d', 'high_1d', 'low_1d', 'close_1d', 'volume_1d') AND asset_id IN (...)",
+          "candidate_assets_count": 120,
+          "assert_strictly_presealed_called": true
+        },
+        "upstream_oof_parquets": {
+          "loader": "_load_multiple_upstream_oof -> resolve_upstream_oof_table -> load_presealed_oof_scores",
+          "sql_where": "WHERE run_time < ? AND trained_through < ?",
+          "n_upstream_models": 16,
+          "use_kept_or_baseline": true,
+          "routing": {
+            "N1": "oof:N1_oof.parquet",
+            "N2": "oof:N2_oof.parquet",
+            "N3": "oof:N3_oof.parquet",
+            "N4": "baseline:N4_baseline_oof.parquet",
+            "N5": "baseline:N5_baseline_oof.parquet",
+            "N6": "baseline:N6_baseline_oof.parquet",
+            "P1": "baseline:P1_baseline_oof.parquet",
+            "P2": "baseline:P2_baseline_oof.parquet",
+            "P3": "baseline:P3_baseline_oof.parquet",
+            "P4": "baseline:P4_baseline_oof.parquet",
+            "P5": "baseline:P5_baseline_oof.parquet",
+            "X1": "baseline:X1_baseline_oof.parquet",
+            "X2": "oof:X2_oof.parquet",
+            "X3": "oof:X3_oof.parquet",
+            "X4": "baseline:X4_baseline_oof.parquet",
+            "F1": "oof:F1_oof.parquet"
+          },
+          "all_16_upstream_tables_zero_sealed_rows": true,
+          "min_xnys_purge_sessions_across_all_16_upstream": 10,
+          "x1_min_xnys_purge_sessions": 21
+        }
+      }
+    },
+    "rl_episode_and_next_bar_open_causality": {
+      "passed": true,
+      "fast_extractor_equivalence_self_test": {
+        "passed": true,
+        "n_timestamps_verified": 4,
+        "max_abs_diff_vs_reference_extractor": 0.0,
+        "verified_run_times": [
+          "2019-01-02T21:00:01+00:00",
+          "2022-01-03T21:00:01+00:00",
+          "2024-03-21T20:00:01+00:00",
+          "2026-06-10T20:00:01+00:00"
+        ]
+      },
+      "observation_pit_causality": {
+        "total_snapshots_checked": 1870,
+        "f1_populated_snapshots": 1113,
+        "series_join_predicate": "known_time <= run_time (np.searchsorted(..., side='right'))",
+        "upstream_scores_join_predicate": "score.run_time <= run_time (streaming monotone pointer + asof_join_scores self-test)",
+        "x1_threshold_join_predicate": "60th percentile of X1 crypto_macro_risk strictly over run_time <= rt",
+        "future_prices_or_returns_in_state": 0
+      },
+      "next_bar_open_and_fold_cap_causality": {
+        "total_explicit_entry_opens_checked": 10531,
+        "all_aid_entry_ts_strictly_gt_run_time": true,
+        "equity_entry_lead_hours_min_median_max": [
+          21.0,
+          24.0,
+          99.0
+        ],
+        "tr_env_explicit_opens_capped_le_fold_train_end": true,
+        "tr_bars_and_preindexed_bars_capped_le_fold_train_end": true,
+        "fin_env_explicit_opens_and_bars_capped_le_usable_end": true,
+        "va_env_explicit_opens_capped_lt_sealed_start": true,
+        "random_rollout_trades_checked_in_tr_env": 7855,
+        "episode_end_close_open_at_end_peeks_past_train_end": 0
+      },
+      "trading_rules_and_simulator_parity": {
+        "starting_exit_levels_tp_daily_vol_mult": 2.8,
+        "starting_exit_levels_sl_daily_vol_mult": 1.4,
+        "max_holding_calendar_days": 14,
+        "cancel_leftover_exits_before_day14_close": true,
+        "max_single_short_nav_frac": 0.03,
+        "max_single_long_nav_frac": 0.2,
+        "min_account_equity_usd_for_shorts": 2000.0,
+        "require_alpaca_easy_to_borrow": true,
+        "crypto_long_only_enforced": true,
+        "x1_alt_coin_top_percentile_unlock": 0.4,
+        "n2_market_decider_prob_threshold": 0.5,
+        "identical_env_rules_for_f2_and_baseline": true,
+        "portfolio_simulator_replay_abs_equity_diff_usd": 0.0
+      }
+    },
+    "walk_forward_folds": {
+      "passed": true,
+      "min_xnys_purge_sessions_across_all_folds": 11,
+      "required_xnys_purge_sessions": 10,
+      "per_fold_model_reset": "Every fold instantiates a fresh F2InvestmentAmountModel(config=f2_cfg) and fresh ReplayBuffer from scratch on tr_env.",
+      "folds": [
+        {
+          "fold_id": "F2_y2022",
+          "train_end": "2021-12-15T21:00:01+00:00",
+          "max_tr_bar_ts": "2021-12-15T21:00:00+00:00",
+          "val_start": "2022-01-03T21:00:01+00:00",
+          "val_end": "2022-12-30T21:00:01+00:00",
+          "xnys_sessions_train_end_to_val_start": 11,
+          "train_steps": 746,
+          "val_steps": 251,
+          "val_trades_model": 856,
+          "val_trades_baseline": 909,
+          "val_end_nav_model": 73552.36495245072,
+          "val_end_nav_baseline": 86918.60689035214
+        },
+        {
+          "fold_id": "F2_y2023",
+          "train_end": "2022-12-14T21:00:01+00:00",
+          "max_tr_bar_ts": "2022-12-14T21:00:00+00:00",
+          "val_start": "2023-01-03T21:00:01+00:00",
+          "val_end": "2023-12-29T21:00:01+00:00",
+          "xnys_sessions_train_end_to_val_start": 11,
+          "train_steps": 240,
+          "val_steps": 250,
+          "val_trades_model": 828,
+          "val_trades_baseline": 792,
+          "val_end_nav_model": 102979.46243758156,
+          "val_end_nav_baseline": 105638.24321896241
+        },
+        {
+          "fold_id": "F2_y2024",
+          "train_end": "2023-12-13T21:00:01+00:00",
+          "max_tr_bar_ts": "2023-12-13T21:00:00+00:00",
+          "val_start": "2024-01-02T21:00:01+00:00",
+          "val_end": "2024-12-31T21:00:01+00:00",
+          "xnys_sessions_train_end_to_val_start": 11,
+          "train_steps": 490,
+          "val_steps": 252,
+          "val_trades_model": 665,
+          "val_trades_baseline": 703,
+          "val_end_nav_model": 101235.30017583488,
+          "val_end_nav_baseline": 91220.82139640655
+        },
+        {
+          "fold_id": "F2_y2025",
+          "train_end": "2024-12-13T21:00:01+00:00",
+          "max_tr_bar_ts": "2024-12-13T21:00:00+00:00",
+          "val_start": "2025-01-02T21:00:01+00:00",
+          "val_end": "2025-12-31T21:00:01+00:00",
+          "xnys_sessions_train_end_to_val_start": 11,
+          "train_steps": 742,
+          "val_steps": 250,
+          "val_trades_model": 635,
+          "val_trades_baseline": 629,
+          "val_end_nav_model": 101392.93201036453,
+          "val_end_nav_baseline": 116495.23859418413
+        },
+        {
+          "fold_id": "F2_y2026",
+          "train_end": "2025-12-15T21:00:01+00:00",
+          "max_tr_bar_ts": "2025-12-15T21:00:00+00:00",
+          "val_start": "2026-01-02T21:00:01+00:00",
+          "val_end": "2026-06-10T20:00:01+00:00",
+          "xnys_sessions_train_end_to_val_start": 11,
+          "train_steps": 992,
+          "val_steps": 110,
+          "val_trades_model": 331,
+          "val_trades_baseline": 346,
+          "val_end_nav_model": 114392.56000142534,
+          "val_end_nav_baseline": 99468.2120631654
+        }
+      ],
+      "final_checkpoint_env": {
+        "usable_end_utc": "2026-06-11T20:00:00+00:00",
+        "train_steps": 1113,
+        "max_bar_timestamp_le_usable_end": true,
+        "all_explicit_opens_le_usable_end": true
+      }
+    }
+  },
+  "models": {
+    "F2": {
+      "model_id": "F2",
+      "decision": "FALLBACK_TO_BASELINE",
+      "selected_oof_source": "data/scores/baselines/F2_baseline_oof.parquet",
+      "selected_live_policy": "EqualSizeBaseline (f2_equal_size)",
+      "candidate_oof_parquet": "data/scores/oof/F2_oof.parquet",
+      "baseline_oof_parquet": "data/scores/baselines/F2_baseline_oof.parquet",
+      "checkpoint_dir": "models/wave3/F2",
+      "primary_metric": "sharpe",
+      "higher_is_better": true,
+      "baseline_name": "f2_equal_size",
+      "years_compared": 5,
+      "years_model_won": 2,
+      "years_baseline_won": 3,
+      "years_tied": 0,
+      "beats_baseline_majority": false,
+      "leak_alarm": false,
+      "leak_alarm_years": [],
+      "leak_alarm_details": [],
+      "per_year": [
+        {
+          "year": 2022,
+          "n_steps": 251,
+          "model_sharpe": -1.0038470478004862,
+          "baseline_sharpe": -0.43400260285063186,
+          "sharpe_delta": -0.5698444449498543,
+          "model_net_return_after_costs": -0.26447635047549267,
+          "baseline_net_return_after_costs": -0.13081393109647854,
+          "net_return_delta": -0.13366241937901413,
+          "winner": "baseline",
+          "year_leak_alarm": false
+        },
+        {
+          "year": 2023,
+          "n_steps": 250,
+          "model_sharpe": 0.41219067909291707,
+          "baseline_sharpe": 0.4636068541132283,
+          "sharpe_delta": -0.051416175020311206,
+          "model_net_return_after_costs": 0.02979462437581648,
+          "baseline_net_return_after_costs": 0.05638243218962535,
+          "net_return_delta": -0.02658780781380887,
+          "winner": "baseline",
+          "year_leak_alarm": false
+        },
+        {
+          "year": 2024,
+          "n_steps": 252,
+          "model_sharpe": 0.15676405508582383,
+          "baseline_sharpe": -0.6278066031892132,
+          "sharpe_delta": 0.784570658275037,
+          "model_net_return_after_costs": 0.01235300175834797,
+          "baseline_net_return_after_costs": -0.08779178603593474,
+          "net_return_delta": 0.10014478779428271,
+          "winner": "model",
+          "year_leak_alarm": false
+        },
+        {
+          "year": 2025,
+          "n_steps": 250,
+          "model_sharpe": 0.16868277730127337,
+          "baseline_sharpe": 1.0568870820877685,
+          "sharpe_delta": -0.8882043047864951,
+          "model_net_return_after_costs": 0.013929320103644782,
+          "baseline_net_return_after_costs": 0.16495238594184136,
+          "net_return_delta": -0.15102306583819658,
+          "winner": "baseline",
+          "year_leak_alarm": false
+        },
+        {
+          "year": 2026,
+          "n_steps": 110,
+          "model_sharpe": 2.5056024717649445,
+          "baseline_sharpe": -0.059881679264114696,
+          "sharpe_delta": 2.565484151029059,
+          "model_net_return_after_costs": 0.1439256000142537,
+          "baseline_net_return_after_costs": -0.005317879368345713,
+          "net_return_delta": 0.14924347938259942,
+          "winner": "model",
+          "year_leak_alarm": false
+        }
+      ],
+      "reason": "Model beat baseline on 'sharpe' in only 2/5 years (ties=0, losses=3); falling back to EqualSizeBaseline (f2_equal_size).",
+      "oof_validation": {
+        "validate_oof_scores_passed": true,
+        "footer_total_rows": 131613,
+        "presealed_rows": 131613,
+        "sealed_rows_present": 0,
+        "min_run_time": "2022-01-03T21:00:01+00:00",
+        "max_run_time": "2026-06-10T20:00:01+00:00",
+        "min_trained_through": "2021-12-15T21:00:01+00:00",
+        "max_trained_through": "2025-12-15T21:00:01+00:00",
+        "nan_count": 0,
+        "inf_count": 0,
+        "value_contract": "signed target_dollars for equities (positive=long <= 20% NAV, negative=short >= -3% NAV), non-negative >= 0.0 for crypto (long-only) and CASH (>= $1,254.56)",
+        "min_value": -3547.51485153218,
+        "max_value": 144075.87145358208,
+        "crypto_min_value": 0.0,
+        "cash_min_value": 1254.5648743146396,
+        "equity_min_value": -3547.51485153218,
+        "equity_max_value": 22117.784241295743,
+        "n_long_rows": 1699,
+        "n_short_rows": 2320,
+        "n_cash_rows": 1113,
+        "duplicate_4key_count": 0,
+        "duplicate_5key_count": 0,
+        "min_xnys_purge_sessions": 11,
+        "max_xnys_purge_sessions": 262,
+        "missing_flag_0_rows": 131587,
+        "missing_flag_1_rows": 26,
+        "n_unique_run_times": 1113,
+        "n_unique_assets": 120
+      },
+      "baseline_oof_validation": {
+        "validate_oof_scores_passed": true,
+        "footer_total_rows": 130500,
+        "presealed_rows": 130500,
+        "sealed_rows_present": 0,
+        "min_run_time": "2022-01-03T21:00:01+00:00",
+        "max_run_time": "2026-06-10T20:00:01+00:00",
+        "min_trained_through": "2021-12-15T21:00:01+00:00",
+        "max_trained_through": "2025-12-15T21:00:01+00:00",
+        "nan_count": 0,
+        "inf_count": 0,
+        "min_value": -3997.7378597689767,
+        "max_value": 10000.0,
+        "crypto_min_value": 0.0,
+        "n_long_rows": 5379,
+        "n_short_rows": 5565,
+        "duplicate_4key_count": 0,
+        "duplicate_5key_count": 0,
+        "min_xnys_purge_sessions": 11,
+        "max_xnys_purge_sessions": 262,
+        "missing_flag_0_rows": 10944,
+        "missing_flag_1_rows": 119556,
+        "n_unique_run_times": 1113,
+        "n_unique_assets": 119
+      },
+      "checkpoint_validation": {
+        "checkpoint_dir": "models/wave3/F2",
+        "files": [
+          "metadata.json",
+          "weights.pt"
+        ],
+        "zero_pickle_files": true,
+        "weights_only_safe_load": true,
+        "algorithm": "sac",
+        "trained_through": "2026-06-11T20:00:00+00:00",
+        "strictly_pre_sealed": true,
+        "matches_usable_end": true,
+        "device_type": "cpu",
+        "max_picks": 10,
+        "obs_dim": 174,
+        "act_dim": 10,
+        "trainable_parameters": 345623,
+        "total_saved_tensor_elements_including_target_critic": 574489,
+        "learned_entropy_alpha": 0.13767199218273163,
+        "all_parameters_finite": true,
+        "cpu_reload_and_live_predict_passed": true,
+        "bearish_crypto_long_only_zero_verified": true,
+        "sub_2000_equity_short_block_verified": true,
+        "retroactive_run_time_rejected": true
+      }
+    }
+  }
+}

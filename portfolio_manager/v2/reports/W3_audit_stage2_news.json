@@ -1,0 +1,552 @@
+{
+  "verdict": "PASS",
+  "stage": "Wave 3 Stage 2",
+  "lane": "news",
+  "audited_scope": "N2 (Market Decider), N3 (Equity Risk LLM), N4 (Crypto Risk LLM), N5 (Sector Increase LLM), N6 (Coin Increase LLM)",
+  "auditor_compute_device": "cpu (CUDA_VISIBLE_DEVICES='-1'; torch.cuda.is_available() == False)",
+  "sealed_start_utc": "2026-06-28T00:00:00Z",
+  "usable_end_utc": "2026-06-11T20:00:00+00:00",
+  "sealed_data_opened": false,
+  "leak_findings": [],
+  "non_leak_observations": [
+    {
+      "id": "OBS-NEWS-01",
+      "severity": "INFO",
+      "file": "reports/W3_stage2_news.json",
+      "lines": "399-550, 2116-2146",
+      "summary": "N3 directional accuracy ~0.70 in 2020 (0.7078), 2021 (0.7040), and 2024 (0.6911) reflects unconditional SPY 10-day forward Sharpe bull-market base rate, not lookahead or LLM pretraining memorization.",
+      "detail": "In bull-market calendar years 2020, 2021, and 2024, realized SPY equity_risk_10d_sharpe was strictly positive on 70.78% (2020), 70.40% (2021), and 69.92% (2024) of trading days. Because N3 initializes and trains its regression head bias toward the causal trailing training mean E[y_train] > 0, N3 predicts y_pred > 0 on 100.0% (2020), 100.0% (2021), and 99.19% (2024) of days, matching an always-positive dummy (0.7078, 0.7040, 0.6992) while rank correlation remains modest (Spearman IC = +0.0646, -0.0756, +0.0666). Conversely, after Q4 2018 selloff training (N3_y2019), N3 predicts y_pred < 0 on 100% of 2019 days (DirAcc = 0.2531 = 1 - 0.7469). On the 2024 pretrained-cutoff redaction audit (N3_y2024, masking all company/ticker names and calendar dates), redacted DirAcc is identical to 6 decimal places (0.691057 vs 0.691057, gap = 0.000000) and redacted RMSE is 1.0743 vs 1.0671 unredacted (memorization_suspect = False)."
+    },
+    {
+      "id": "OBS-NEWS-02",
+      "severity": "INFO",
+      "file": "src/models/n3_n6/dataset.py",
+      "lines": "605-626",
+      "summary": "Pre-sealed articles.parquet yields 0 crypto-filtered articles under filter_market_articles(market='crypto'), causing N4_oof and N6_oof to emit missing_flag=1 honestly on all rows and cleanly fall back to baseline.",
+      "detail": "Pre-sealed data/clean/articles.parquet (196,113 rows < 2026-06-28T00:00:00Z) contains three sources: alpaca_news (104,388 equity/ETF wire items), sec_edgar_8k (91,638 SEC filings), and fed_fomc (87 FOMC releases). In configs/models/n3_n6.yaml, macro_article_sources lists ('fed', 'gdelt') rather than 'fed_fomc', and pre-sealed alpaca_news symbols contain equity tickers (e.g., COIN, MSTR, BTCW) rather than '/USD' crypto pairs, so filter_market_articles(articles_df, market='crypto') returns 0 rows (all_articles_missing=True). Additionally, N2_oof predicts trade_crypto_prob < 0.50 (market_skipped=1) on 3,883/4,589 timestamps (reflecting the 41.00% crypto positive base rate). Consequently, NewsTaskAdapterHead gates out LLM hidden states via empty_articles_emb (leaving N4 and N6 LoRA lora_B matrices at 0/252 nonzero while training macro_proj + head + learned_missing_value), _score_n3_n6_from_packed sets missing_flag=1 on all N4_oof (2,719) and N6_oof (35,347) rows, and evaluate_keep_decision assigns FALLBACK_TO_BASELINE so downstream stages (--use-kept-or-baseline) automatically substitute N4_baseline_oof.parquet and N6_baseline_oof.parquet."
+    },
+    {
+      "id": "OBS-NEWS-03",
+      "severity": "INFO",
+      "file": "src/training/wave3_stage2_3.py",
+      "lines": "2588-2625",
+      "summary": "Redacted crypto memorization stream passed unfiltered redacted_articles (symbols=['REDACTED']), producing 1 active 2024 timestamp (1 row for N4, 13 coin rows for N6) vs 0 unredacted active rows.",
+      "detail": "In run_news_lane's memorization_audit block, red_cr_stream received redacted_articles directly without calling filter_market_articles(market='crypto'), allowing redacted general articles to populate the single 2024 labeled timestamp where N2_oof trade_crypto_prob >= 0.50. Because unredacted N4/N6 have 0 active missing_flag=0 rows and both models receive FALLBACK_TO_BASELINE, memorization_suspect is False across all four models (N3, N4, N5, N6)."
+    }
+  ],
+  "code_audit": {
+    "target_file": "src/training/wave3_stage2_3.py",
+    "require_data_gate_enforced": {
+      "passed": true,
+      "verified_call_sites": [
+        {
+          "function": "_fit_n2_minibatched",
+          "file": "src/training/wave3_stage2_3.py",
+          "line": 1071
+        },
+        {
+          "function": "_fit_n3_n6_minibatched",
+          "file": "src/training/wave3_stage2_3.py",
+          "line": 1373
+        },
+        {
+          "function": "run_news_lane",
+          "file": "src/training/wave3_stage2_3.py",
+          "line": 2053
+        },
+        {
+          "function": "main",
+          "file": "src/training/wave3_stage2_3.py",
+          "line": 4992
+        },
+        {
+          "function": "HF4BitLoRABackbone.__init__",
+          "file": "src/models/n3_n6/backbone.py",
+          "line": 400
+        }
+      ]
+    },
+    "presealed_duckdb_filters": {
+      "passed": true,
+      "sealed_cutoff": "2026-06-28T00:00:00Z",
+      "tables": {
+        "articles.parquet": {
+          "loader": "load_presealed_articles (lines 158-179)",
+          "sql_where": "WHERE known_time < ? AND published_time < ?",
+          "rows_loaded": 196113,
+          "max_known_time": "2026-06-27T23:01:21+00:00",
+          "max_published_time": "2026-06-27T23:01:20+00:00"
+        },
+        "series_core.parquet": {
+          "loader": "load_presealed_series (lines 182-221)",
+          "sql_where": "WHERE known_time < ? AND event_time < ? AND field IN (...)",
+          "rows_loaded": 4367,
+          "max_known_time": "2026-06-27T00:05:00+00:00",
+          "pit_macro_join": "asof_join_series(..., first_published_only=True) (known_time <= run_time, initial release vintage only)"
+        },
+        "labels.parquet": {
+          "loader": "load_presealed_labels (lines 224-256)",
+          "sql_where": "WHERE run_time < ? AND label_end_time < ? AND label_name IN (...)",
+          "rows_loaded": 3708619,
+          "max_run_time": "2026-06-20T00:00:01+00:00",
+          "max_label_end_time": "2026-06-27T00:00:00+00:00"
+        },
+        "N1_oof.parquet_and_N2_oof.parquet": {
+          "loader": "load_presealed_oof_scores (lines 259-290)",
+          "sql_where": "WHERE run_time < ? AND trained_through < ?",
+          "pit_score_lookup": "run_time <= query_rt AND trained_through <= query_rt (_lookup_n1_fast line 585, _lookup_n2_fast line 1698)"
+        }
+      }
+    },
+    "fold_causality_and_weight_reset": {
+      "passed": true,
+      "n_folds_per_model": 8,
+      "min_xnys_purge_sessions_across_all_models_and_folds": 11,
+      "required_xnys_purge_sessions": 10,
+      "n2_forward_label_masking": "eq_ok requires (run_time <= fold.train_end) & (eq_end <= fold.train_end); cr_ok requires (run_time <= fold.train_end) & (cr_end <= fold.train_end). Across every fold, 5 trailing equity labels and 7 trailing crypto labels spanning fold.train_end are masked out (0 unmasked label_end_time leaks).",
+      "n3_n6_forward_label_filtering": "tr_df requires (run_time <= fold.train_end) & (max_label_end <= fold.train_end). Across every fold, 10 (N3), 14 (N4), 5 (N5), and 7 (N6) trailing multi-day forward return rows spanning fold.train_end are excluded (0 label_end_time leaks).",
+      "per_fold_model_reset": "N2 instantiates a fresh N2MarketDeciderModel(config=n2_cfg) per fold and deletes it after OOF scoring. N3..N6 snapshot initial untrained LoRA weights once (_snapshot_initial_adapter_states) before any training, restore exact initial LoRA tensors and re-instantiate a fresh NewsTaskAdapterHead (resetting head weights and macro_mean/macro_std buffers) before every fold via _reset_n3_n6_adapter_and_head, and fit _fit_macro_scaler strictly on that fold's training macro_vec while keeping the shared 4-bit NF4 base Qwen/Qwen3-8B frozen."
+    }
+  },
+  "shuffled_label_null_checks": {
+    "seeds": [
+      42,
+      101,
+      202,
+      303,
+      404
+    ],
+    "N2": {
+      "n_eval_rows": 4589,
+      "real_spearman_ic": 0.329222,
+      "real_brier_score": 0.212401,
+      "climatology_brier_score": 0.244969,
+      "real_brier_skill_score": 0.132948,
+      "shuffled_spearman_ic_per_seed": [
+        -0.000868,
+        0.013985,
+        0.024224,
+        -0.004555,
+        -0.011545
+      ],
+      "shuffled_mean_spearman_ic": 0.004248,
+      "shuffled_max_abs_spearman_ic": 0.024224,
+      "theoretical_null_1sigma_se": 0.014767,
+      "mean_ic_z_score_vs_zero": 0.2877,
+      "shuffled_brier_per_seed": [
+        0.27471,
+        0.272766,
+        0.270984,
+        0.275838,
+        0.277559
+      ],
+      "shuffled_brier_skill_per_seed": [
+        -0.121409,
+        -0.113474,
+        -0.106196,
+        -0.126013,
+        -0.133037
+      ],
+      "shuffled_mean_brier_skill": -0.120026,
+      "collapsed_to_null": true
+    },
+    "N3": {
+      "n_eval_rows": 1831,
+      "real_spearman_ic": 0.074245,
+      "real_rmse": 1.193749,
+      "shuffled_spearman_ic_per_seed": [
+        0.001603,
+        0.015405,
+        0.049826,
+        0.025004,
+        0.011138
+      ],
+      "shuffled_mean_spearman_ic": 0.020595,
+      "shuffled_max_abs_spearman_ic": 0.049826,
+      "theoretical_null_1sigma_se": 0.023389,
+      "mean_ic_z_score_vs_zero": 0.8805,
+      "shuffled_rmse_per_seed": [
+        1.254911,
+        1.243199,
+        1.232057,
+        1.2449,
+        1.2459
+      ],
+      "shuffled_mean_rmse": 1.244193,
+      "collapsed_to_null": true
+    },
+    "N5": {
+      "n_eval_rows": 20141,
+      "real_spearman_ic": -0.006484,
+      "real_rmse": 0.034191,
+      "shuffled_spearman_ic_per_seed": [
+        0.001259,
+        -0.01023,
+        -0.00192,
+        -0.000408,
+        0.002347
+      ],
+      "shuffled_mean_spearman_ic": -0.00179,
+      "shuffled_max_abs_spearman_ic": 0.01023,
+      "theoretical_null_1sigma_se": 0.007047,
+      "mean_ic_z_score_vs_zero": -0.254,
+      "shuffled_mean_run_ic_per_seed": [
+        -0.008514,
+        -0.012312,
+        -0.002008,
+        -0.007238,
+        0.005759
+      ],
+      "shuffled_rmse_per_seed": [
+        0.034086,
+        0.034181,
+        0.034176,
+        0.034179,
+        0.034125
+      ],
+      "collapsed_to_null": true
+    }
+  },
+  "memorization_audit_verification": {
+    "pretrained_cutoff_utc": "2024-12-31T23:59:59+00:00",
+    "equities_audit_fold": "N3_y2024 (train_end=2023-12-13T21:00:01+00:00, val=2024-01-02..2024-12-31)",
+    "crypto_audit_fold": "N2_y2024 (train_end=2023-12-14T00:00:01+00:00, val=2024-01-01..2024-12-31)",
+    "all_memorization_suspect_false": true,
+    "per_model": {
+      "N3": {
+        "unredacted_rmse": 1.067055,
+        "redacted_rmse": 1.074294,
+        "rmse_gap_redacted_minus_unredacted": 0.007239,
+        "unredacted_ic": 0.066591,
+        "redacted_ic": 0.058279,
+        "unredacted_dir_acc": 0.691057,
+        "redacted_dir_acc": 0.691057,
+        "dir_acc_gap_unredacted_minus_redacted": 0.0,
+        "memorization_suspect": false
+      },
+      "N4": {
+        "unredacted_n_samples": 0,
+        "redacted_n_samples": 1,
+        "memorization_suspect": false
+      },
+      "N5": {
+        "unredacted_rmse": 0.024519,
+        "redacted_rmse": 0.024382,
+        "rmse_gap_redacted_minus_unredacted": -0.000138,
+        "unredacted_ic": 0.016708,
+        "redacted_ic": 0.046366,
+        "unredacted_dir_acc": 0.509644,
+        "redacted_dir_acc": 0.528932,
+        "dir_acc_gap_unredacted_minus_redacted": -0.019288,
+        "memorization_suspect": false
+      },
+      "N6": {
+        "unredacted_n_samples": 0,
+        "redacted_n_samples": 13,
+        "memorization_suspect": false
+      }
+    }
+  },
+  "models": {
+    "N2": {
+      "decision": "KEEP",
+      "primary_metric": "brier_score",
+      "higher_is_better": false,
+      "baseline_name": "n2_always_both",
+      "oof_parquet": "data/scores/oof/N2_oof.parquet",
+      "baseline_oof_parquet": "data/scores/baselines/N2_baseline_oof.parquet",
+      "checkpoint_dir": "models/wave3/N2",
+      "years_compared": 8,
+      "years_model_won": 8,
+      "years_baseline_won": 0,
+      "years_tied": 0,
+      "leak_alarm": false,
+      "overall_model_brier": 0.212401,
+      "overall_baseline_brier": 0.42907,
+      "overall_model_log_loss": 0.613779,
+      "overall_baseline_log_loss": 11.855638,
+      "overall_spearman_ic": 0.329222,
+      "reason": "Model beat baseline on 'brier_score' in 8/8 years (ties=0, losses=0).",
+      "oof_validation": {
+        "validate_oof_scores_passed": true,
+        "rows": 9178,
+        "sealed_rows_present": 0,
+        "min_run_time": "2019-01-01T00:00:01+00:00",
+        "max_run_time": "2026-06-11T00:00:01+00:00",
+        "max_trained_through": "2025-12-15T00:00:01+00:00",
+        "nan_count": 0,
+        "inf_count": 0,
+        "min_value": 0.284576,
+        "max_value": 0.846958,
+        "all_values_in_0_1": true,
+        "duplicate_4key_count": 0,
+        "duplicate_5key_count": 0,
+        "min_xnys_purge_sessions": 11,
+        "missing_flag_0_rows": 8292,
+        "missing_flag_1_rows": 886
+      },
+      "baseline_oof_validation": {
+        "validate_oof_scores_passed": true,
+        "rows": 9178,
+        "sealed_rows_present": 0,
+        "max_run_time": "2026-06-11T00:00:01+00:00",
+        "max_trained_through": "2025-12-15T00:00:01+00:00",
+        "nan_count": 0,
+        "inf_count": 0,
+        "all_values_in_0_1": true,
+        "duplicate_4key_count": 0,
+        "min_xnys_purge_sessions": 11
+      },
+      "checkpoint_validation": {
+        "mode": "hf",
+        "hf_backbone": "answerdotai/ModernBERT-base",
+        "trained_through": "2026-06-11T20:00:00+00:00",
+        "strictly_pre_sealed": true,
+        "matches_usable_end": true,
+        "n_params": 149399043,
+        "all_params_finite": true,
+        "cpu_reload_and_predict_passed": true,
+        "retroactive_run_time_rejected": true
+      }
+    },
+    "N3": {
+      "decision": "KEEP",
+      "primary_metric": "rmse",
+      "higher_is_better": false,
+      "baseline_name": "n3_n6_lexicon_sentiment",
+      "label_name": "equity_risk_10d_sharpe",
+      "horizon_days": 10,
+      "oof_parquet": "data/scores/oof/N3_oof.parquet",
+      "baseline_oof_parquet": "data/scores/baselines/N3_baseline_oof.parquet",
+      "checkpoint_dir": "models/wave3/n3_n6",
+      "years_compared": 8,
+      "years_model_won": 5,
+      "years_baseline_won": 3,
+      "years_tied": 0,
+      "leak_alarm": false,
+      "overall_model_rmse": 1.193749,
+      "overall_baseline_rmse": 1.164378,
+      "overall_spearman_ic": 0.074245,
+      "overall_baseline_spearman_ic": -0.00379,
+      "reason": "Model beat baseline on 'rmse' in 5/8 years (ties=0, losses=3).",
+      "oof_validation": {
+        "validate_oof_scores_passed": true,
+        "rows": 1870,
+        "sealed_rows_present": 0,
+        "min_run_time": "2019-01-02T21:00:01+00:00",
+        "max_run_time": "2026-06-10T20:00:01+00:00",
+        "max_trained_through": "2025-12-15T21:00:01+00:00",
+        "nan_count": 0,
+        "inf_count": 0,
+        "min_value": -1.203125,
+        "max_value": 1.125,
+        "duplicate_4key_count": 0,
+        "duplicate_5key_count": 0,
+        "min_xnys_purge_sessions": 11,
+        "missing_flag_0_rows": 1831,
+        "missing_flag_1_rows": 39
+      },
+      "baseline_oof_validation": {
+        "validate_oof_scores_passed": true,
+        "rows": 1870,
+        "sealed_rows_present": 0,
+        "max_run_time": "2026-06-10T20:00:01+00:00",
+        "max_trained_through": "2025-12-15T21:00:01+00:00",
+        "nan_count": 0,
+        "inf_count": 0,
+        "duplicate_4key_count": 0,
+        "min_xnys_purge_sessions": 11
+      },
+      "checkpoint_validation": {
+        "adapter_file": "models/wave3/n3_n6/adapters/N3.pt",
+        "hf_backbone": "Qwen/Qwen3-8B (4-bit NF4 + LoRA)",
+        "trained_through": "2026-06-11T20:00:00+00:00",
+        "strictly_pre_sealed": true,
+        "matches_usable_end": true,
+        "n_adapter_params": 43646976,
+        "n_head_params": 1139217,
+        "all_tensors_finite": true,
+        "nonzero_lora_B_matrices": "252/252"
+      }
+    },
+    "N4": {
+      "decision": "FALLBACK_TO_BASELINE",
+      "primary_metric": "rmse",
+      "higher_is_better": false,
+      "baseline_name": "n3_n6_lexicon_sentiment",
+      "label_name": "crypto_alt_rel_14d",
+      "horizon_days": 14,
+      "oof_parquet": "data/scores/oof/N4_oof.parquet",
+      "baseline_oof_parquet": "data/scores/baselines/N4_baseline_oof.parquet",
+      "checkpoint_dir": "models/wave3/n3_n6",
+      "years_compared": 0,
+      "years_model_won": 0,
+      "years_baseline_won": 0,
+      "years_tied": 0,
+      "leak_alarm": false,
+      "overall_model_rmse": null,
+      "overall_baseline_rmse": 0.288558,
+      "reason": "Insufficient overlapping years (0 < min_years=1) for metric 'rmse' (0 active missing_flag=0 rows; see OBS-NEWS-02).",
+      "oof_validation": {
+        "validate_oof_scores_passed": true,
+        "rows": 2719,
+        "sealed_rows_present": 0,
+        "min_run_time": "2019-01-01T00:00:01+00:00",
+        "max_run_time": "2026-06-11T00:00:01+00:00",
+        "max_trained_through": "2025-12-15T00:00:01+00:00",
+        "nan_count": 0,
+        "inf_count": 0,
+        "min_value": -0.292969,
+        "max_value": 0.28125,
+        "duplicate_4key_count": 0,
+        "duplicate_5key_count": 0,
+        "min_xnys_purge_sessions": 11,
+        "missing_flag_0_rows": 0,
+        "missing_flag_1_rows": 2719
+      },
+      "baseline_oof_validation": {
+        "validate_oof_scores_passed": true,
+        "rows": 2719,
+        "sealed_rows_present": 0,
+        "max_run_time": "2026-06-11T00:00:01+00:00",
+        "max_trained_through": "2025-12-15T00:00:01+00:00",
+        "nan_count": 0,
+        "inf_count": 0,
+        "duplicate_4key_count": 0,
+        "min_xnys_purge_sessions": 11,
+        "missing_flag_0_rows": 625
+      },
+      "checkpoint_validation": {
+        "adapter_file": "models/wave3/n3_n6/adapters/N4.pt",
+        "hf_backbone": "Qwen/Qwen3-8B (4-bit NF4 + LoRA)",
+        "trained_through": "2026-06-11T20:00:00+00:00",
+        "strictly_pre_sealed": true,
+        "matches_usable_end": true,
+        "n_adapter_params": 43646976,
+        "n_head_params": 1139217,
+        "all_tensors_finite": true,
+        "nonzero_lora_B_matrices": "0/252 (see OBS-NEWS-02)"
+      }
+    },
+    "N5": {
+      "decision": "FALLBACK_TO_BASELINE",
+      "primary_metric": "rmse",
+      "higher_is_better": false,
+      "baseline_name": "n3_n6_lexicon_sentiment",
+      "label_name": "raw_5d_return",
+      "horizon_days": 5,
+      "oof_parquet": "data/scores/oof/N5_oof.parquet",
+      "baseline_oof_parquet": "data/scores/baselines/N5_baseline_oof.parquet",
+      "checkpoint_dir": "models/wave3/n3_n6",
+      "years_compared": 8,
+      "years_model_won": 0,
+      "years_baseline_won": 8,
+      "years_tied": 0,
+      "leak_alarm": false,
+      "overall_model_rmse": 0.034191,
+      "overall_baseline_rmse": 0.030936,
+      "overall_spearman_ic": -0.006484,
+      "overall_baseline_spearman_ic": 0.029932,
+      "reason": "Model beat baseline on 'rmse' in only 0/8 years (ties=0, losses=8); falling back to baseline.",
+      "oof_validation": {
+        "validate_oof_scores_passed": true,
+        "rows": 20570,
+        "sealed_rows_present": 0,
+        "min_run_time": "2019-01-02T21:00:01+00:00",
+        "max_run_time": "2026-06-10T20:00:01+00:00",
+        "max_trained_through": "2025-12-15T21:00:01+00:00",
+        "nan_count": 0,
+        "inf_count": 0,
+        "min_value": -0.149414,
+        "max_value": 0.100098,
+        "duplicate_4key_count": 0,
+        "duplicate_5key_count": 0,
+        "min_xnys_purge_sessions": 11,
+        "missing_flag_0_rows": 20141,
+        "missing_flag_1_rows": 429
+      },
+      "baseline_oof_validation": {
+        "validate_oof_scores_passed": true,
+        "rows": 20570,
+        "sealed_rows_present": 0,
+        "max_run_time": "2026-06-10T20:00:01+00:00",
+        "max_trained_through": "2025-12-15T21:00:01+00:00",
+        "nan_count": 0,
+        "inf_count": 0,
+        "duplicate_4key_count": 0,
+        "min_xnys_purge_sessions": 11,
+        "missing_flag_0_rows": 20320
+      },
+      "checkpoint_validation": {
+        "adapter_file": "models/wave3/n3_n6/adapters/N5.pt",
+        "hf_backbone": "Qwen/Qwen3-8B (4-bit NF4 + LoRA)",
+        "trained_through": "2026-06-11T20:00:00+00:00",
+        "strictly_pre_sealed": true,
+        "matches_usable_end": true,
+        "n_adapter_params": 43646976,
+        "n_head_params": 1141797,
+        "all_tensors_finite": true,
+        "nonzero_lora_B_matrices": "252/252"
+      }
+    },
+    "N6": {
+      "decision": "FALLBACK_TO_BASELINE",
+      "primary_metric": "rmse",
+      "higher_is_better": false,
+      "baseline_name": "n3_n6_lexicon_sentiment",
+      "label_name": "raw_7d_return",
+      "horizon_days": 7,
+      "oof_parquet": "data/scores/oof/N6_oof.parquet",
+      "baseline_oof_parquet": "data/scores/baselines/N6_baseline_oof.parquet",
+      "checkpoint_dir": "models/wave3/n3_n6",
+      "years_compared": 0,
+      "years_model_won": 0,
+      "years_baseline_won": 0,
+      "years_tied": 0,
+      "leak_alarm": false,
+      "overall_model_rmse": null,
+      "overall_baseline_rmse": 0.18507,
+      "reason": "Insufficient overlapping years (0 < min_years=1) for metric 'rmse' (0 active missing_flag=0 rows; see OBS-NEWS-02).",
+      "oof_validation": {
+        "validate_oof_scores_passed": true,
+        "rows": 35347,
+        "sealed_rows_present": 0,
+        "min_run_time": "2019-01-01T00:00:01+00:00",
+        "max_run_time": "2026-06-11T00:00:01+00:00",
+        "max_trained_through": "2025-12-15T00:00:01+00:00",
+        "nan_count": 0,
+        "inf_count": 0,
+        "min_value": -0.197266,
+        "max_value": 0.306641,
+        "duplicate_4key_count": 0,
+        "duplicate_5key_count": 0,
+        "min_xnys_purge_sessions": 11,
+        "missing_flag_0_rows": 0,
+        "missing_flag_1_rows": 35347
+      },
+      "baseline_oof_validation": {
+        "validate_oof_scores_passed": true,
+        "rows": 35347,
+        "sealed_rows_present": 0,
+        "max_run_time": "2026-06-11T00:00:01+00:00",
+        "max_trained_through": "2025-12-15T00:00:01+00:00",
+        "nan_count": 0,
+        "inf_count": 0,
+        "duplicate_4key_count": 0,
+        "min_xnys_purge_sessions": 11,
+        "missing_flag_0_rows": 8085
+      },
+      "checkpoint_validation": {
+        "adapter_file": "models/wave3/n3_n6/adapters/N6.pt",
+        "hf_backbone": "Qwen/Qwen3-8B (4-bit NF4 + LoRA)",
+        "trained_through": "2026-06-11T20:00:00+00:00",
+        "strictly_pre_sealed": true,
+        "matches_usable_end": true,
+        "n_adapter_params": 43646976,
+        "n_head_params": 1142313,
+        "all_tensors_finite": true,
+        "nonzero_lora_B_matrices": "0/252 (see OBS-NEWS-02)"
+      }
+    }
+  }
+}

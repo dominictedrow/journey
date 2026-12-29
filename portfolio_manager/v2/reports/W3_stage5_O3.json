@@ -1,0 +1,326 @@
+{
+  "stage": "W3_stage5_O3",
+  "model_id": "O3",
+  "sealed_start_utc": "2026-06-28T00:00:00Z",
+  "usable_end_utc": "2026-06-11T20:00:00+00:00",
+  "device": "cuda:0",
+  "presealed_order_book_rows": 0,
+  "assets_scored": [
+    "AAPL",
+    "AMD",
+    "AMZN",
+    "AVGO",
+    "BTC/USD",
+    "ETH/USD",
+    "GOOGL",
+    "META",
+    "MSFT",
+    "MU",
+    "NVDA",
+    "SOL/USD",
+    "SPY",
+    "TSLA"
+  ],
+  "is_fake": false,
+  "elapsed_sec": 4839.435,
+  "models": {
+    "O3": {
+      "model_id": "O3",
+      "baseline_name": "o3_garch11_jump_baseline",
+      "upstream_sources": {
+        "F1": "oof:F1_oof.parquet",
+        "O1": "oof:O1_oof.parquet",
+        "N3": "oof:N3_oof.parquet",
+        "N4": "baseline:N4_baseline_oof.parquet",
+        "P1": "baseline:P1_baseline_oof.parquet",
+        "P2": "baseline:P2_baseline_oof.parquet",
+        "P3": "baseline:P3_baseline_oof.parquet",
+        "P4": "baseline:P4_baseline_oof.parquet",
+        "P5": "baseline:P5_baseline_oof.parquet",
+        "X1": "baseline:X1_baseline_oof.parquet"
+      },
+      "n_oof_rows": 62328,
+      "by_year_model": {
+        "2022": {
+          "crps_terminal": 1.606286253676463,
+          "crps_multi_horizon": 0.6881868970814146,
+          "wasserstein_terminal": 4.732840403012723,
+          "wasserstein_step": 0.02381723554488537,
+          "coverage_p10_p90": 0.6644849174729652,
+          "coverage_p10_p90_error": 0.1355150825270348,
+          "coverage_p25_p75": 0.40153671030165056,
+          "coverage_p25_p75_error": 0.09846328969834944,
+          "vol_ratio": 1071.4763606532754,
+          "sim_step_kurtosis": 8.576405990960085,
+          "real_step_kurtosis": 45.020821803588284,
+          "leak_alarm": false
+        },
+        "2023": {
+          "crps_terminal": 0.22409347524730452,
+          "crps_multi_horizon": 0.13854285791946377,
+          "wasserstein_terminal": 0.2674694998033651,
+          "wasserstein_step": 0.007482773313775904,
+          "coverage_p10_p90": 0.39171428571428574,
+          "coverage_p10_p90_error": 0.4082857142857143,
+          "coverage_p25_p75": 0.22171428571428572,
+          "coverage_p25_p75_error": 0.27828571428571425,
+          "vol_ratio": 16.74336387113687,
+          "sim_step_kurtosis": 24.09813952991571,
+          "real_step_kurtosis": 54.7967461441714,
+          "leak_alarm": false
+        },
+        "2024": {
+          "crps_terminal": 0.3672199437738671,
+          "crps_multi_horizon": 0.20594138140329754,
+          "wasserstein_terminal": 0.5176017728364717,
+          "wasserstein_step": 0.006941915878864285,
+          "coverage_p10_p90": 0.2233560090702948,
+          "coverage_p10_p90_error": 0.5766439909297052,
+          "coverage_p25_p75": 0.09013605442176871,
+          "coverage_p25_p75_error": 0.4098639455782313,
+          "vol_ratio": 30.123130467442486,
+          "sim_step_kurtosis": 19.960820336009522,
+          "real_step_kurtosis": 53.90806856593269,
+          "leak_alarm": false
+        },
+        "2025": {
+          "crps_terminal": 0.6005620599403566,
+          "crps_multi_horizon": 0.30547645127305023,
+          "wasserstein_terminal": 1.7528070076523248,
+          "wasserstein_step": 0.012517299654208905,
+          "coverage_p10_p90": 0.3414285714285714,
+          "coverage_p10_p90_error": 0.45857142857142863,
+          "coverage_p25_p75": 0.18771428571428572,
+          "coverage_p25_p75_error": 0.3122857142857143,
+          "vol_ratio": 943.3199210628443,
+          "sim_step_kurtosis": 15.176069100440898,
+          "real_step_kurtosis": 39.44056385699278,
+          "leak_alarm": false
+        },
+        "2026": {
+          "crps_terminal": 0.08504444669875925,
+          "crps_multi_horizon": 0.06017122405535244,
+          "wasserstein_terminal": 0.023176872747111717,
+          "wasserstein_step": 0.002181543451991009,
+          "coverage_p10_p90": 0.38051948051948054,
+          "coverage_p10_p90_error": 0.4194805194805195,
+          "coverage_p25_p75": 0.1961038961038961,
+          "coverage_p25_p75_error": 0.3038961038961039,
+          "vol_ratio": 1.3234561713853845,
+          "sim_step_kurtosis": 411.5466793114966,
+          "real_step_kurtosis": 44.279674548051645,
+          "leak_alarm": false
+        }
+      },
+      "by_year_baseline": {
+        "2022": {
+          "crps_terminal": 0.06324493898180958,
+          "crps_multi_horizon": 0.04886985408050368,
+          "wasserstein_terminal": 0.020396661258023835,
+          "wasserstein_step": 0.00047774041261223945,
+          "coverage_p10_p90": 0.7638019351166762,
+          "coverage_p10_p90_error": 0.03619806488332389,
+          "coverage_p25_p75": 0.4524758110415481,
+          "coverage_p25_p75_error": 0.047524188958451896,
+          "vol_ratio": 1.8627131015377703,
+          "sim_step_kurtosis": 52.11408487237916,
+          "real_step_kurtosis": 45.020821803588284,
+          "leak_alarm": false
+        },
+        "2023": {
+          "crps_terminal": 0.04923705279562583,
+          "crps_multi_horizon": 0.03730811985423147,
+          "wasserstein_terminal": 0.014320419849108746,
+          "wasserstein_step": 0.0004735810381706143,
+          "coverage_p10_p90": 0.8022857142857143,
+          "coverage_p10_p90_error": 0.0022857142857142243,
+          "coverage_p25_p75": 0.5277142857142857,
+          "coverage_p25_p75_error": 0.02771428571428569,
+          "vol_ratio": 1.2126892191783298,
+          "sim_step_kurtosis": 87.12963229270196,
+          "real_step_kurtosis": 54.7967461441714,
+          "leak_alarm": false
+        },
+        "2024": {
+          "crps_terminal": 0.0527623485815562,
+          "crps_multi_horizon": 0.039988642975282644,
+          "wasserstein_terminal": 0.01078973958313027,
+          "wasserstein_step": 0.0001795320464836916,
+          "coverage_p10_p90": 0.7545351473922902,
+          "coverage_p10_p90_error": 0.04546485260770983,
+          "coverage_p25_p75": 0.447562358276644,
+          "coverage_p25_p75_error": 0.05243764172335602,
+          "vol_ratio": 1.1552459121386502,
+          "sim_step_kurtosis": 57.746432769406326,
+          "real_step_kurtosis": 53.90806856593269,
+          "leak_alarm": false
+        },
+        "2025": {
+          "crps_terminal": 0.05323442525759666,
+          "crps_multi_horizon": 0.04094944440467243,
+          "wasserstein_terminal": 0.019147140484858105,
+          "wasserstein_step": 0.0008758933998043668,
+          "coverage_p10_p90": 0.8114285714285714,
+          "coverage_p10_p90_error": 0.011428571428571344,
+          "coverage_p25_p75": 0.5182857142857142,
+          "coverage_p25_p75_error": 0.01828571428571424,
+          "vol_ratio": 1.42948099360576,
+          "sim_step_kurtosis": 50.11352166135407,
+          "real_step_kurtosis": 39.44056385699278,
+          "leak_alarm": false
+        },
+        "2026": {
+          "crps_terminal": 0.05678170003227622,
+          "crps_multi_horizon": 0.042583378030195185,
+          "wasserstein_terminal": 0.015254445061186388,
+          "wasserstein_step": 0.00039384408250164415,
+          "coverage_p10_p90": 0.7551948051948052,
+          "coverage_p10_p90_error": 0.04480519480519485,
+          "coverage_p25_p75": 0.44025974025974024,
+          "coverage_p25_p75_error": 0.05974025974025976,
+          "vol_ratio": 1.172780595704198,
+          "sim_step_kurtosis": 52.300026266428866,
+          "real_step_kurtosis": 44.279674548051645,
+          "leak_alarm": false
+        }
+      },
+      "folds": [
+        {
+          "fold_id": "O3_y2022",
+          "val_runs": 251,
+          "train_end": "2021-12-15T21:00:01+00:00",
+          "val_start": "2022-01-03T21:00:01+00:00",
+          "val_end": "2022-12-30T21:00:01+00:00",
+          "fit_metrics": {
+            "initial_loss": 1.0003641843795776,
+            "final_loss": 0.35448116064071655,
+            "last_train_loss": 0.33917030692100525,
+            "mse_reduction_frac": 0.6456478888630299,
+            "epochs": 120.0,
+            "n_samples": 2048.0,
+            "n_params": 1793103.0
+          }
+        },
+        {
+          "fold_id": "O3_y2023",
+          "val_runs": 250,
+          "train_end": "2022-12-14T21:00:01+00:00",
+          "val_start": "2023-01-03T21:00:01+00:00",
+          "val_end": "2023-12-29T21:00:01+00:00",
+          "fit_metrics": {
+            "initial_loss": 1.001443862915039,
+            "final_loss": 0.3649451434612274,
+            "last_train_loss": 0.3348982632160187,
+            "mse_reduction_frac": 0.6355810275785885,
+            "epochs": 120.0,
+            "n_samples": 2048.0,
+            "n_params": 1793103.0
+          }
+        },
+        {
+          "fold_id": "O3_y2024",
+          "val_runs": 252,
+          "train_end": "2023-12-13T21:00:01+00:00",
+          "val_start": "2024-01-02T21:00:01+00:00",
+          "val_end": "2024-12-31T21:00:01+00:00",
+          "fit_metrics": {
+            "initial_loss": 1.000254511833191,
+            "final_loss": 0.37397822737693787,
+            "last_train_loss": 0.3739123046398163,
+            "mse_reduction_frac": 0.6261169302885334,
+            "epochs": 120.0,
+            "n_samples": 2048.0,
+            "n_params": 1793103.0
+          }
+        },
+        {
+          "fold_id": "O3_y2025",
+          "val_runs": 250,
+          "train_end": "2024-12-13T21:00:01+00:00",
+          "val_start": "2025-01-02T21:00:01+00:00",
+          "val_end": "2025-12-31T21:00:01+00:00",
+          "fit_metrics": {
+            "initial_loss": 1.000895380973816,
+            "final_loss": 0.3771420419216156,
+            "last_train_loss": 0.3238316774368286,
+            "mse_reduction_frac": 0.6231953418001818,
+            "epochs": 120.0,
+            "n_samples": 2048.0,
+            "n_params": 1793103.0
+          }
+        },
+        {
+          "fold_id": "O3_y2026",
+          "val_runs": 110,
+          "train_end": "2025-12-15T21:00:01+00:00",
+          "val_start": "2026-01-02T21:00:01+00:00",
+          "val_end": "2026-06-10T20:00:01+00:00",
+          "fit_metrics": {
+            "initial_loss": 1.0014537572860718,
+            "final_loss": 0.3918146789073944,
+            "last_train_loss": 0.3501228392124176,
+            "mse_reduction_frac": 0.6087540976737581,
+            "epochs": 120.0,
+            "n_samples": 2048.0,
+            "n_params": 1793103.0
+          }
+        }
+      ],
+      "checkpoint": "C:\\Users\\blazi\\AI_projects\\Vibe_models\\quant_pipeline\\portfolio_manager\\v2\\models\\wave3\\O3",
+      "decision": "FALLBACK_TO_BASELINE",
+      "beats_baseline_majority": false,
+      "leak_alarm": false,
+      "leak_alarm_years": [],
+      "leak_alarm_details": [],
+      "primary_metric": "crps_terminal",
+      "higher_is_better": false,
+      "years_compared": 5,
+      "years_model_won": 0,
+      "years_baseline_won": 5,
+      "years_tied": 0,
+      "per_year": [
+        {
+          "year": 2022,
+          "model_value": 1.606286253676463,
+          "baseline_value": 0.06324493898180958,
+          "delta": 1.5430413146946536,
+          "winner": "baseline",
+          "year_leak_alarm": false
+        },
+        {
+          "year": 2023,
+          "model_value": 0.22409347524730452,
+          "baseline_value": 0.04923705279562583,
+          "delta": 0.1748564224516787,
+          "winner": "baseline",
+          "year_leak_alarm": false
+        },
+        {
+          "year": 2024,
+          "model_value": 0.3672199437738671,
+          "baseline_value": 0.0527623485815562,
+          "delta": 0.31445759519231087,
+          "winner": "baseline",
+          "year_leak_alarm": false
+        },
+        {
+          "year": 2025,
+          "model_value": 0.6005620599403566,
+          "baseline_value": 0.05323442525759666,
+          "delta": 0.5473276346827599,
+          "winner": "baseline",
+          "year_leak_alarm": false
+        },
+        {
+          "year": 2026,
+          "model_value": 0.08504444669875925,
+          "baseline_value": 0.05678170003227622,
+          "delta": 0.028262746666483034,
+          "winner": "baseline",
+          "year_leak_alarm": false
+        }
+      ],
+      "reason": "Model beat baseline on 'crps_terminal' in only 0/5 years (ties=0, losses=5); falling back to baseline."
+    }
+  }
+}

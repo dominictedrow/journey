@@ -437,12 +437,16 @@ class N1NewsFilterModel(BaseV2Model):
         if len(article_ids) == 0:
             return [], np.zeros((0,), dtype=np.float64), np.zeros((0,), dtype=np.int8)
 
-        input_ids, attn_mask = self._tokenize(texts)
         device = next(self.net.parameters()).device
         self.net.eval()
+        infer_bs = max(1, int(self.config.get("inference", {}).get("batch_size", 64)))
+        prob_chunks: list[np.ndarray] = []
         with torch.no_grad():
-            probs = self.net(input_ids.to(device), attn_mask.to(device))
-        vals = probs.detach().cpu().to(torch.float64).numpy().reshape(-1)
+            for start in range(0, len(texts), infer_bs):
+                b_ids, b_mask = self._tokenize(texts[start : start + infer_bs])
+                b_probs = self.net(b_ids.to(device), b_mask.to(device))
+                prob_chunks.append(b_probs.detach().cpu().to(torch.float64).numpy().reshape(-1))
+        vals = np.concatenate(prob_chunks, axis=0) if prob_chunks else np.zeros((0,), dtype=np.float64)
         if not np.isfinite(vals).all():
             raise RuntimeError("N1 produced non-finite relevance score(s).")
         vals = np.clip(vals, 0.0, 1.0)

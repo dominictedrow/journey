@@ -52,18 +52,83 @@ def _load_fake_tables() -> tuple[pd.DataFrame, pd.DataFrame]:
     return series, labels
 
 
+def _real_sample_equities(limit: int = 36) -> list[str]:
+    all_syms = sorted(
+        f.stem.replace("_1Day", "")
+        for f in (DATA_CLEAN_DIR / "d1_alpaca_bars").glob("*_1Day.parquet")
+    )
+    picked = all_syms[:limit]
+    if "SPY" in all_syms and "SPY" not in picked:
+        picked = [*picked[:-1], "SPY"]
+    return sorted(set(picked))
+
+
+_REAL_PRESEALED_CACHE: tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame] | None = None
+
+
 def _load_real_presealed() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Load real data strictly BEFORE sealed_cutoff using DuckDB pushdown (never opens sealed rows)."""
+    """Load real 36-asset + macro pre-sealed slice strictly BEFORE sealed_cutoff via DuckDB pushdown."""
+    global _REAL_PRESEALED_CACHE
+    if _REAL_PRESEALED_CACHE is not None:
+        return _REAL_PRESEALED_CACHE
+
+    import duckdb
+
+    from contracts.schemas import coerce_utc_timestamps
+
     strict_pre = REAL_SEALED_CUTOFF - pd.Timedelta(seconds=1)
-    series = load_clean_series_tables(DATA_CLEAN_DIR, max_known_time=strict_pre)
+    sample_syms = _real_sample_equities(36)
+    d1_files = [
+        str(DATA_CLEAN_DIR / "d1_alpaca_bars" / f"{sym}_1Day.parquet")
+        for sym in sample_syms
+        if (DATA_CLEAN_DIR / "d1_alpaca_bars" / f"{sym}_1Day.parquet").is_file()
+    ]
+    macro_part = load_clean_series_tables(
+        DATA_CLEAN_DIR,
+        include_price=False,
+        include_macro=True,
+        include_earnings=False,
+        include_membership=True,
+        max_known_time=strict_pre,
+    )
+    con = duckdb.connect()
+    try:
+        cutoff_dt = strict_pre.to_pydatetime()
+        price_df = coerce_utc_timestamps(
+            con.execute(
+                "SELECT asset_id, event_time, known_time, field, value, source "
+                "FROM read_parquet(?) WHERE known_time <= ?",
+                [d1_files, cutoff_dt],
+            ).df(),
+            ("event_time", "known_time"),
+        )
+        d11_path = DATA_CLEAN_DIR / "d11_earnings" / "series.parquet"
+        if d11_path.is_file():
+            earn_df = coerce_utc_timestamps(
+                con.execute(
+                    "SELECT asset_id, event_time, known_time, field, value, source "
+                    "FROM read_parquet(?) WHERE known_time <= ? AND asset_id IN (SELECT UNNEST(?))",
+                    [str(d11_path), cutoff_dt, sample_syms],
+                ).df(),
+                ("event_time", "known_time"),
+            )
+        else:
+            earn_df = price_df.iloc[0:0].copy()
+    finally:
+        con.close()
+
+    series = pd.concat([price_df, macro_part, earn_df], ignore_index=True)
+    series["value"] = pd.to_numeric(series["value"], errors="coerce").astype("float64")
     labels = load_labels_table(
         DATA_LABELS_DIR / "labels.parquet",
         label_name="raw_5d_return",
         max_label_end_time=REAL_SEALED_CUTOFF,
         max_run_time=REAL_USABLE_END,
     )
+    labels = labels.loc[labels["asset_id"].isin(sample_syms)].reset_index(drop=True)
     membership = load_membership_intervals(DATA_CLEAN_DIR, max_known_time=strict_pre)
-    return series, labels, membership
+    _REAL_PRESEALED_CACHE = (series, labels, membership)
+    return _REAL_PRESEALED_CACHE
 
 
 def _perturb_future_series(series: pd.DataFrame, cutoff_rt: pd.Timestamp) -> pd.DataFrame:
@@ -516,10 +581,7 @@ def test_real_presealed_future_perturbation_and_delay() -> None:
     series, _, membership = _load_real_presealed()
     assert series["known_time"].max() < REAL_SEALED_CUTOFF
 
-    assets = sorted(
-        f.stem.replace("_1Day", "")
-        for f in (DATA_CLEAN_DIR / "d1_alpaca_bars").glob("*_1Day.parquet")
-    )[:12]
+    assets = _real_sample_equities(12)
     probe_rts = [
         pd.Timestamp("2020-06-15T21:00:01Z"),
         pd.Timestamp("2023-10-16T21:00:01Z"),
@@ -588,10 +650,7 @@ def test_real_presealed_shuffled_label_null_check() -> None:
     assert labels["run_time"].max() <= REAL_USABLE_END
 
     # Sample every 5th trading-day run_time (non-overlapping 5d equity horizon) across 36 D1 equities/ETFs
-    eq_assets = sorted(
-        f.stem.replace("_1Day", "")
-        for f in (DATA_CLEAN_DIR / "d1_alpaca_bars").glob("*_1Day.parquet")
-    )
+    eq_assets = _real_sample_equities(36)
     eq_labels = labels.loc[labels["asset_id"].isin(eq_assets) & (labels["run_time"] >= "2016-06-01T00:00:00Z")].copy()
     uniq_rts = sorted(pd.DatetimeIndex(eq_labels["run_time"]).tz_convert("UTC").unique().tolist())
     sampled_rts = uniq_rts[::5]

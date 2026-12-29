@@ -1,0 +1,149 @@
+{
+  "stage": "W3_stage6_O4",
+  "model_id": "O4",
+  "sealed_start_utc": "2026-06-28T00:00:00Z",
+  "usable_end_utc": "2026-06-11T20:00:00+00:00",
+  "device": "cuda:0",
+  "all_21_models_loaded_cleanly": true,
+  "checkpoint_dirs_present": "18/18",
+  "is_fake": false,
+  "elapsed_sec": 3037.865,
+  "models": {
+    "O4": {
+      "model_id": "O4",
+      "baseline_name": "o4_fixed_vol_levels",
+      "upstream_sources": {
+        "O1": "oof:O1_oof.parquet",
+        "O2": "baseline:O2_baseline_oof.parquet",
+        "O3": "baseline:O3_baseline_oof.parquet"
+      },
+      "n_oof_rows": 25704,
+      "by_year_model": {
+        "2024": {
+          "mean_trade_pnl": -0.004247142865267887,
+          "n_trades": 3528,
+          "leak_alarm": false
+        },
+        "2025": {
+          "mean_trade_pnl": 0.0004755520611565034,
+          "n_trades": 3500,
+          "leak_alarm": false
+        },
+        "2026": {
+          "mean_trade_pnl": -0.0025621581790230986,
+          "n_trades": 1540,
+          "leak_alarm": false
+        }
+      },
+      "by_year_baseline": {
+        "2024": {
+          "mean_trade_pnl": -0.0074565937214885695,
+          "n_trades": 3528,
+          "leak_alarm": false
+        },
+        "2025": {
+          "mean_trade_pnl": -0.004516233975894232,
+          "n_trades": 3500,
+          "leak_alarm": false
+        },
+        "2026": {
+          "mean_trade_pnl": -0.009368965016705422,
+          "n_trades": 1540,
+          "leak_alarm": false
+        }
+      },
+      "folds": [
+        {
+          "fold_id": "O4_y2024",
+          "train_pairs": 6726,
+          "val_runs": 252,
+          "train_end": "2023-12-13T21:00:01+00:00",
+          "val_start": "2024-01-02T21:00:01+00:00",
+          "val_end": "2024-12-31T21:00:01+00:00",
+          "fit_metrics": {
+            "initial_loss": 0.0028601649682968855,
+            "final_loss": -0.020566724240779877,
+            "loss_ratio": -7.190747550840238,
+            "r2_log_dist": null,
+            "order_valid_rate": 1.0,
+            "n_params": 62092.0,
+            "loss_mode_pnl": 1.0
+          }
+        },
+        {
+          "fold_id": "O4_y2025",
+          "train_pairs": 10254,
+          "val_runs": 250,
+          "train_end": "2024-12-13T21:00:01+00:00",
+          "val_start": "2025-01-02T21:00:01+00:00",
+          "val_end": "2025-12-31T21:00:01+00:00",
+          "fit_metrics": {
+            "initial_loss": 0.0051011196337640285,
+            "final_loss": -0.017946656793355942,
+            "loss_ratio": -3.5181799451571405,
+            "r2_log_dist": null,
+            "order_valid_rate": 1.0,
+            "n_params": 62092.0,
+            "loss_mode_pnl": 1.0
+          }
+        },
+        {
+          "fold_id": "O4_y2026",
+          "train_pairs": 13760,
+          "val_runs": 110,
+          "train_end": "2025-12-15T21:00:01+00:00",
+          "val_start": "2026-01-02T21:00:01+00:00",
+          "val_end": "2026-06-10T20:00:01+00:00",
+          "fit_metrics": {
+            "initial_loss": 0.005116856191307306,
+            "final_loss": -0.01726972684264183,
+            "loss_ratio": -3.3750658992488876,
+            "r2_log_dist": null,
+            "order_valid_rate": 1.0,
+            "n_params": 62092.0,
+            "loss_mode_pnl": 1.0
+          }
+        }
+      ],
+      "checkpoint": "C:\\Users\\blazi\\AI_projects\\Vibe_models\\quant_pipeline\\portfolio_manager\\v2\\models\\wave3\\O4",
+      "decision": "KEEP",
+      "beats_baseline_majority": true,
+      "leak_alarm": false,
+      "leak_alarm_years": [],
+      "leak_alarm_details": [],
+      "primary_metric": "mean_trade_pnl",
+      "higher_is_better": true,
+      "years_compared": 3,
+      "years_model_won": 3,
+      "years_baseline_won": 0,
+      "years_tied": 0,
+      "per_year": [
+        {
+          "year": 2024,
+          "model_value": -0.004247142865267887,
+          "baseline_value": -0.0074565937214885695,
+          "delta": 0.003209450856220683,
+          "winner": "model",
+          "year_leak_alarm": false
+        },
+        {
+          "year": 2025,
+          "model_value": 0.0004755520611565034,
+          "baseline_value": -0.004516233975894232,
+          "delta": 0.0049917860370507355,
+          "winner": "model",
+          "year_leak_alarm": false
+        },
+        {
+          "year": 2026,
+          "model_value": -0.0025621581790230986,
+          "baseline_value": -0.009368965016705422,
+          "delta": 0.006806806837682323,
+          "winner": "model",
+          "year_leak_alarm": false
+        }
+      ],
+      "reason": "Model beat baseline on 'mean_trade_pnl' in 3/3 years (ties=0, losses=0)."
+    }
+  }
+}

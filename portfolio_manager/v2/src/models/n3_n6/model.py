@@ -487,7 +487,8 @@ class _BaseNewsLoRAModel(BaseV2Model):
     def load_adapter_payload(self, payload: dict[str, Any]) -> None:
         self.backbone.load_adapter_state_dict(self.adapter_name, payload["adapter_state"])
         self.head.load_state_dict(payload["head_state"])
-        self.head.to("cpu")
+        backbone_dev = next(self.backbone.parameters()).device
+        self.head.to(backbone_dev)
         self.head.eval()
         if payload.get("trained_through") is not None:
             self.trained_through = _to_utc_ts(payload["trained_through"])
@@ -548,7 +549,8 @@ class _BaseNewsLoRAModel(BaseV2Model):
         if model.backbone_cfg.mode == "tiny_cpu":
             model.backbone.to("cpu")
         model.backbone.eval()
-        model.head.to("cpu")
+        backbone_dev = next(model.backbone.parameters()).device
+        model.head.to(backbone_dev)
         model.head.eval()
         if meta.get("trained_through") is not None:
             model.trained_through = _to_utc_ts(meta["trained_through"])

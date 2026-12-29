@@ -4,7 +4,29 @@
 
 ---
 
-## CURRENT CHECKPOINT: v47 / 2026-12-28 (Session 41 Complete, D-106 — Unified `v1` + `day_trader` RTH Live Paper Scheduler Active on Single `qt_db` Container)
+## CURRENT CHECKPOINT: v48 / 2026-12-29 (Session 42 Complete, D-107 — `portfolio_manager/v2` Wave 3 Full 21-Model Walk-Forward Training & Independent Leak Audits Complete; Sealed Holdout Untouched)
+
+| | |
+|---|---|
+| **Phase** | **`portfolio_manager/v2` WAVE 3 COMPLETE (`21 / 21` MODELS TRAINED, OOF-SCORED & LEAK-AUDITED `PASS`, `D-107` / `EXP-033`):** (1) **Gates & Dual-GPU Execution:** Signed `portfolio_manager/v2/reports/data_gate.json` (`free_data`), passed per-card VRAM gates on `RTX 5070` (`cuda:0`, 12 GB) & `RTX 5060` (`cuda:1`, 8 GB), and trained **Stages `0..6`** across all **21 models** (`N1..N6`, `P1..P5`, `X1..X4`, `F1..F2`, `O1..O4`) + Stage 0 baselines strictly pre-sealed (`< 2026-06-28T00:00:00Z`, `>= 10` XNYS purge sessions, `>= 20` for `X1`) with at most 1 GPU job per card and **10 independent CPU stage-gate leak audits — ALL `PASS` (`0` sealed rows `>= 2026-06-28T00:00:00Z` opened anywhere)**. (2) **Authoritative `KEEP` vs `FALLBACK_TO_BASELINE` Scorecard:** **`8` `KEEP` models** beat their baseline out-of-fold (`N1` `ModernBERT` `7/8` yrs IC `+0.3585`, `N2` Hierarchical `ModernBERT` `8/8` yrs Brier `0.2124`, `N3` `Qwen3-8B` 4-bit LoRA Eq Risk `5/8` yrs + `<=2024` redaction audit `PASS`, `X2` Consumer SSM UMich OOF `r=+0.494`, `X3` Global Health MAE `94.5%` masked-MSE drop, `F1` `LightGBM` cross-sectional ranker `3/5` yrs `2026-H1` Run IC `+0.0853`, `O1` `Kronos-small` `24.7M` calibrated chart history `3/5` yrs Brier & log-loss, `O4` Combined Verdict Multi-Head MLP `3/3` yrs `+32..+68 bps`/trade & `100%` valid brackets); **`13` `FALLBACK_TO_BASELINE` models** (`N4..N6, P1..P5, X1, X4, F2, O2, O3`) route upstream OOF slots to their winning Stage 0 / domain baselines while keeping all `21/21` pre-sealed checkpoints (`18/18` dirs in `models/wave3/`, `0` pickle files). (3) **End-to-End Verification:** `load_pipeline_models_from_dir("models/wave3")` + pre-sealed `PortfolioPipelineRunner` (`2026-06-25T20:00:01Z`) emitted **`21/21` models** (`4,131` validated score rows); **`350 / 350` `pytest` PASS**, `ruff` `0` errors, `contracts-v1` diff empty. |
+| **Last session** | S42 ([handoff](docs/handoffs/2026-12-29_s42_v2_wave3_21_model_training.md)) |
+| **DB / Live** | `qt_db` (`:54320`, `public` mig `18`, `dt` mig `001`) & `qt_db_backup` (`:54321`) **Up (healthy)**. `\quant_trader\scheduler` **Running** (`portfolio_manager/v1` on `PA3BKC...` `\$1,000` + `day_trader` RTH on `PA3A19AIG` `\$1,000`). `v2` Wave 3 `21/21` checkpoints saved on `D:\quant_pipeline\portfolio_manager\v2\models\wave3\`; Wave 4 `T5` sealed period (`>= 2026-06-28T00:00:00Z`) **UNOPENED**. |
+| **Git** | Branch `vibe/quant_trader` — S41 (`1157834`) pushed to `origin/vibe/quant_trader`; S42 Wave 3 code, tests, reports, `EXP-033`, and `v48` governance files verified locally awaiting Dom's commit/push OK. |
+
+### Next exact task
+1. **Commit & push Wave 3 (`D-107` / `EXP-033`, on Dom's OK):** Secret-scan and commit explicit `portfolio_manager/v2` Wave 3 drivers, model fixes, tests, reports, and `v48` governance docs on `vibe/quant_trader` (`data/` and `models/` junctions remain gitignored on `D:`).
+2. **Wave 4 `T5` One-Shot Sealed Evaluation (`2026-06-28 .. 2026-12-28`, on Dom's go-ahead):** Run the frozen Wave 3 `v2` system **once and only once** (zero retuning allowed once opened) on the 6-month sealed holdout (`T5`), then launch the 2-week Alpaca paper gate on `PA3BRJ...` (`\$1,000`, `T6`) and write `reports/final_validation.md` (`T7`).
+3. **Unattended Live Benchmarks (`v1` + `day_trader`):** Keep `\quant_trader\scheduler` + Docker `qt_db` running `v1` (`PA3BKC...` `\$1,000`) and `day_trader` (`PA3A19AIG` `\$1,000`, accumulating sub-second `dt.raw_l1_ticks` & `1m` bars during RTH).
+
+### Open questions for Dom
+- [ ] Ready to commit (and push) `portfolio_manager/v2` Wave 3 (`D-107` / `EXP-033`) on `vibe/quant_trader`?
+- [ ] Want to proceed to **Wave 4 `T5`** (the one-shot evaluation on the untouched `2026-06-28 .. 2026-12-28` sealed holdout)?
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v47 / 2026-12-28 (Session 41 Complete, D-106 — Unified `v1` + `day_trader` RTH Live Paper Scheduler Active on Single `qt_db` Container)
 
 | | |
 |---|---|

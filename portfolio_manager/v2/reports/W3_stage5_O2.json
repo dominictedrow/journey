@@ -1,0 +1,153 @@
+{
+  "stage": "W3_stage5_O2",
+  "model_id": "O2",
+  "sealed_start_utc": "2026-06-28T00:00:00Z",
+  "usable_end_utc": "2026-06-11T20:00:00+00:00",
+  "device": "cuda:0",
+  "presealed_order_book_rows": 0,
+  "presealed_order_fill_label_rows": 0,
+  "data_gap_note": "Pre-sealed order_book.parquet (`time < 2026-06-28T00:00:00Z`) contains 0 rows because Wave 1 D2 stock quotes (`2026-10-01..2026-12-24`) and D4 crypto L2 order-book depth (`2026-11-22..2026-12-28`) lie 100% inside the sealed holdout period (`>= 2026-06-28T00:00:00Z`). Per SEALED-PERIOD INTEGRITY RULE, zero rows `>= 2026-06-28T00:00:00Z` were opened. O2 was calibrated strictly on pre-sealed `ob_missing_flag=1` + pre-sealed upstream OOF scores + pre-sealed daily candle volatility (`< 2026-06-28T00:00:00Z`), emitted `O2_oof.parquet` with `missing_flag=1`, and recorded `FALLBACK_TO_BASELINE` plainly.",
+  "is_fake": false,
+  "elapsed_sec": 327.328,
+  "models": {
+    "O2": {
+      "model_id": "O2",
+      "baseline_name": "o2_top_of_book_touch_baseline",
+      "upstream_sources": {
+        "F1": "oof:F1_oof.parquet",
+        "O1": "oof:O1_oof.parquet",
+        "N3": "oof:N3_oof.parquet",
+        "N4": "baseline:N4_baseline_oof.parquet",
+        "P1": "baseline:P1_baseline_oof.parquet",
+        "P2": "baseline:P2_baseline_oof.parquet",
+        "P3": "baseline:P3_baseline_oof.parquet",
+        "P4": "baseline:P4_baseline_oof.parquet",
+        "P5": "baseline:P5_baseline_oof.parquet",
+        "X1": "baseline:X1_baseline_oof.parquet"
+      },
+      "n_oof_rows": 80136,
+      "oof_missing_flag_1_frac": 1.0,
+      "folds": [
+        {
+          "fold_id": "O2_y2022",
+          "train_pairs": 816,
+          "val_runs": 251,
+          "train_end": "2021-12-15T21:00:01+00:00",
+          "val_start": "2022-01-03T21:00:01+00:00",
+          "val_end": "2022-12-30T21:00:01+00:00",
+          "presealed_order_book_rows": 0,
+          "fit_metrics": {
+            "initial_loss": 0.3734108741376914,
+            "final_loss": 0.30438941717147827,
+            "initial_nll": 0.3734108741376914,
+            "final_nll": 0.30438941717147827,
+            "initial_brier": 0.11237687851284064,
+            "final_brier": 0.10050667077302933,
+            "epoch_last_nll": 0.3076530186568989,
+            "epoch_last_brier": 0.1002293646919961,
+            "n_params": 51757.0,
+            "epochs": 50.0
+          }
+        },
+        {
+          "fold_id": "O2_y2023",
+          "train_pairs": 1092,
+          "val_runs": 250,
+          "train_end": "2022-12-14T21:00:01+00:00",
+          "val_start": "2023-01-03T21:00:01+00:00",
+          "val_end": "2023-12-29T21:00:01+00:00",
+          "presealed_order_book_rows": 0,
+          "fit_metrics": {
+            "initial_loss": 0.36594458680222,
+            "final_loss": 0.27145519852638245,
+            "initial_nll": 0.36594458680222,
+            "final_nll": 0.27145519852638245,
+            "initial_brier": 0.10933526486590289,
+            "final_brier": 0.08573436737060547,
+            "epoch_last_nll": 0.2817622032286464,
+            "epoch_last_brier": 0.08884855203222537,
+            "n_params": 51757.0,
+            "epochs": 50.0
+          }
+        },
+        {
+          "fold_id": "O2_y2024",
+          "train_pairs": 1368,
+          "val_runs": 252,
+          "train_end": "2023-12-13T21:00:01+00:00",
+          "val_start": "2024-01-02T21:00:01+00:00",
+          "val_end": "2024-12-31T21:00:01+00:00",
+          "presealed_order_book_rows": 0,
+          "fit_metrics": {
+            "initial_loss": 0.35199694335460663,
+            "final_loss": 0.26578301191329956,
+            "initial_nll": 0.35199694335460663,
+            "final_nll": 0.26578301191329956,
+            "initial_brier": 0.10642662497107373,
+            "final_brier": 0.08439750224351883,
+            "epoch_last_nll": 0.2808464671983275,
+            "epoch_last_brier": 0.08974207149342049,
+            "n_params": 51757.0,
+            "epochs": 50.0
+          }
+        },
+        {
+          "fold_id": "O2_y2025",
+          "train_pairs": 1644,
+          "val_runs": 250,
+          "train_end": "2024-12-13T21:00:01+00:00",
+          "val_start": "2025-01-02T21:00:01+00:00",
+          "val_end": "2025-12-31T21:00:01+00:00",
+          "presealed_order_book_rows": 0,
+          "fit_metrics": {
+            "initial_loss": 0.35095917947084,
+            "final_loss": 0.269709050655365,
+            "initial_nll": 0.35095917947084,
+            "final_nll": 0.269709050655365,
+            "initial_brier": 0.10695909028782428,
+            "final_brier": 0.08509019017219543,
+            "epoch_last_nll": 0.279721788845016,
+            "epoch_last_brier": 0.08875967479012545,
+            "n_params": 51757.0,
+            "epochs": 50.0
+          }
+        },
+        {
+          "fold_id": "O2_y2026",
+          "train_pairs": 1908,
+          "val_runs": 110,
+          "train_end": "2025-12-15T21:00:01+00:00",
+          "val_start": "2026-01-02T21:00:01+00:00",
+          "val_end": "2026-06-10T20:00:01+00:00",
+          "presealed_order_book_rows": 0,
+          "fit_metrics": {
+            "initial_loss": 0.34567315752307576,
+            "final_loss": 0.2635502815246582,
+            "initial_nll": 0.34567315752307576,
+            "final_nll": 0.2635502815246582,
+            "initial_brier": 0.1063535686271886,
+            "final_brier": 0.08251740038394928,
+            "epoch_last_nll": 0.2788834738234679,
+            "epoch_last_brier": 0.08760200726489226,
+            "n_params": 51757.0,
+            "epochs": 50.0
+          }
+        }
+      ],
+      "checkpoint": "C:\\Users\\blazi\\AI_projects\\Vibe_models\\quant_pipeline\\portfolio_manager\\v2\\models\\wave3\\O2",
+      "decision": "FALLBACK_TO_BASELINE",
+      "beats_baseline_majority": false,
+      "leak_alarm": false,
+      "leak_alarm_years": [],
+      "leak_alarm_details": [],
+      "primary_metric": "brier_score",
+      "higher_is_better": false,
+      "years_compared": 0,
+      "years_model_won": 0,
+      "years_baseline_won": 0,
+      "years_tied": 0,
+      "per_year": [],
+      "reason": "Pre-sealed order_book.parquet (`time < 2026-06-28T00:00:00Z`) contains 0 rows because Wave 1 D2 stock quotes (`2026-10-01..2026-12-24`) and D4 crypto L2 order-book depth (`2026-11-22..2026-12-28`) lie 100% inside the sealed holdout period (`>= 2026-06-28T00:00:00Z`). Per SEALED-PERIOD INTEGRITY RULE, zero rows `>= 2026-06-28T00:00:00Z` were opened. O2 was calibrated strictly on pre-sealed `ob_missing_flag=1` + pre-sealed upstream OOF scores + pre-sealed daily candle volatility (`< 2026-06-28T00:00:00Z`), emitted `O2_oof.parquet` with `missing_flag=1`, and recorded `FALLBACK_TO_BASELINE` plainly."
+    }
+  }
+}
