@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=80"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "skin_tone_labels"
+version = "0.1.0"
+description = "Whose skin tone label? Measurement validity and its effect on dermatology fairness audits."
+requires-python = ">=3.12"
+dependencies = [
+    # Versions shared with the sibling CEO_farm projects. Do not change these.
+    "numpy>=2.5",
+    "pandas>=3.1,<4",
+    "streamlit==1.69.0",
+    "pillow==13.0.0",
+    "torch==2.16.0",
+    "transformers==5.27.1",
+    # Project-specific.
+    "torchvision",
+    "scikit-learn",
+    "scipy>=1.16",
+    "statsmodels>=0.15",
+    "plotly>=6",
+    "httpx",
+    "pyarrow",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-xdist", "ruff"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+markers = [
+    "slow: loads a model or runs for more than a few seconds",
+    "network: needs internet access",
+]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["._*"]
+
+[tool.ruff.lint]
+# The FAT drive marks every file executable, so this rule is always wrong here.
+extend-ignore = ["EXE002"]
