@@ -49,7 +49,7 @@ An audit stratifying by Monk-US evaluates a darkest subgroup of 206 cases. The s
 stratifying by Monk-India evaluates 51. They share 42. So "the labels agree closely enough
 that the choice cannot matter" is not available as a defence, and the open question is
 whether the fairness *verdict* moves with the label — which, as far as a focused search
-found, nobody has tested empirically. Schumann et al. name it as future work; a
+found, nobody has tested empirically. This repo tests it; the answer is below. Schumann et al. name it as future work; a
 [2025 npj Digital Medicine reliability study](https://doi.org/10.1038/s41746-025-01975-7)
 concludes that annotator variability "calls into question the utility of subjective skin tone
 scales for fairness evaluation" without running the experiment.
@@ -60,11 +60,44 @@ dermatologist-estimated Fitzpatrick at 0.554. A clinician reading a photograph i
 pigmentation, while the self-report instrument asks about sun response — which is what
 Fitzpatrick's 1975 scale was actually built to measure.
 
+## The answer, measured
+
+A deliberately ordinary classifier (a linear probe on frozen CLIP ViT-B/32 features, eleven
+condition classes, out-of-fold) was audited four times over, changing only which skin-tone
+label defines the strata. Gaps are lightest minus darkest, so a positive gap means the model
+does better on lighter skin.
+
+| Stratifying label | darkest n | balanced-accuracy gap |
+|---|---|---|
+| self-reported Fitzpatrick | 253 | **-0.127 [-0.245, -0.003]** |
+| dermatologist Fitzpatrick | 267 | +0.063 [-0.023, +0.134] |
+| Monk, US raters | 108 | +0.056 [-0.113, +0.151] |
+| Monk, India raters | 27 | +0.088 [-0.144, +0.139] |
+
+An auditor stratifying by self-reported Fitzpatrick finds a disparity favouring *darker* skin,
+with an interval clear of zero. An auditor stratifying by US Monk ratings finds one favouring
+*lighter* skin on macro AUC (+0.106 [+0.019, +0.178]). Same model, same cases, same code.
+
+It is not an artifact of missing self-reports. Restricted to the 1,412 cases that carry all
+four labels, so that every label describes *identical* people, the balanced-accuracy gap is
+still **-0.119** by self-reported Fitzpatrick and **+0.108** by dermatologist Fitzpatrick.
+
+And the difference between those two is itself significant, which is the claim that actually
+matters: bootstrapping `gap(a) - gap(b)` paired on the same cases gives
+**-0.227 [-0.371, -0.041]** for the two Fitzpatrick labels. Two columns a reader would both
+call "Fitzpatrick skin type" disagree about the direction of the harm.
+
+Five of the six label pairs move the verdict on at least one metric. The one that does not is
+Monk US versus Monk India — the pair that agrees most (kappa 0.632). Where the labels measure
+the same construct the verdict is stable; where they measure different constructs it is not.
+That is what rules out "any two labels disagree, so this is just noise".
+
 ## Status
 
-In progress. The data layer and the agreement analysis are done and tested; the classifier
-and the fairness comparison are being built. Every number on this page is reproduced from the
-public CSVs by this repository's own test suite.
+In progress. The data layer, the agreement analysis, the classifier and the fairness
+comparison are done and tested. Still to come: the audit pass, the interactive app, and the
+write-up. Every number on this page is reproduced from the public CSVs by this repository's
+own test suite.
 
 See [START_HERE.md](START_HERE.md) for the current checkpoint and
 [docs/RESEARCH.md](docs/RESEARCH.md) for the verified findings and the prior-art check behind
