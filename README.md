@@ -15,7 +15,7 @@ photographs:
 
 They disagree. Substantially, and not at random.
 
-## The finding that started this
+## How much they disagree
 
 Counted directly from the public SCIN CSVs, over the same 5,033 images:
 
@@ -26,15 +26,58 @@ Counted directly from the public SCIN CSVs, over the same 5,033 images:
 | 6-10 | **455** | **115** |
 
 US-based annotators place roughly four times as many images in the darkest tones as
-India-based annotators do, on identical photographs.
+India-based annotators do, on identical photographs. For Fitzpatrick type VI, self-report
+gives 143 cases where dermatologists give 69.
 
-And for Fitzpatrick type VI, self-report gives 143 cases where dermatologists give 69 — so
-even *the size of the darkest subgroup* depends on who labeled it.
+**That annotator region shifts Monk ratings is not a new finding** — it is established by
+[Schumann et al., NeurIPS 2023](https://arxiv.org/abs/2305.09073), who ran it across five
+regions on portrait imagery. What is new here is the size of the effect in dermatology, on
+5,033 clinical photographs rather than 19 portraits, and what follows from it.
+
+## The question this repo actually answers
+
+Agreement between the two Monk rater pools is the *highest* in the dataset — quadratic
+weighted kappa 0.632, better than two dermatologists agreeing with each other. And they still
+disagree about who belongs in the darkest stratum:
+
+| Darkest stratum | Label A | Label B | Both | Either | Overlap |
+|---|---|---|---|---|---|
+| Monk 7-10, US vs India | 206 | 51 | 42 | 215 | **0.195** |
+| Fitzpatrick V-VI, self vs dermatologist | 321 | 115 | 60 | 376 | **0.160** |
+
+An audit stratifying by Monk-US evaluates a darkest subgroup of 206 cases. The same audit
+stratifying by Monk-India evaluates 51. They share 42. So "the labels agree closely enough
+that the choice cannot matter" is not available as a defence, and the open question is
+whether the fairness *verdict* moves with the label — which, as far as a focused search
+found, nobody has tested empirically. Schumann et al. name it as future work; a
+[2025 npj Digital Medicine reliability study](https://doi.org/10.1038/s41746-025-01975-7)
+concludes that annotator variability "calls into question the utility of subjective skin tone
+scales for fairness evaluation" without running the experiment.
+
+Also, and unexpectedly: the two columns both labelled "Fitzpatrick" are not the same
+measurement. Self-reported Fitzpatrick correlates with Monk tone at Spearman 0.284;
+dermatologist-estimated Fitzpatrick at 0.554. A clinician reading a photograph is rating
+pigmentation, while the self-report instrument asks about sun response — which is what
+Fitzpatrick's 1975 scale was actually built to measure.
 
 ## Status
 
-Early. See [START_HERE.md](START_HERE.md) for the current checkpoint and
-[docs/RESEARCH.md](docs/RESEARCH.md) for the verified findings behind the design.
+In progress. The data layer and the agreement analysis are done and tested; the classifier
+and the fairness comparison are being built. Every number on this page is reproduced from the
+public CSVs by this repository's own test suite.
+
+See [START_HERE.md](START_HERE.md) for the current checkpoint and
+[docs/RESEARCH.md](docs/RESEARCH.md) for the verified findings and the prior-art check behind
+the design.
+
+### A caveat that belongs up front
+
+The darkest strata are thin, and they are thin differently depending on the label. Among the
+condition-labelled cases, the darkest Monk bin holds 108 cases under US labels and 27 under
+India labels. Per-stratum performance cannot be estimated precisely at those sizes, so every
+gap in this repository is published with a bootstrap confidence interval beside it, and the
+interval is usually wide. That is the honest state of the evidence, not a presentation
+choice.
 
 ## What this is not
 

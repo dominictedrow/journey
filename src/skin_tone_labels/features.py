@@ -214,7 +214,12 @@ def _load_backbone(name: str):
     if name == "clip-vit-b32":
 
         def embed(batch: torch.Tensor) -> np.ndarray:
-            return model.get_image_features(pixel_values=batch).numpy()
+            # transformers 5.x returns an output object here, not a tensor, and its
+            # pooler_output is the 512-d *projected* embedding -- the same value as
+            # visual_projection(vision_model(...).pooler_output). last_hidden_state would
+            # give the 768-d pre-projection tokens instead: the wrong feature, and one that
+            # looks perfectly healthy. The dimension check in extract() catches that.
+            return model.get_image_features(pixel_values=batch).pooler_output.numpy()
 
     else:
 
@@ -272,6 +277,15 @@ def extract(
             print(f"  embedded {position * batch_size}/{len(available)} images", flush=True)
 
     stacked = np.vstack(vectors).astype(np.float32)
+    expected = BACKBONES[backbone].dimension
+    if stacked.shape[1] != expected:
+        raise AssertionError(
+            f"{backbone} produced {stacked.shape[1]}-d features, expected {expected}. A "
+            "library version has changed which layer is returned; fix _load_backbone rather "
+            "than updating the expected dimension."
+        )
+    if not np.isfinite(stacked).all():
+        raise AssertionError(f"{backbone} produced non-finite features")
     frame = pd.DataFrame(stacked, index=pd.Index(owners, name="case_id"))
     frame.columns = [f"f{i:04d}" for i in range(stacked.shape[1])]
     pooled = frame.groupby(level="case_id").mean()
