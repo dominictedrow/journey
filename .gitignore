@@ -16,12 +16,23 @@ build/
 dist/
 
 # local data / artifacts
+# Fetched data is never committed (D-008), but the manifest that makes it verifiable is.
 data/*
 !data/.gitkeep
+!data/MANIFEST.json
+!data/manifest_drift.md
 models/*
 !models/.gitkeep
 outputs/
 logs/
+
+# Results: the headline artifacts are committed so a stranger who cannot fetch the data can
+# still see and test the numbers. Per-fold runs are not.
+results/runs/
+
+# The scout's inbox is machine-written; docs/IDEAS.md is curated and committed.
+docs/ideas/inbox/*
+!docs/ideas/inbox/.gitkeep
 *.pt
 *.ckpt
 *.safetensors

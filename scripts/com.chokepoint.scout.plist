@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  chokepoint idea scout — launchd user agent. Dom activates this himself; nothing in the repo
+  loads it.
+
+  Start:
+    launchctl bootstrap gui/$(id -u) /Volumes/DOMS_DRIVE/projects/AI_projects/CEO_farm/chokepoint/scripts/com.chokepoint.scout.plist
+
+  Stop:
+    launchctl bootout gui/$(id -u)/com.chokepoint.scout
+
+  WARNING: a launchd job does not fire while the Mac is asleep — missed ticks are dropped,
+  not queued, so a closed lid means no ideas rather than a backlog of them.
+
+  Two other things that make this silently do nothing: launchd gives a job a minimal PATH, so
+  `claude` must be named explicitly below, and the drive must be mounted when the tick fires or
+  the script's own path derivation fails. Check logs/scout.log for `start` lines before assuming
+  it is working.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.chokepoint.scout</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/Volumes/DOMS_DRIVE/projects/AI_projects/CEO_farm/chokepoint/scripts/run_scout.sh</string>
+    </array>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/Users/dominictedrow/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+
+    <key>StartInterval</key>
+    <integer>10800</integer>
+
+    <key>RunAtLoad</key>
+    <false/>
+
+    <key>StandardOutPath</key>
+    <string>/Volumes/DOMS_DRIVE/projects/AI_projects/CEO_farm/chokepoint/logs/scout.launchd.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>/Volumes/DOMS_DRIVE/projects/AI_projects/CEO_farm/chokepoint/logs/scout.launchd.log</string>
+</dict>
+</plist>

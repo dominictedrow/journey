@@ -25,10 +25,19 @@ establishing properly rather than assuming.
 
 ## Where skill might actually exist
 
-Panama. The Canal Authority announces draft restrictions **weeks in advance**, Gatun Lake
-levels are public daily back to 1965, and there are two separate drought episodes in the
-record (2023-24 and 2026). That is a genuine environmental causal chain with real lead time.
-So Panama is built first and the other chokepoints are the generalisation test.
+Wherever an authority **announces** something before it happens.
+
+The Panama Canal Authority publishes draft restrictions and booking-slot counts weeks ahead,
+across 1,006 advisories going back to 2002; Gatun Lake levels are public daily back to 1965;
+and the record holds two separate drought episodes (2023-24 and 2026). The Suez Canal
+Authority publishes toll surcharges and rebates months ahead — circulars dated 23 December
+2026 raise surcharges effective 15 March 2027 — and price is the main policy lever on Suez
+volume.
+
+Both are genuine causal chains with real lead time and no telemetry in them, so Panama and
+Suez are built first and the rest are the generalisation test. The sharper question the two
+of them pose together is whether **announced policy** carries lead time while weather does
+not.
 
 ## What makes it different
 
@@ -55,10 +64,17 @@ the full baseline table.
 
 Ground truth: **Sources: Kpler; UN Global Platform; IMF PortWatch (portwatch.imf.org).**
 
-Covariates: Panama Canal Authority (Gatun Lake levels), Open-Meteo (CC BY 4.0), NOAA CPC
-(ENSO), US EIA (energy prices), Federal Reserve Bank of New York (GSCPI), Caldara &
-Iacoviello (Geopolitical Risk Index), policyuncertainty.com (Trade Policy Uncertainty), OECD
-(composite leading indicators).
+Covariates: Panama Canal Authority (Gatun Lake levels, advisories to shipping), Suez Canal
+Authority (navigation circulars), Open-Meteo (CC BY 4.0), Copernicus Climate Data Store
+(ECMWF SEAS5 seasonal forecasts), NOAA CPC (ENSO observations and diagnostic discussions),
+US EIA (energy prices and the Short-Term Energy Outlook), Federal Reserve Bank of New York
+(GSCPI), Caldara & Iacoviello (Geopolitical Risk Index), policyuncertainty.com (Trade Policy
+Uncertainty), OECD (composite leading indicators), GDELT, UCDP (CC BY 4.0), USDA FAS (export
+sales).
+
+No ship-traffic count is used as a predictor, from any source. Canal authority transit
+tables, port vessel-arrival statistics and AIS-derived trade nowcasts are the quantity being
+forecast, so they are held back as validation series.
 
 No third-party data is committed to this repository; everything is fetched at run time.
 
