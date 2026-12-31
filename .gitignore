@@ -1,0 +1,38 @@
+# secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*
+
+# python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# local data / artifacts
+data/*
+!data/.gitkeep
+models/*
+!models/.gitkeep
+outputs/
+logs/
+*.pt
+*.ckpt
+*.safetensors
+*.parquet
+
+# os / editor
+.DS_Store
+._*
+Thumbs.db
+.idea/
+.vscode/
+.ipynb_checkpoints/
+.claude/settings.local.json
+.streamlit/secrets.toml

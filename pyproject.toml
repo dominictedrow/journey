@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=80"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "paper-agent"
+version = "0.1.0"
+description = "Turns a scientific paper into an X thread, a LinkedIn post and a short summary, where every factual sentence links to the exact passage that supports it."
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.5",
+    "pandas>=3.1,<4",
+    "pydantic==2.14.4",
+    "streamlit==1.69.0",
+    "anthropic==2.25.0",
+    "pypdfium2==5.16.1",
+    "rapidfuzz==4.0.1",
+    "lxml==6.2.1",
+    "pillow",
+    "torch==2.16.0",
+    "transformers==5.27.1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-xdist", "ruff"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+markers = [
+    "slow: loads a model or runs for more than a few seconds",
+    "network: needs internet access",
+]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["._*"]
+
+[tool.ruff.lint]
+# The FAT drive marks every file executable, so this rule is always wrong here.
+extend-ignore = ["EXE002"]
