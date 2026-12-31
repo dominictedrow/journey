@@ -60,8 +60,10 @@ Monk Skin Tone, same images, two rater pools:
 | empty | 28 | 14 |
 
 **US raters place roughly four times as many images in tones 6-10 as India-based raters do
-(455 vs 115), on identical photographs.** This is the headline result and it was sitting in
-the public data. Gradability is ~99.6% for both pools, so this is not a coverage artifact.
+(455 vs 115), on identical photographs.** Gradability is ~99.6% for both pools, so this is
+not a coverage artifact. This is a *quantification*, not a discovery: annotator-region
+variation in Monk labels is already published (§9.1). What is new here is the magnitude, the
+domain, and the consequence for subgroup size. Do not write this up as an original finding.
 
 ## 3. Agreement already measured [S, from the delegated research pass]
 
@@ -83,11 +85,18 @@ in S01 with proper ordinal statistics, not exact-match percentages.
 |---|---|
 | Monk, India | 3,055 |
 | Monk, US | 3,050 |
-| Dermatologist Fitzpatrick | 2,891 |
+| Dermatologist Fitzpatrick, modal over raters (D-012) | 2,939 |
+| Dermatologist Fitzpatrick, rater 1 only | 2,891 |
 | Self-reported Fitzpatrick | **1,464** |
 
-Self-report is the binding constraint, so the full four-way comparison runs on ~1,464
-complete cases.
+Self-report is the binding constraint. **Corrected in S01:** the full four-way comparison
+runs on **1,412** cases, not the ~1,464 implied here before. 1,464 is the self-report count
+alone; 52 of those cases are missing one of the other three tone labels. Both numbers are
+pinned by `tests/test_distributions.py`.
+
+Collapsing the dermatologist raters to a modal value rather than taking rater 1 recovers 48
+cases inside the labelled set (2,939 vs 2,891) and 68 across all 5,033, because 68 cases were
+graded by rater 2 or 3 but not rater 1.
 
 **The darkest strata are thin.** Dermatologist FST VI is 69 cases; Monk 8-10 is 70 (US) and
 17 (India). Per-stratum model accuracy cannot be estimated reliably at those sizes. Two
@@ -167,9 +176,78 @@ to cite even though the images are unusable here. [C]
 
 ## 8. Open questions for S01
 
-1. **Prior art.** Has anyone published on Monk-scale annotator-geography variation, or on
-   fairness-conclusion sensitivity to the choice of skin-tone label? Not yet searched. This
-   is the one finding that could sink the novelty claim - check it before writing code.
+1. ~~**Prior art.**~~ **Resolved in S01, see §9.** Annotator-geography variation is
+   published; fairness-conclusion sensitivity to the choice of skin-tone label is not. The
+   contribution moved to the second question (D-011).
 2. Does the dermatologist Fitzpatrick label need to be the modal, mean or rater-1 value?
    Decide and record.
 3. Monk tone 10 has 2 cases (US) and 0 (India). Confirm the binning handles empty cells.
+
+## 9. Prior art [checked 2026-12-31, S01 gate]
+
+Four web searches plus a full read of the central paper. This resolves the S01 gate. The
+searches were not an exhaustive survey; treat the "nobody has done X" claims as "not found
+in a focused search", and re-check before any submission.
+
+### 9.1 Monk-scale annotator-geography variation: PUBLISHED [C, paper read]
+
+Schumann et al., *Consensus and Subjectivity of Skin Tone Annotation for ML Fairness*,
+NeurIPS 2023 Datasets & Benchmarks. https://arxiv.org/abs/2305.09073
+
+What it establishes, in its own terms:
+- Crowdsourced annotators in India, the Philippines, Brazil, Hungary and Ghana, 5
+  replications per region, 25 annotations per image. MANOVA with annotator region as the
+  independent variable: "subject annotations were a significantly high predictor of the
+  region of the annotators" (Pillai's trace = 1.97, p<0.05). Open Images: V²=0.0766, p<0.05.
+- A **US vs India** comparison exists but is small and separate: 5 professional
+  photographers per country, 19 MST-E images, twice each, per-image Mann-Whitney U.
+  Significant on 3 of 19 images. India annotated lighter (MST3-5), the US darker (MST5-7).
+  The authors call this "suggestive evidence".
+- Agreement is reported as ICC (per-subject 0.86-0.94), **not** weighted kappa or
+  Krippendorff's alpha. No per-region means, mean shifts or effect sizes in the body text.
+- Imagery is general face and portrait (MST-E from TONL, 1,515 images, 19 subjects; plus
+  86,809 Open Images faces). **Not dermatology.** The authors deliberately rejected
+  dermatologist annotators: they "did not want experts who were practiced in reviewing
+  images taken under highly controlled conditions for medical issues".
+
+So §2's US/India split is not new as a phenomenon. It is new as a measurement: 5,033
+dermatology images against their 19, full annotator pools rather than 5-per-side, and an
+effect size (4x in tones 6-10) where they report only significance. Cite Schumann as the
+source of the claim and position §2 as domain-specific confirmation at scale.
+
+### 9.2 Fairness-verdict sensitivity to the stratifying label: NOT FOUND [S]
+
+This is the contribution (D-011).
+
+- Schumann et al. **do not test it.** They train and evaluate no model and run no disparity
+  analysis. Their own stated limitation: "future work should focus on usefulness of the
+  annotations in fairness analysis or mitigations." This repo is that future work, so the
+  framing is theirs, not a stretch.
+- Scale-comparison work in dermatology compares the *reliability* of Monk vs Fitzpatrick and
+  the accuracy of predicting each, but stops short of swapping the label inside a fairness
+  audit and watching the verdict move. Closest: "Beyond Fitzpatrick" (npj Digit. Med. 2025,
+  https://www.nature.com/articles/s41746-025-01770-4), a prospective-comparative scale
+  evaluation (https://pmc.ncbi.nlm.nih.gov/articles/PMC12749783/), and "Validity of two
+  subjective skin tone scales and its implications on healthcare model fairness"
+  (https://www.ncbi.nlm.nih.gov/pmc/articles/PMC12494915/) — read that last one properly in
+  S02, the title is the closest thing to a collision and only the abstract was seen.
+- The general ML-fairness literature does run this analysis, but **under assumed error
+  rates**, because no ground truth is available: *The Fragility of Fairness* (NeurIPS 2024,
+  https://arxiv.org/abs/2410.09600) varies a proxy-error sensitivity parameter; *Weak Proxies
+  are Sufficient and Preferable for Fairness with Missing Sensitive Attributes* (ICML 2023,
+  https://arxiv.org/abs/2210.03175) bounds disparity error by proxy error; *Measuring
+  Fairness of Rankings under Noisy Sensitive Information* (FAccT 2022) argues proxy-based
+  fairness assessment is impossible without assumptions.
+
+**This is the gap and the strongest available framing.** That literature assumes an error
+rate because it has no ground truth. SCIN supplies four real, simultaneous measurements of
+the same construct on the same photographs, so the sensitivity analysis can be run on
+observed disagreement instead of a simulated parameter. Write the paper against that line of
+work, not against the derm scale-comparison papers.
+
+### 9.3 Also worth citing [S]
+
+- *Which Skin Tone Measures Are the Most Inclusive?* ACM, https://dl.acm.org/doi/10.1145/3632120
+- FACET (https://arxiv.org/abs/2309.00035) for a fairness benchmark that ships MST labels.
+- Fitzpatrick17k's own internal disagreement: `fitzpatrick_scale` vs `fitzpatrick_centaur`
+  match exactly 47.9% of the time over 15,230 images (§7). Corroborates §3.
