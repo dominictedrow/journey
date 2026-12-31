@@ -4,7 +4,28 @@
 
 ---
 
-## CURRENT CHECKPOINT: v49 / 2026-12-31 (Session 43 Complete, D-108 / `EXP-034` — `portfolio_manager/v2` Option B 12-Model Remediation & Re-Chaining Complete: `13/21` `KEEP`; Sealed Holdout Untouched)
+## CURRENT CHECKPOINT: v50 / 2026-12-31 (Session 44 Complete, D-109 / `EXP-035` — `portfolio_manager/v2` Wave 4 `T1`–`T5` Complete: One-Shot Sealed Holdout Evaluated Honestly on Frozen `18a54ce`)
+
+| | |
+|---|---|
+| **Phase** | **`portfolio_manager/v2` WAVE 4 `T1`–`T5` COMPLETE (`D-109` / `EXP-035`):** (1) **`EXP-034` Frozen & Pushed (`18a54ce`):** Committed and pushed `EXP-034` (`13/21` `KEEP` + `8/21` live baseline adapters, `350/350` `pytest` PASS, `ruff` 0 errors, `contracts-v1` untouched) to `origin/vibe/quant_trader` prior to opening the sealed holdout. (2) **`T1`–`T4` Pre-Sealed Suite (`W4_T1_T4_presealed.md`, `< 2026-06-28`):** Once `O4` joined the stack (`2024–2026-H1`), `\$1,000` paper mode compounded **`+67.76%`** (`2024 +35.43%` SR `1.224`, `2025 +6.15%`, `2026-H1 +16.70%` SR `1.196`) and `O4` ablation proved **`+29.7 pp`** lift (`-22.38%` vs `-52.11%`); `2022` pre-`O4` crypto churn (`-52.53%`) dragged the full `2022–2026-H1` total to `-22.38%`. (3) **`T5` One-Shot Sealed Holdout (`W4_T5_sealed.md`, `2026-06-28 .. 2026-12-28`, `52/52` twice-weekly XNYS runs, zero retuning):** Frozen `18a54ce` ensemble returned **`-17.51%`** (`\$1,000 -> \$824.94`, Sharpe `-1.987`, Max DD `19.87%`, `21` trades: `3` TP / `14` SL / `2` Day-14 / `2` EoD, `28.6%` win rate, `\$2.47` costs) vs `SPY +0.47%` (`11.62%` MDD) and `BTC/USD -17.80%` (`50.27%` MDD). `N2` kept crypto OFF `52/52` runs (avoiding BTC's `50.3%` crash) and `F1` median 5d Rank IC was `+0.0191` (`52%` positive runs, mean `-0.0214`), but concentrated `20%`-NAV entries with tight `O4` stops got stopped out `14/21` times in a choppy sideways `2026-H2` tape. **`T6` paper gate held pending Dom's decision.** |
+| **Last session** | S44 ([handoff](docs/handoffs/2026-12-31_s44_pm_v2_wave4_t1_t5_sealed_eval.md)) |
+| **DB / Live** | `qt_db` (`:54320`, `public` mig `18`, `dt` mig `001`) & `qt_db_backup` (`:54321`) **Up (healthy)**. `\quant_trader\scheduler` **Running** (`portfolio_manager/v1` on `PA3BKC...` `\$1,000` + `day_trader` RTH on `PA3A19AIG` `\$1,000`). `v2` `T6` paper account (`PA3BRJ...`) untouched pending Dom's decision. |
+| **Git** | Branch `vibe/quant_trader` — `EXP-034` (`18a54ce`) pushed; Wave 4 `T1`–`T5` scripts, reports, and `v50` governance files verified locally awaiting Dom's commit/push OK. |
+
+### Next exact task
+1. **Commit & push Wave 4 (`T1`–`T5`, `D-109` / `EXP-035`, on Dom's OK):** Commit `wave4_t1_t4.py`, `wave4_t5_sealed.py`, `W4_T1_T4_presealed.{json,md}`, `W4_T5_sealed.{json,md}`, and `v50` governance files on `vibe/quant_trader`.
+2. **Decide `v2` Next Step (Dom):** Either (a) still run a `\$1,000` forward paper shadow test (`T6` on `PA3BRJ...`) alongside `v1`, (b) diagnose & fix the `14/21` stop-out concentration / `F1` positive-score sparsity for a `v2.1` iteration (with a fresh forward paper holdout since `2026-H2` is now spent), or (c) keep `portfolio_manager/v1` (`PA3BKC...`) + `day_trader` (`PA3A19AIG`) running unattended as the primary live benchmarks.
+
+### Open questions for Dom
+- [ ] Want to commit & push the Wave 4 `T1`–`T5` scripts and reports (`D-109` / `EXP-035`) on `vibe/quant_trader`?
+- [ ] How do you want to proceed with `portfolio_manager/v2` after the honest `T5` sealed result (`-17.51%` vs `SPY +0.47%`)?
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v49 / 2026-12-31 (Session 43 Complete, D-108 / `EXP-034` — `portfolio_manager/v2` Option B 12-Model Remediation & Re-Chaining Complete: `13/21` `KEEP`; Sealed Holdout Untouched)
 
 | | |
 |---|---|

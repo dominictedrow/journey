@@ -1,0 +1,955 @@
+{
+  "report_id": "W4_T5_sealed",
+  "experiment_id": "EXP-034",
+  "frozen_git_commit": "18a54ce",
+  "generated_utc": "2026-12-31T22:49:56.355746+00:00",
+  "sealed_window": {
+    "start": "2026-06-28T00:00:00Z",
+    "end": "2026-12-28T23:59:59Z"
+  },
+  "elapsed_sec": 9754.33,
+  "n_decision_runs": 52,
+  "n_models_active": 21,
+  "keep_models": [
+    "F1",
+    "N1",
+    "N2",
+    "N3",
+    "N4",
+    "N5",
+    "O3",
+    "O4",
+    "P1",
+    "P3",
+    "P5",
+    "X2",
+    "X3"
+  ],
+  "baseline_models": [
+    "F2",
+    "N6",
+    "O1",
+    "O2",
+    "P2",
+    "P4",
+    "X1",
+    "X4"
+  ],
+  "n2_switch_summary": {
+    "equities_on_runs": 52,
+    "crypto_on_runs": 0,
+    "total_runs": 52
+  },
+  "f1_sealed_5d_ic": {
+    "mean_ic": -0.0214,
+    "median_ic": 0.0191,
+    "pct_positive_runs": 52.0,
+    "n_runs_measured": 50
+  },
+  "paper_1k_1x_costs": {
+    "initial_equity": 1000.0,
+    "final_equity": 824.94,
+    "total_return_pct": -17.51,
+    "sharpe": -1.987,
+    "sortino": -2.392,
+    "max_drawdown_pct": 19.87,
+    "total_trades": 21,
+    "win_rate_pct": 28.6,
+    "profit_factor": 0.383,
+    "total_costs_usd": 2.47,
+    "avg_hold_days": 5.13,
+    "n_take_profit": 3,
+    "n_stop_loss": 14,
+    "n_day14_exit": 2,
+    "n_end_of_data": 2,
+    "rejected_orders": 17
+  },
+  "paper_1k_2x_costs": {
+    "initial_equity": 1000.0,
+    "final_equity": 822.47,
+    "total_return_pct": -17.75,
+    "sharpe": -2.013,
+    "sortino": -2.419,
+    "max_drawdown_pct": 20.09,
+    "total_trades": 21,
+    "win_rate_pct": 28.6,
+    "profit_factor": 0.378,
+    "total_costs_usd": 4.94,
+    "avg_hold_days": 5.13,
+    "n_take_profit": 3,
+    "n_stop_loss": 14,
+    "n_day14_exit": 2,
+    "n_end_of_data": 2,
+    "rejected_orders": 17
+  },
+  "institutional_100k_1x_costs": {
+    "initial_equity": 100000.0,
+    "final_equity": 82493.97,
+    "total_return_pct": -17.51,
+    "sharpe": -1.987,
+    "sortino": -2.392,
+    "max_drawdown_pct": 19.87,
+    "total_trades": 21,
+    "win_rate_pct": 28.6,
+    "profit_factor": 0.383,
+    "total_costs_usd": 246.82,
+    "avg_hold_days": 5.13,
+    "n_take_profit": 3,
+    "n_stop_loss": 14,
+    "n_day14_exit": 2,
+    "n_end_of_data": 2,
+    "rejected_orders": 17
+  },
+  "benchmarks": {
+    "SPY": {
+      "asset_id": "SPY",
+      "start_close": 736.76,
+      "end_close": 740.23,
+      "total_return_pct": 0.47,
+      "sharpe": 0.141,
+      "max_drawdown_pct": 11.62
+    },
+    "BTC_USD": {
+      "asset_id": "BTC/USD",
+      "start_close": 60029.0,
+      "end_close": 49345.75,
+      "total_return_pct": -17.8,
+      "sharpe": -0.524,
+      "max_drawdown_pct": 50.27
+    }
+  },
+  "runs": [
+    {
+      "idx": 1,
+      "run_time": "2026-06-29T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7908400297164917,
+        "crypto": 0.3036782741546631
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": -0.1888,
+      "elapsed_sec": 128.15
+    },
+    {
+      "idx": 2,
+      "run_time": "2026-07-02T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7957780957221985,
+        "crypto": 0.31112074851989746
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": 0.2148,
+      "elapsed_sec": 145.63
+    },
+    {
+      "idx": 3,
+      "run_time": "2026-07-06T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.8007952570915222,
+        "crypto": 0.29587918519973755
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": 0.0521,
+      "elapsed_sec": 123.13
+    },
+    {
+      "idx": 4,
+      "run_time": "2026-07-09T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.790897011756897,
+        "crypto": 0.3012080192565918
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": -0.382,
+      "elapsed_sec": 158.18
+    },
+    {
+      "idx": 5,
+      "run_time": "2026-07-13T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7906849384307861,
+        "crypto": 0.30318117141723633
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": -0.2218,
+      "elapsed_sec": 131.26
+    },
+    {
+      "idx": 6,
+      "run_time": "2026-07-16T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.791257381439209,
+        "crypto": 0.30266913771629333
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": 0.2595,
+      "elapsed_sec": 160.24
+    },
+    {
+      "idx": 7,
+      "run_time": "2026-07-20T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.8060425519943237,
+        "crypto": 0.29334717988967896
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": -0.3757,
+      "elapsed_sec": 123.08
+    },
+    {
+      "idx": 8,
+      "run_time": "2026-07-23T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7880370616912842,
+        "crypto": 0.30079546570777893
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": -0.2386,
+      "elapsed_sec": 162.23
+    },
+    {
+      "idx": 9,
+      "run_time": "2026-07-27T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7972752451896667,
+        "crypto": 0.29789140820503235
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": 0.1169,
+      "elapsed_sec": 124.16
+    },
+    {
+      "idx": 10,
+      "run_time": "2026-07-30T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.8052200675010681,
+        "crypto": 0.2956405282020569
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 2,
+      "f1_5d_spearman_ic": -0.0084,
+      "elapsed_sec": 164.41
+    },
+    {
+      "idx": 11,
+      "run_time": "2026-08-03T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7958582043647766,
+        "crypto": 0.31076696515083313
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": -0.2181,
+      "elapsed_sec": 131.72
+    },
+    {
+      "idx": 12,
+      "run_time": "2026-08-06T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7909174561500549,
+        "crypto": 0.3033463954925537
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": -0.1942,
+      "elapsed_sec": 178.2
+    },
+    {
+      "idx": 13,
+      "run_time": "2026-08-10T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7924011945724487,
+        "crypto": 0.3049057722091675
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": 0.0338,
+      "elapsed_sec": 140.0
+    },
+    {
+      "idx": 14,
+      "run_time": "2026-08-13T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7947981953620911,
+        "crypto": 0.3014306128025055
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": 0.0749,
+      "elapsed_sec": 155.71
+    },
+    {
+      "idx": 15,
+      "run_time": "2026-08-17T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.791444718837738,
+        "crypto": 0.30415603518486023
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": 0.0572,
+      "elapsed_sec": 135.36
+    },
+    {
+      "idx": 16,
+      "run_time": "2026-08-20T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7941364645957947,
+        "crypto": 0.2990381419658661
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": 0.0936,
+      "elapsed_sec": 158.41
+    },
+    {
+      "idx": 17,
+      "run_time": "2026-08-24T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7940791249275208,
+        "crypto": 0.30297645926475525
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": 0.0535,
+      "elapsed_sec": 143.44
+    },
+    {
+      "idx": 18,
+      "run_time": "2026-08-27T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7890563607215881,
+        "crypto": 0.3058772683143616
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": -0.0204,
+      "elapsed_sec": 163.85
+    },
+    {
+      "idx": 19,
+      "run_time": "2026-08-31T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7866191267967224,
+        "crypto": 0.30672770738601685
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": 0.1944,
+      "elapsed_sec": 144.59
+    },
+    {
+      "idx": 20,
+      "run_time": "2026-09-03T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7924637198448181,
+        "crypto": 0.3044807016849518
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": 0.3454,
+      "elapsed_sec": 178.61
+    },
+    {
+      "idx": 21,
+      "run_time": "2026-09-08T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7919042110443115,
+        "crypto": 0.30230605602264404
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": 0.058,
+      "elapsed_sec": 161.43
+    },
+    {
+      "idx": 22,
+      "run_time": "2026-09-11T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7958415746688843,
+        "crypto": 0.29739144444465637
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": 0.0689,
+      "elapsed_sec": 180.32
+    },
+    {
+      "idx": 23,
+      "run_time": "2026-09-14T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7901878356933594,
+        "crypto": 0.30140870809555054
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": 0.5294,
+      "elapsed_sec": 170.45
+    },
+    {
+      "idx": 24,
+      "run_time": "2026-09-17T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7913687229156494,
+        "crypto": 0.3033446669578552
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": 0.3345,
+      "elapsed_sec": 169.46
+    },
+    {
+      "idx": 25,
+      "run_time": "2026-09-21T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7915031313896179,
+        "crypto": 0.3040192127227783
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": 0.2283,
+      "elapsed_sec": 150.45
+    },
+    {
+      "idx": 26,
+      "run_time": "2026-09-24T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7939043045043945,
+        "crypto": 0.3004896938800812
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": 0.2067,
+      "elapsed_sec": 171.07
+    },
+    {
+      "idx": 27,
+      "run_time": "2026-09-28T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7964195013046265,
+        "crypto": 0.31155627965927124
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": -0.009,
+      "elapsed_sec": 155.71
+    },
+    {
+      "idx": 28,
+      "run_time": "2026-10-01T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7893105745315552,
+        "crypto": 0.3031662106513977
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 2,
+      "f1_5d_spearman_ic": 0.0292,
+      "elapsed_sec": 186.14
+    },
+    {
+      "idx": 29,
+      "run_time": "2026-10-05T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7905546426773071,
+        "crypto": 0.3049001097679138
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 2,
+      "f1_5d_spearman_ic": -0.2214,
+      "elapsed_sec": 161.79
+    },
+    {
+      "idx": 30,
+      "run_time": "2026-10-08T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7899665832519531,
+        "crypto": 0.30245909094810486
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 2,
+      "f1_5d_spearman_ic": -0.1115,
+      "elapsed_sec": 201.84
+    },
+    {
+      "idx": 31,
+      "run_time": "2026-10-12T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7929844260215759,
+        "crypto": 0.3004293143749237
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 3,
+      "f1_5d_spearman_ic": -0.0771,
+      "elapsed_sec": 185.91
+    },
+    {
+      "idx": 32,
+      "run_time": "2026-10-15T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.796619176864624,
+        "crypto": 0.3105331063270569
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": 0.0211,
+      "elapsed_sec": 213.68
+    },
+    {
+      "idx": 33,
+      "run_time": "2026-10-19T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7889951467514038,
+        "crypto": 0.2998043894767761
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": -0.1387,
+      "elapsed_sec": 221.31
+    },
+    {
+      "idx": 34,
+      "run_time": "2026-10-22T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7952209115028381,
+        "crypto": 0.29863303899765015
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": -0.3848,
+      "elapsed_sec": 237.84
+    },
+    {
+      "idx": 35,
+      "run_time": "2026-10-26T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7906148433685303,
+        "crypto": 0.3054516017436981
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": -0.1915,
+      "elapsed_sec": 215.19
+    },
+    {
+      "idx": 36,
+      "run_time": "2026-10-29T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.8088344931602478,
+        "crypto": 0.2885695695877075
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": -0.0016,
+      "elapsed_sec": 214.83
+    },
+    {
+      "idx": 37,
+      "run_time": "2026-11-02T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7968237996101379,
+        "crypto": 0.31130945682525635
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": 0.0601,
+      "elapsed_sec": 186.55
+    },
+    {
+      "idx": 38,
+      "run_time": "2026-11-05T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.8125249147415161,
+        "crypto": 0.28979572653770447
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": 0.054,
+      "elapsed_sec": 238.94
+    },
+    {
+      "idx": 39,
+      "run_time": "2026-11-09T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7993518710136414,
+        "crypto": 0.3119751513004303
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": -0.0101,
+      "elapsed_sec": 195.6
+    },
+    {
+      "idx": 40,
+      "run_time": "2026-11-12T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.8138818740844727,
+        "crypto": 0.28659579157829285
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": -0.231,
+      "elapsed_sec": 231.82
+    },
+    {
+      "idx": 41,
+      "run_time": "2026-11-16T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7985268831253052,
+        "crypto": 0.3115919232368469
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": 0.0388,
+      "elapsed_sec": 248.4
+    },
+    {
+      "idx": 42,
+      "run_time": "2026-11-19T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7856342196464539,
+        "crypto": 0.306411474943161
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": -0.2215,
+      "elapsed_sec": 287.21
+    },
+    {
+      "idx": 43,
+      "run_time": "2026-11-23T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7968117594718933,
+        "crypto": 0.3009990453720093
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 3,
+      "f1_5d_spearman_ic": -0.2287,
+      "elapsed_sec": 232.41
+    },
+    {
+      "idx": 44,
+      "run_time": "2026-11-27T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.791573703289032,
+        "crypto": 0.30274295806884766
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": 0.0171,
+      "elapsed_sec": 253.94
+    },
+    {
+      "idx": 45,
+      "run_time": "2026-11-30T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7977802157402039,
+        "crypto": 0.3108590245246887
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": -0.4634,
+      "elapsed_sec": 232.84
+    },
+    {
+      "idx": 46,
+      "run_time": "2026-12-03T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7915637493133545,
+        "crypto": 0.30300644040107727
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": -0.472,
+      "elapsed_sec": 266.97
+    },
+    {
+      "idx": 47,
+      "run_time": "2026-12-07T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7929896712303162,
+        "crypto": 0.3046310544013977
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": 0.2007,
+      "elapsed_sec": 242.27
+    },
+    {
+      "idx": 48,
+      "run_time": "2026-12-10T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.791436493396759,
+        "crypto": 0.30390527844429016
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 0,
+      "f1_5d_spearman_ic": 0.0686,
+      "elapsed_sec": 238.57
+    },
+    {
+      "idx": 49,
+      "run_time": "2026-12-14T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.8060300946235657,
+        "crypto": 0.29240691661834717
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": 0.1743,
+      "elapsed_sec": 207.43
+    },
+    {
+      "idx": 50,
+      "run_time": "2026-12-17T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.8064606189727783,
+        "crypto": 0.28888699412345886
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 1,
+      "f1_5d_spearman_ic": -0.0434,
+      "elapsed_sec": 245.15
+    },
+    {
+      "idx": 51,
+      "run_time": "2026-12-21T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7908468842506409,
+        "crypto": 0.30385878682136536
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 2,
+      "f1_5d_spearman_ic": null,
+      "elapsed_sec": 212.36
+    },
+    {
+      "idx": 52,
+      "run_time": "2026-12-24T20:00:01+00:00",
+      "n_models_emitted": 21,
+      "n2_raw_probs": {
+        "equities": 0.7913350462913513,
+        "crypto": 0.30541282892227173
+      },
+      "n2_switches": {
+        "equities": true,
+        "crypto": false
+      },
+      "n_order_intents": 3,
+      "f1_5d_spearman_ic": null,
+      "elapsed_sec": 223.04
+    }
+  ]
+}

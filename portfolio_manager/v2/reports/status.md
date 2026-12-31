@@ -1,12 +1,12 @@
 # Portfolio Manager v2 — Build Status
 
-Last updated: 2026-12-31T19:40:00Z
+Last updated: 2026-12-31T22:55:00Z
 Concurrency cap: max 6 subagents at a time (at most 1 GPU job per physical graphics card)
 Data storage: `portfolio_manager/v2/data` -> NTFS junction to `D:\quant_pipeline\portfolio_manager\v2\data` (~1.75 TiB free)
 Python env: conda `ai` (Python 3.14)
 Git freeze tag: `contracts-v1` (`112f20d`, `git diff contracts-v1 -- portfolio_manager/v2/contracts` = empty)
 Data gate: **13 / 13 DATASETS PASS — SIGNED BY DOM** (`reports/data_gate.json`: `signed_by: "Dom"`, `signed_date: "2026-12-28"`, `approved_mode: "free_data"`)
-Sealed holdout (`>= 2026-06-28T00:00:00Z`): **UNOPENED / 0 ROWS ACCESSED** (reserved exclusively for Wave 4 `T5`)
+Sealed holdout (`2026-06-28 .. 2026-12-28`): **OPENED ONCE (`T5`, frozen commit `18a54ce`, zero retuning)** — see `reports/W4_T5_sealed.md`
 
 ## Wave 0 — Foundations
 | Task | Description | Status | Verifier | Notes |
@@ -103,9 +103,10 @@ Sealed holdout (`>= 2026-06-28T00:00:00Z`): **UNOPENED / 0 ROWS ACCESSED** (rese
 | 5 | `O3` | `CoFinDiff` 100-Path Trajectory Gen | `o3_garch11_jump_baseline` | `388,928` | **`5/5`** | **`KEEP`** | **PASS** (`W3_audit_stage5_o3`) |
 | 6 | `O4` | Combined Verdict Multi-Head MLP | `o4_fixed_vol_levels` | `160,464` | **`3/3`** | **`KEEP`** | **PASS** (`W3_audit_stage6_o4_final`) |
 
-## Wave 4 — Final Evaluation & Paper Gate (PENDING — Sealed Period Unopened)
+## Wave 4 — Final Evaluation & Paper Gate (`T1`–`T5` COMPLETE)
 | Task | Description | Status | Notes |
 | --- | --- | --- | --- |
-| T5 | One-shot evaluation on 6-month sealed test period (`2026-06-28 .. 2026-12-28`) | PENDING | Sealed holdout (`>= 2026-06-28T00:00:00Z`) completely unopened; awaiting Dom's go-ahead |
-| T6 | 2-week Alpaca paper trading gate (`PA3BRJ...` `$1,000` account) | PENDING | Gated on `T5` |
-| T7 | Final validation report (`reports/final_validation.md`) | PENDING | Gated on `T5` & `T6` |
+| T1–T4 | Pre-sealed walk-forward (`2022–2026-H1`), leak hunt, ablations, stress tests | DONE | `W4_T1_T4_presealed.md`: `2024–2026-H1` (with `O4`) `+67.76%` (`2024 +35.43%`, `2025 +6.15%`, `2026-H1 +16.70%`); `2022` pre-`O4` `-52.53%` dragged total to `-22.38%`; `O4` ablation `+29.7 pp` |
+| T5 | One-shot evaluation on 6-month sealed test period (`2026-06-28 .. 2026-12-28`) | DONE (`FAIL_GATE`) | `W4_T5_sealed.md` (frozen commit `18a54ce`, `52/52` runs): `\$1,000 -> \$824.94` (`-17.51%`, Sharpe `-1.987`, MDD `19.87%`, `21` trades: `3` TP / `14` SL) vs `SPY +0.47%` & `BTC -17.80%` (`N2` kept crypto OFF `52/52`, `F1` median IC `+0.0191` / mean `-0.0214`) |
+| T6 | 2-week Alpaca paper trading gate (`PA3BRJ...` `$1,000` account) | HOLD | Awaiting Dom's decision following honest `T5` result |
+| T7 | Final validation report (`reports/final_validation.md`) | PENDING | Gated on Dom's next-step decision |
