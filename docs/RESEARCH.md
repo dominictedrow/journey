@@ -65,17 +65,103 @@ not a coverage artifact. This is a *quantification*, not a discovery: annotator-
 variation in Monk labels is already published (§9.1). What is new here is the magnitude, the
 domain, and the consequence for subgroup size. Do not write this up as an original finding.
 
-## 3. Agreement already measured [S, from the delegated research pass]
+## 3. Agreement, measured in this repo [C, computed in S02]
 
-| Comparison | Pairs | Exact match | Within one type |
+Recomputed from `src/skin_tone_labels/agreement.py`, with 2,000 case-level bootstrap draws.
+The delegated pass's exact-match percentages **were correct** and are reproduced to within
+rounding; they were incomplete, not wrong. Everything below is pinned by
+`tests/test_agreement_real.py`.
+
+Quadratic-weighted Cohen's kappa and ordinal Krippendorff's alpha, 95% CIs in brackets:
+
+| Comparison | Pairs | Weighted kappa | Ordinal alpha | Bias (a-b) | 95% limits of agreement | Exact | Within one |
+|---|---|---|---|---|---|---|---|
+| Self vs dermatologist, modal | 1,935 | 0.309 [0.268, 0.348] | 0.281 [0.239, 0.324] | +0.42 | -2.27 to +3.11 | 31.3% | 73.2% |
+| Self vs rater 1 | 1,878 | 0.304 [0.262, 0.344] | 0.268 [0.223, 0.311] | +0.49 | -2.21 to +3.19 | 31.1% | 73.1% |
+| Self vs rater 2 | 559 | 0.299 [0.223, 0.370] | 0.296 [0.215, 0.370] | +0.27 | -2.90 to +3.43 | 26.7% | 66.9% |
+| Self vs rater 3 | 554 | 0.342 [0.274, 0.408] | 0.370 [0.297, 0.435] | +0.27 | -2.73 to +3.27 | 30.3% | 69.9% |
+| Rater 1 vs rater 2 | 577 | 0.597 [0.537, 0.653] | 0.536 [0.470, 0.596] | -0.27 | -2.21 to +1.68 | 41.1% | 87.7% |
+| Rater 1 vs rater 3 | 576 | 0.623 [0.571, 0.672] | 0.549 [0.484, 0.612] | -0.32 | -2.13 to +1.49 | 44.3% | 87.3% |
+| Rater 2 vs rater 3 | 578 | 0.506 [0.439, 0.571] | 0.441 [0.368, 0.513] | -0.05 | -2.16 to +2.06 | 40.0% | 82.4% |
+| **Monk US vs Monk India** | **5,004** | **0.632 [0.612, 0.651]** | **0.586 [0.566, 0.605]** | **+0.35** | **-1.83 to +2.53** | **40.1%** | **83.6%** |
+
+Krippendorff's alpha over all three dermatologist raters at once: **0.511** ordinal, 0.571
+interval.
+
+Three things to take from this.
+
+**Self-report and dermatologist estimate barely agree.** Kappa around 0.30 and alpha around
+0.28 on a six-point scale. The limits of agreement span more than five Fitzpatrick types,
+so for an individual case neither label constrains the other at all. Self-reports run about
+0.4-0.5 types darker, confirming the direction the delegated pass reported.
+
+**They are not measuring the same construct, and the cross-scale correlations show it.**
+Spearman against Monk tone (no mapping between scales, D-014):
+
+| | vs Monk US | vs Monk India | Pairs |
 |---|---|---|---|
-| Self vs dermatologist rater 1 | 1,878 | 31% | 73% |
-| Self vs rater 2 | 559 | 27% | 67% |
-| Self vs rater 3 | 554 | 30% | 70% |
-| Dermatologist vs dermatologist | ~577 | 40-44% | 82-88% |
+| Self-reported Fitzpatrick | 0.284 | 0.280 | 2,163 / 2,172 |
+| Dermatologist Fitzpatrick, modal | 0.554 | 0.582 | 4,359 / 4,365 |
 
-Self-reports run 0.26-0.49 types darker than dermatologist estimates. Recompute all of this
-in S01 with proper ordinal statistics, not exact-match percentages.
+A dermatologist's Fitzpatrick estimate tracks a Monk pigmentation rating about twice as
+closely as the patient's own Fitzpatrick answer does. That is what section 6 predicts: the
+self-report instrument asks about sun response, while a clinician looking at a photograph is
+rating pigmentation. **This converts section 6 from [U] to supported**: the two columns both
+labelled "Fitzpatrick" behave like two different measurements, and only one of them behaves
+like a tone scale.
+
+**Aggregate agreement is decoupled from subgroup membership, which is what an audit uses.**
+Monk US vs India post the *highest* agreement in the table (kappa 0.632) -- better than two
+dermatologists agreeing with each other -- while still producing the 4x difference in section
+2. Aggregate agreement is simply not the quantity a fairness audit depends on.
+
+### 3.1 The darkest stratum is barely the same people [C]
+
+No model and no scale assumption is needed for this, which is why it carries more weight here
+than the coefficients above.
+
+| Darkest stratum | Label A says | Label B says | Both | Either | Jaccard |
+|---|---|---|---|---|---|
+| Monk 7-10, US vs India | 206 | 51 | 42 | 215 | **0.195** |
+| Fitzpatrick V-VI, self vs dermatologist | 321 | 115 | 60 | 376 | **0.160** |
+
+An audit stratifying by Monk-US evaluates a darkest subgroup of 206 cases. The same audit
+stratifying by Monk-India evaluates 51. They share 42. Two audits of one model on one dataset,
+differing only in which annotator pool's labels they used, are not evaluating the same people.
+
+### 3.2 Agreement by band, and the control that limits the claim [C]
+
+Monk US vs India, restricted to cases either pool placed in each band:
+
+| Band | n | Weighted kappa | Bias | SD of difference | Exact | Within one |
+|---|---|---|---|---|---|---|
+| 1-3 (light) | 4,331 | 0.309 | +0.24 | 1.06 | 42.3% | 86.6% |
+| 4-6 (mid) | 1,584 | 0.266 | +1.19 | 1.26 | 9.8% | 53.5% |
+| 7-10 (dark) | 215 | 0.052 | +2.01 | 1.50 | 9.8% | 28.8% |
+
+**Do not quote the dark-end kappa on its own.** Restricting to any narrow band shrinks the
+marginal variance kappa is normalised against, and the light band shows it: kappa falls from
+0.632 overall to 0.309 there, where almost nothing else has changed. Much of the drop to
+0.052 is that same range-restriction artifact. A reviewer would say so immediately.
+
+**The bias column is the one that survives the control.** A shift in central tendency is not
+manufactured by range restriction, and it grows monotonically: +0.24, +1.19, +2.01 Monk
+points. Restricting to cases *both* pools called dark (tones 7+, n=42) still leaves a +0.43
+shift, against -0.06 for cases both called light (n=3,365).
+
+So the defensible claims are the subgroup overlap in 3.1 and the monotone bias here. The
+dark-end kappa collapse is consistent with them and is reported, but it is not evidence by
+itself.
+
+### 3.3 How this compares to published reliability [S]
+
+Cu, Dundas et al., *npj Digit Med* 2025;8:595 (section 9.2) rated 810 facial images of 90
+patients on both scales with three annotators: Krippendorff's alpha 0.41 on both, pairwise
+weighted kappa 0.29-0.64, ICC(2,k) 0.66 Fitzpatrick and 0.64 Monk. This repo's
+dermatologist-panel alpha of 0.511 and pairwise kappas of 0.506-0.623 sit inside those ranges
+on a sample 56 times larger and in a different imaging setting, which is useful independent
+corroboration. Their self-report-vs-annotator mixed model (beta -0.73 Fitzpatrick, -0.82
+Monk) runs in the same direction as the bias column above.
 
 ## 4. Usable sample sizes [C, computed]
 
@@ -229,8 +315,14 @@ This is the contribution (D-011).
   https://www.nature.com/articles/s41746-025-01770-4), a prospective-comparative scale
   evaluation (https://pmc.ncbi.nlm.nih.gov/articles/PMC12749783/), and "Validity of two
   subjective skin tone scales and its implications on healthcare model fairness"
-  (https://www.ncbi.nlm.nih.gov/pmc/articles/PMC12494915/) — read that last one properly in
-  S02, the title is the closest thing to a collision and only the abstract was seen.
+  (npj Digit Med 2025;8:595, doi:10.1038/s41746-025-01975-7). **Read in full in S02: it does
+  not collide.** Cu, Dundas et al. rated 810 facial images of 90 VA surgical patients on both
+  scales with three annotators and report reliability only. They train and evaluate no model
+  and report no per-subgroup performance; "implications on healthcare model fairness" is a
+  discussion section. Their own conclusion — "the inter-annotator variability calls into
+  question the utility of subjective skin tone scales for fairness evaluation" — motivates
+  this repo's experiment without running it, which makes them the strongest citation
+  available for why the question matters. Their reliability figures corroborate §3.3.
 - The general ML-fairness literature does run this analysis, but **under assumed error
   rates**, because no ground truth is available: *The Fragility of Fairness* (NeurIPS 2024,
   https://arxiv.org/abs/2410.09600) varies a proxy-error sensitivity parameter; *Weak Proxies
