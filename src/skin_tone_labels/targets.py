@@ -183,6 +183,40 @@ def save_split(tidy: pd.DataFrame, *, root: Path | None = None) -> Path:
     return path
 
 
+def refresh_tone_labels(tidy: pd.DataFrame, *, root: Path | None = None) -> pd.DataFrame:
+    """Rewrite only the tone columns of the saved split, proving nothing else moved.
+
+    The split is fixed (D-019) and ``save_split`` refuses to overwrite it. A correction to how
+    a tone label is *derived* (D-024 fixed the D-012 tie rule) still has to reach the split,
+    because the split carries the tone labels so that S04 cannot re-join against a different
+    denominator. Folds depend only on the condition labels, so a tone-only correction leaves
+    them untouched. This rebuilds the frame, **asserts** that case ids, folds, conditions and
+    soft targets are identical to the saved file, and only then replaces the tone columns.
+    If anything but tone differs, it raises and writes nothing.
+
+    Returns the rows whose tone values changed, for the decision record.
+    """
+    path = split_path(root)
+    saved = load_split(root=root)
+    rebuilt = build_split_frame(tidy)
+    rebuilt = rebuilt.set_index(rebuilt["case_id"].astype("string"), drop=False)
+
+    fixed = ["case_id", "fold", "condition"] + [c for c in saved.columns if c.startswith("p_")]
+    if not saved.index.equals(rebuilt.index):
+        raise AssertionError("the rebuilt split has different cases or a different order")
+    for column in fixed:
+        if not saved[column].equals(rebuilt[column]):
+            raise AssertionError(f"{column} differs: this is not a tone-only change")
+
+    tone = TONE_LABELS + [f"{label}_bin" for label in TONE_LABELS]
+    changed = saved[TONE_LABELS].astype("Float64").compare(rebuilt[TONE_LABELS].astype("Float64"))
+    refreshed = saved.copy()
+    for column in tone:
+        refreshed[column] = rebuilt[column]
+    refreshed.reset_index(drop=True).to_parquet(path)
+    return changed
+
+
 def load_split(*, root: Path | None = None) -> pd.DataFrame:
     path = split_path(root)
     if not path.exists():

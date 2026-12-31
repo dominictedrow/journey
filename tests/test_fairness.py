@@ -18,11 +18,13 @@ from skin_tone_labels.fairness import (
     METRICS,
     MISSINGNESS_REASONS,
     THIN_STRATUM,
+    TONE_LABELS,
     AuditFrame,
     bootstrap_gap,
     bootstrap_gap_contrast,
     bootstrap_stratum,
     compare_labels,
+    contrast_table,
     format_interval,
     gap_point,
     gaps_only,
@@ -31,6 +33,7 @@ from skin_tone_labels.fairness import (
     metrics_for,
     missingness,
     ovr_auc,
+    shared_classes,
     stratum_table,
 )
 
@@ -381,3 +384,71 @@ def test_the_contrast_is_paired_on_the_same_cases() -> None:
         )
         bootstrap_gap_contrast(audit, LABEL, "monk_india", n_bootstrap=4)
     assert sizes == [len(audit.frame)] * 4
+
+
+# --- S05 finding 3: the shared label space -------------------------------------------------
+
+
+def test_shared_space_restricts_both_ends_to_the_same_classes() -> None:
+    """A dark stratum holding two classes must be compared to the light one on those two."""
+    audit = _synthetic_audit(sizes=(600, 300, 40))
+    dark = (audit.frame[f"{LABEL}_bin"] == "7-10").to_numpy()
+    light = (audit.frame[f"{LABEL}_bin"] == "1-3").to_numpy()
+    # Strip class 2 out of the dark stratum by relabelling it to class 0.
+    truth = audit.truth_index.copy()
+    truth[dark & (truth == 2)] = 0
+    audit = AuditFrame(
+        frame=audit.frame,
+        truth_index=truth,
+        predicted_index=audit.predicted_index,
+        probabilities=audit.probabilities,
+        class_names=audit.class_names,
+        backbone="synthetic",
+        sample="all",
+    )
+    assert list(shared_classes(audit, light, dark)) == [0, 1]
+
+    restricted = metrics_for(*audit.subset(light), np.array([0, 1]))
+    assert restricted["n_classes_present"] == 2
+    keep = light & np.isin(truth, [0, 1])
+    manual, _ = macro_recall(truth[keep], audit.predicted_index[keep], 3, np.array([0, 1]))
+    assert restricted["balanced_accuracy"] == pytest.approx(manual)
+
+    gap = gaps_only(stratum_table(audit, LABEL, n_bootstrap=50)).iloc[0]
+    assert (gap["light_n_classes"], gap["dark_n_classes"], gap["n_shared_classes"]) == (3, 2, 2)
+    for metric in METRICS:
+        assert gap[f"{metric}_shared_low"] <= gap[f"{metric}_shared"] <= gap[f"{metric}_shared_high"]
+
+
+def test_contrast_rows_carry_their_denominators(monkeypatch) -> None:
+    """D-023: a contrast is reported with the size of every stratum it rests on."""
+    from skin_tone_labels import fairness
+
+    monkeypatch.setattr(fairness, "TONE_LABELS", (LABEL, "monk_india"))
+    audit = _with_second_label(_synthetic_audit(sizes=(600, 300, 27)), swap=False)
+    row = contrast_table(audit, n_bootstrap=30).iloc[0]
+    assert (row["n_dark_a"], row["n_dark_b"]) == (27, 27)
+    assert row["n_light_a"] == 600
+    assert bool(row["thin"]) is True
+    for metric in METRICS:
+        assert {f"{metric}_shared", f"{metric}_shared_low", f"{metric}_shared_moves"} <= set(row.index)
+
+
+@pytest.mark.network
+def test_the_saved_split_carries_the_current_tone_labels() -> None:
+    """The split stores the tone labels (so S04 cannot re-join a different denominator), which
+    means a fix to how a label is derived does not reach the audit until the split is
+    refreshed. D-024 was exactly that: the D-012 tie rule was corrected in harmonize.py while
+    split.parquet still held the old values. This fails if that ever happens again; the fix
+    is ``targets.refresh_tone_labels(harmonize())``, never editing this test.
+    """
+    from skin_tone_labels.harmonize import harmonize
+    from skin_tone_labels.targets import load_split
+
+    split = load_split()
+    tidy = harmonize().loc[split.index]
+    for label in TONE_LABELS:
+        saved = split[label].astype("Float64")
+        current = tidy[label].astype("Float64")
+        assert saved.equals(current), f"{label} in split.parquet is stale"
+        assert split[f"{label}_bin"].astype(str).equals(tidy[f"{label}_bin"].astype(str))

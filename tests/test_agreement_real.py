@@ -44,7 +44,9 @@ def _pair(tidy: pd.DataFrame, a: str, b: str) -> tuple[np.ndarray, np.ndarray]:
 
 # (label_a, label_b, n_pairs, kappa, alpha_ordinal, bias, exact, within_one)
 SECTION_3 = [
-    ("fst_self", "fst_derm_modal", 1935, 0.309, 0.281, 0.422, 0.313, 0.732),
+    # Recomputed after D-024 fixed the D-012 tie rule; was 0.309 / 0.281 / 0.422 / 0.313 /
+    # 0.732 under the bug. The loader was wrong, so these moved; the data did not change.
+    ("fst_self", "fst_derm_modal", 1935, 0.310, 0.283, 0.429, 0.314, 0.734),
     ("fst_self", "fst_derm_1", 1878, 0.304, 0.268, 0.491, 0.311, 0.731),
     ("fst_self", "fst_derm_2", 559, 0.299, 0.296, 0.265, 0.267, 0.669),
     ("fst_self", "fst_derm_3", 554, 0.342, 0.370, 0.273, 0.303, 0.699),

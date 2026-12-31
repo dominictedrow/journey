@@ -76,7 +76,7 @@ Quadratic-weighted Cohen's kappa and ordinal Krippendorff's alpha, 95% CIs in br
 
 | Comparison | Pairs | Weighted kappa | Ordinal alpha | Bias (a-b) | 95% limits of agreement | Exact | Within one |
 |---|---|---|---|---|---|---|---|
-| Self vs dermatologist, modal | 1,935 | 0.309 [0.268, 0.348] | 0.281 [0.239, 0.324] | +0.42 | -2.27 to +3.11 | 31.3% | 73.2% |
+| Self vs dermatologist, modal | 1,935 | 0.310 [0.269, 0.349] | 0.283 [0.240, 0.325] | +0.43 | -2.25 to +3.11 | 31.4% | 73.4% |
 | Self vs rater 1 | 1,878 | 0.304 [0.262, 0.344] | 0.268 [0.223, 0.311] | +0.49 | -2.21 to +3.19 | 31.1% | 73.1% |
 | Self vs rater 2 | 559 | 0.299 [0.223, 0.370] | 0.296 [0.215, 0.370] | +0.27 | -2.90 to +3.43 | 26.7% | 66.9% |
 | Self vs rater 3 | 554 | 0.342 [0.274, 0.408] | 0.370 [0.297, 0.435] | +0.27 | -2.73 to +3.27 | 30.3% | 69.9% |

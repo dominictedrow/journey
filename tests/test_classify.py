@@ -256,3 +256,36 @@ def test_image_count_does_not_track_skin_tone() -> None:
     by_bin = pd.DataFrame({"bin": split["monk_us_bin"], "n": n_images}).dropna()
     means = by_bin.groupby("bin", observed=True)["n"].mean()
     assert means.max() - means.min() < 0.1
+
+
+def test_out_of_fold_predictions_cannot_memorise_noise(tmp_path) -> None:
+    """S05 finding 7: the plumbing test above would pass for a probe trained on all data.
+
+    With pure-noise features wider than the sample, a linear probe that ever sees a test case
+    memorises it (the in-sample control below confirms this happens), so leaked predictions
+    score near 1.0. Genuinely out-of-fold predictions on noise must sit near chance (1/3).
+    """
+    from skin_tone_labels.targets import load_split
+
+    split, _ = write_fixtures(tmp_path, n=150)
+    rng = np.random.default_rng(1)
+    noise = pd.DataFrame(
+        rng.normal(size=(150, 400)), columns=[f"f{i:04d}" for i in range(400)]
+    )
+    noise.insert(0, "n_images", 1)
+    noise.insert(0, "case_id", list(split["case_id"]))
+    noise.to_parquet(tmp_path / "features_resnet50.parquet", index=False)
+
+    predictions = cross_validate("resnet50", root=tmp_path, epochs=200)
+    out_of_fold = float((predictions["predicted"] == predictions["condition"]).mean())
+
+    # Control: the same probe fitted and scored on the same cases must memorise them,
+    # otherwise this test has no power to detect leakage.
+    loaded = load_split(root=tmp_path)
+    x = _standardise(noise[feature_columns(noise)].to_numpy(), [noise[feature_columns(noise)].to_numpy()])[0]
+    y = loaded[class_columns(loaded)].to_numpy()
+    in_sample = _fit_fold(x, y, x, seed=0, epochs=200)
+    memorised = float((in_sample.argmax(axis=1) == y.argmax(axis=1)).mean())
+
+    assert memorised > 0.95, f"control failed: in-sample accuracy only {memorised:.2f}"
+    assert out_of_fold < 0.55, f"out-of-fold accuracy {out_of_fold:.2f} on noise: leakage"

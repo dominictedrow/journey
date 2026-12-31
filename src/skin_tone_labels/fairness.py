@@ -95,17 +95,17 @@ def ovr_auc(positive: np.ndarray, scores: np.ndarray) -> float:
     return (rank_sum - n_positive * (n_positive + 1) / 2) / (n_positive * n_negative)
 
 
-def macro_auc(truth_index: np.ndarray, probabilities: np.ndarray) -> tuple[float, int]:
+def macro_auc(
+    truth_index: np.ndarray, probabilities: np.ndarray, classes: np.ndarray | None = None
+) -> tuple[float, int]:
     """Mean one-vs-rest AUC over the classes that have both a positive and a negative case.
 
     Returns the mean and the number of classes that contributed, because in a thin stratum
     that count is part of the result: a macro AUC over two classes is not comparable to one
     over eleven, and a table that hid the count would invite exactly that comparison.
     """
-    per_class = [
-        ovr_auc(truth_index == index, probabilities[:, index])
-        for index in range(probabilities.shape[1])
-    ]
+    indices = range(probabilities.shape[1]) if classes is None else classes
+    per_class = [ovr_auc(truth_index == index, probabilities[:, index]) for index in indices]
     contributing = [value for value in per_class if not math.isnan(value)]
     if not contributing:
         return float("nan"), 0
@@ -113,7 +113,10 @@ def macro_auc(truth_index: np.ndarray, probabilities: np.ndarray) -> tuple[float
 
 
 def macro_recall(
-    truth_index: np.ndarray, predicted_index: np.ndarray, n_classes: int
+    truth_index: np.ndarray,
+    predicted_index: np.ndarray,
+    n_classes: int,
+    classes: np.ndarray | None = None,
 ) -> tuple[float, int]:
     """Balanced accuracy over the classes present in the subset, and how many were present.
 
@@ -122,7 +125,7 @@ def macro_recall(
     which would read as corroboration where there is only one number.
     """
     recalls = []
-    for index in range(n_classes):
+    for index in range(n_classes) if classes is None else classes:
         present = truth_index == index
         if not present.any():
             continue
@@ -133,10 +136,24 @@ def macro_recall(
 
 
 def metrics_for(
-    truth_index: np.ndarray, predicted_index: np.ndarray, probabilities: np.ndarray
+    truth_index: np.ndarray,
+    predicted_index: np.ndarray,
+    probabilities: np.ndarray,
+    classes: np.ndarray | None = None,
 ) -> dict[str, float]:
-    """Every reported metric for one subset of cases."""
+    """Every reported metric for one subset of cases.
+
+    With ``classes``, the metrics are computed on the **shared label space**: only cases whose
+    true condition is in ``classes``, and macro averages over ``classes`` only. That is the
+    sensitivity analysis for S05 finding 3. A macro metric over eleven classes in the light
+    stratum minus one over two classes in a thin dark stratum is a difference between two
+    different estimands, not a gap.
+    """
     n_classes = probabilities.shape[1]
+    if classes is not None:
+        keep = np.isin(truth_index, classes)
+        truth_index, predicted_index = truth_index[keep], predicted_index[keep]
+        probabilities = probabilities[keep]
     if truth_index.size == 0:
         return {
             "accuracy": float("nan"),
@@ -145,8 +162,8 @@ def metrics_for(
             "n_classes_present": 0,
             "n_auc_classes": 0,
         }
-    balanced, n_present = macro_recall(truth_index, predicted_index, n_classes)
-    auc, n_auc = macro_auc(truth_index, probabilities)
+    balanced, n_present = macro_recall(truth_index, predicted_index, n_classes, classes)
+    auc, n_auc = macro_auc(truth_index, probabilities, classes)
     return {
         "accuracy": float((truth_index == predicted_index).mean()),
         "balanced_accuracy": balanced,
@@ -203,10 +220,11 @@ def audit_frame(
     tone = split[list(TONE_LABELS) + bin_columns].join(tidy[status_columns], how="left")
 
     frame = predictions.join(tone, how="inner")
-    if len(frame) != len(predictions):
+    if len(frame) != len(predictions) or len(frame) != len(split):
         raise ValueError(
-            f"{len(predictions) - len(frame)} predicted case(s) are missing from the split; "
-            "the split moved after the probe ran and every number here would be stale"
+            f"predictions cover {len(predictions)} cases, the split {len(split)}, and they "
+            f"share {len(frame)}. Either the split moved after the probe ran, or the probe "
+            "silently skipped cases without features; every number here would be stale"
         )
 
     if sample == "complete":
@@ -236,12 +254,18 @@ def audit_frame(
 # --------------------------------------------------------------------------------------
 
 
+def shared_classes(audit: AuditFrame, *masks: np.ndarray) -> np.ndarray:
+    """The condition classes with at least one case in *every* given stratum."""
+    present = [set(np.unique(audit.truth_index[mask])) for mask in masks]
+    return np.array(sorted(set.intersection(*present)), dtype=int) if present else np.array([])
+
+
 def _percentiles(values: list[float], level: float = CI_LEVEL) -> tuple[float, float]:
     """Percentile interval over the resamples that produced a defined value.
 
-    Resamples that return NaN are dropped rather than propagated, and the count of usable
-    resamples is reported alongside, because a stratum where half the resamples have no
-    second class has an interval built on half the evidence the others have.
+    Resamples that return NaN are dropped rather than propagated. The usable count is **not**
+    reported yet (S05 finding 7); the shared-class-space columns are the guard against the
+    case this matters most for, a thin stratum whose class set changes between resamples.
     """
     usable = np.array([value for value in values if not math.isnan(value)])
     if usable.size == 0:
@@ -286,6 +310,7 @@ def bootstrap_gap(
     *,
     n_bootstrap: int = N_BOOTSTRAP,
     seed: int = BOOTSTRAP_SEED,
+    classes: np.ndarray | None = None,
 ) -> dict[str, tuple[float, float]]:
     """Percentile intervals for the lightest-minus-darkest gap.
 
@@ -306,11 +331,13 @@ def bootstrap_gap(
             audit.truth_index[light_pick],
             audit.predicted_index[light_pick],
             audit.probabilities[light_pick],
+            classes,
         )
         dark_values = metrics_for(
             audit.truth_index[dark_pick],
             audit.predicted_index[dark_pick],
             audit.probabilities[dark_pick],
+            classes,
         )
         for metric in METRICS:
             draws[metric].append(light_values[metric] - dark_values[metric])
@@ -318,14 +345,20 @@ def bootstrap_gap(
     return {metric: _percentiles(draws[metric]) for metric in METRICS}
 
 
-def gap_point(audit: AuditFrame, label: str) -> dict[str, float]:
-    """Lightest-minus-darkest gap for one label, no interval."""
+def ends(audit: AuditFrame, label: str) -> tuple[np.ndarray, np.ndarray]:
+    """Masks for the lightest and darkest strata of ``label``. NA tone is in neither."""
     bins = audit.frame[f"{label}_bin"]
     order = list(bins.cat.categories)
-    light = (bins == order[0]).to_numpy()
-    dark = (bins == order[-1]).to_numpy()
-    light_values = metrics_for(*audit.subset(light))
-    dark_values = metrics_for(*audit.subset(dark))
+    return (bins == order[0]).to_numpy(), (bins == order[-1]).to_numpy()
+
+
+def gap_point(
+    audit: AuditFrame, label: str, classes: np.ndarray | None = None
+) -> dict[str, float]:
+    """Lightest-minus-darkest gap for one label, no interval."""
+    light, dark = ends(audit, label)
+    light_values = metrics_for(*audit.subset(light), classes)
+    dark_values = metrics_for(*audit.subset(dark), classes)
     return {metric: light_values[metric] - dark_values[metric] for metric in METRICS}
 
 
@@ -336,6 +369,7 @@ def bootstrap_gap_contrast(
     *,
     n_bootstrap: int = N_BOOTSTRAP,
     seed: int = BOOTSTRAP_SEED,
+    classes: np.ndarray | None = None,
 ) -> dict[str, tuple[float, float, float]]:
     """Interval on the *difference between two labels' gaps*, paired on the same cases.
 
@@ -363,15 +397,10 @@ def bootstrap_gap_contrast(
     n = len(audit.frame)
     indices = np.arange(n)
 
-    point_a = gap_point(audit, label_a)
-    point_b = gap_point(audit, label_b)
-    bins_a = audit.frame[f"{label_a}_bin"]
-    bins_b = audit.frame[f"{label_b}_bin"]
-    order_a, order_b = list(bins_a.cat.categories), list(bins_b.cat.categories)
-    light_a = (bins_a == order_a[0]).to_numpy()
-    dark_a = (bins_a == order_a[-1]).to_numpy()
-    light_b = (bins_b == order_b[0]).to_numpy()
-    dark_b = (bins_b == order_b[-1]).to_numpy()
+    point_a = gap_point(audit, label_a, classes)
+    point_b = gap_point(audit, label_b, classes)
+    light_a, dark_a = ends(audit, label_a)
+    light_b, dark_b = ends(audit, label_b)
 
     draws: dict[str, list[float]] = {metric: [] for metric in METRICS}
     for _ in range(n_bootstrap):
@@ -384,11 +413,13 @@ def bootstrap_gap_contrast(
                 audit.truth_index[light_pick],
                 audit.predicted_index[light_pick],
                 audit.probabilities[light_pick],
+                classes,
             )
             dark_values = metrics_for(
                 audit.truth_index[dark_pick],
                 audit.predicted_index[dark_pick],
                 audit.probabilities[dark_pick],
+                classes,
             )
             values[name] = {
                 metric: light_values[metric] - dark_values[metric] for metric in METRICS
@@ -413,23 +444,37 @@ def contrast_table(
     rows = []
     for index, label_a in enumerate(TONE_LABELS):
         for label_b in TONE_LABELS[index + 1 :]:
-            contrast = bootstrap_gap_contrast(
-                audit, label_a, label_b, n_bootstrap=n_bootstrap, seed=seed
-            )
+            light_a, dark_a = ends(audit, label_a)
+            light_b, dark_b = ends(audit, label_b)
+            shared = shared_classes(audit, light_a, dark_a, light_b, dark_b)
             row: dict[str, object] = {
                 "backbone": audit.backbone,
                 "sample": audit.sample,
                 "label_a": label_a,
                 "label_b": label_b,
+                # Denominators beside every contrast (D-023): a contrast is only as solid as
+                # the thinnest of its four strata.
+                "n_light_a": int(light_a.sum()),
+                "n_dark_a": int(dark_a.sum()),
+                "n_light_b": int(light_b.sum()),
+                "n_dark_b": int(dark_b.sum()),
+                "dark_a_n_classes": int(np.unique(audit.truth_index[dark_a]).size),
+                "dark_b_n_classes": int(np.unique(audit.truth_index[dark_b]).size),
+                "n_shared_classes": int(shared.size),
+                "thin": bool(min(dark_a.sum(), dark_b.sum()) < THIN_STRATUM),
             }
-            for metric in METRICS:
-                point, low, high = contrast[metric]
-                row[metric] = point
-                row[f"{metric}_low"] = low
-                row[f"{metric}_high"] = high
-                row[f"{metric}_moves"] = bool(
-                    not math.isnan(low) and not math.isnan(high) and (low > 0 or high < 0)
+            for suffix, classes in (("", None), ("_shared", shared)):
+                contrast = bootstrap_gap_contrast(
+                    audit, label_a, label_b, n_bootstrap=n_bootstrap, seed=seed, classes=classes
                 )
+                for metric in METRICS:
+                    point, low, high = contrast[metric]
+                    row[f"{metric}{suffix}"] = point
+                    row[f"{metric}{suffix}_low"] = low
+                    row[f"{metric}{suffix}_high"] = high
+                    row[f"{metric}{suffix}_moves"] = bool(
+                        not math.isnan(low) and not math.isnan(high) and (low > 0 or high < 0)
+                    )
             rows.append(row)
     return pd.DataFrame(rows)
 
@@ -500,12 +545,28 @@ def stratum_table(
         "stratum": f"gap ({light} - {dark})",
         "n": int(masks[light].sum() + masks[dark].sum()),
         "thin": bool(masks[dark].sum() < THIN_STRATUM),
-        "n_classes_present": -1,
-        "n_auc_classes": -1,
+        # A gap has no single class count: carry both ends' counts and the shared space.
+        "n_classes_present": float("nan"),
+        "n_auc_classes": float("nan"),
+        "light_n_classes": int(np.unique(audit.truth_index[masks[light]]).size),
+        "dark_n_classes": int(np.unique(audit.truth_index[masks[dark]]).size),
     }
     for metric in METRICS:
         gap_row[metric] = gap_point[metric]
         gap_row[f"{metric}_low"], gap_row[f"{metric}_high"] = gap_intervals[metric]
+
+    shared = shared_classes(audit, masks[light], masks[dark])
+    gap_row["n_shared_classes"] = int(shared.size)
+    light_shared = metrics_for(*audit.subset(masks[light]), shared)
+    dark_shared = metrics_for(*audit.subset(masks[dark]), shared)
+    shared_intervals = bootstrap_gap(
+        audit, masks[light], masks[dark], n_bootstrap=n_bootstrap, seed=seed, classes=shared
+    )
+    for metric in METRICS:
+        gap_row[f"{metric}_shared"] = light_shared[metric] - dark_shared[metric]
+        gap_row[f"{metric}_shared_low"], gap_row[f"{metric}_shared_high"] = shared_intervals[
+            metric
+        ]
     rows.append(gap_row | reasons)
 
     return pd.DataFrame(rows)

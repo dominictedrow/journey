@@ -31,6 +31,8 @@ Missingness is three-valued and is never silently merged (D-013). Each label car
 
 from __future__ import annotations
 
+import math
+
 import pandas as pd
 
 from .load import load_scin
@@ -122,8 +124,10 @@ def derm_modal(frame: pd.DataFrame) -> pd.Series:
         middle = len(values) // 2
         if len(values) % 2:
             return values[middle]
-        # Even count with no unique mode: round the median toward the darker type.
-        return values[middle]
+        # Even count with no unique mode: the median, rounded toward the darker type
+        # (D-012). Two raters at FST2 and FST5 give 3.5 -> 4, not the darker rater's 5;
+        # returning values[middle] here was the S05 audit's finding 1 (D-024).
+        return math.ceil((values[middle - 1] + values[middle]) / 2)
 
     return raters.apply(collapse, axis=1).astype("Int64")
 
@@ -178,7 +182,17 @@ def harmonize(
         out[f"fst_derm_{i}_status"] = _status(out[f"fst_derm_{i}"], gradable=gradable)
     out["fst_derm_n_raters"] = out[["fst_derm_1", "fst_derm_2", "fst_derm_3"]].notna().sum(axis=1)
     out["fst_derm_modal"] = derm_modal(out)
-    out["fst_derm_modal_status"] = _status(out["fst_derm_modal"])
+    # Ungradable if any rater flagged the images ungradable and no rater gave a value.
+    # Without this every NA here was reported as "missing", the merge D-013 forbids: all 663
+    # NA cases carry at least one ungradable flag (S05 audit finding 2, D-024).
+    any_ungradable = (
+        out[["fst_derm_1_gradable", "fst_derm_2_gradable", "fst_derm_3_gradable"]]
+        .eq(False)
+        .any(axis=1)
+    )
+    out["fst_derm_modal_status"] = _status(
+        out["fst_derm_modal"], gradable=(~any_ungradable).astype("boolean")
+    )
 
     # --- Monk, two rater pools --------------------------------------------------------
     for pool in ("us", "india"):

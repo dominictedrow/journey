@@ -68,7 +68,9 @@ def derm(*values: str, gradable: str = "YES") -> dict[str, str]:
         (("FST3",), 3, "one rater is that rater"),
         (("FST3", "FST3", "FST5"), 3, "a two-to-one majority is the mode"),
         (("FST1", "FST1", "FST1"), 1, "unanimous"),
-        (("FST2", "FST5"), 5, "two raters disagreeing: tie broken toward the darker type"),
+        (("FST2", "FST5"), 4, "two raters disagreeing: median 3.5 rounded darker (D-012)"),
+        (("FST1", "FST3"), 2, "an even-count median that is already whole is not shifted"),
+        (("FST2", "FST4"), 3, "not the darker rater's value: that was the pre-D-024 bug"),
         (("FST2", "FST4", "FST6"), 4, "three all different: the median"),
         (("FST5", "FST6"), 6, "adjacent tie also goes darker"),
         ((), None, "no rater graded"),
@@ -118,6 +120,25 @@ def test_monk_ungradable_is_not_merged_with_missing() -> None:
         ]
     )
     assert list(tidy["monk_us_status"]) == ["ungradable", "ok", "missing"]
+
+
+def test_derm_modal_ungradable_is_not_merged_with_missing() -> None:
+    """S05 finding 2: every NA dermatologist value used to be reported as "missing"."""
+    tidy = build(
+        [
+            {"dermatologist_gradable_for_fitzpatrick_skin_type_1": "NO"},
+            {},
+            derm("FST3"),
+            {
+                "dermatologist_gradable_for_fitzpatrick_skin_type_1": "NO",
+                "dermatologist_fitzpatrick_skin_type_label_2": "FST4",
+                "dermatologist_gradable_for_fitzpatrick_skin_type_2": "YES",
+            },
+        ]
+    )
+    assert list(tidy["fst_derm_modal_status"]) == ["ungradable", "missing", "ok", "ok"], (
+        "a value from any rater is ok even if another rater found the images ungradable"
+    )
 
 
 def test_summarise_label_accounts_for_every_case() -> None:
