@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=80"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "equation-discovery"
+version = "0.1.0"
+description = "Upload measurements and get back readable candidate equations, a complexity vs accuracy plot, and a report on how far to trust each one."
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.5",
+    "pandas>=3.1,<4",
+    "pydantic==2.14.4",
+    "streamlit==1.69.0",
+    "pysr==2.7.3",
+    "juliacall==0.9.36",
+    "juliapkg==0.1.28",
+    "torch==2.16.0",
+    "scipy",
+    "sympy==1.14.0",
+    "simplipy==0.16.3",
+    "safetensors",
+    "plotly==7.3.0",
+    "pyyaml",
+    "tqdm",
+    "gplearn==0.4.3",
+    "scikit-learn",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-xdist", "ruff"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+markers = [
+    "slow: loads a model or runs for more than a few seconds",
+    "network: needs internet access",
+]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["._*"]
+
+[tool.ruff.lint]
+# The FAT drive marks every file executable, so this rule is always wrong here.
+extend-ignore = ["EXE002"]
