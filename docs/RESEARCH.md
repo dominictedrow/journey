@@ -420,3 +420,33 @@ answers, this is just noise".
 **Not quotable (D-023):** every macro-AUC contrast involving Monk India on the complete
 sample rests on a 9-case darkest stratum whose AUC interval runs [0.000, 0.650]. Those rows
 stay in the table with their denominators and are excluded from the claims above.
+
+### 10.4 Across three backbones: what replicates and what does not [C]
+
+D-020 runs three frozen backbones so that no conclusion rests on one model's quirks. The
+paired contrast between the two Fitzpatrick labels, on the 1,412 four-way-complete cases:
+
+| backbone | macro AUC of probe | balanced-accuracy contrast | macro-AUC contrast |
+|---|---|---|---|
+| CLIP ViT-B/32 | 0.753 | **-0.227 [-0.371, -0.041]** | -0.037 [-0.171, +0.062] |
+| DINOv2-small | 0.736 | -0.120 [-0.285, +0.032] | **-0.156 [-0.271, -0.037]** |
+| ResNet-50 | 0.593 | **-0.174 [-0.283, -0.032]** | -0.150 [-0.252, +0.014] |
+
+**What replicates:** the self-report vs dermatologist Fitzpatrick contrast is negative on all
+six (backbone, metric) cells and clears zero on at least one metric for every backbone. So
+the claim that the two "Fitzpatrick" columns give different fairness verdicts does not
+depend on the model. The Monk US vs Monk India contrast never clears zero, on any backbone
+or metric. On the full sample, self-reported Fitzpatrick gives a negative balanced-accuracy
+gap on all three (-0.127, -0.107, -0.087; the first two clear zero).
+
+**What does not replicate:** *which* metric clears zero varies by backbone, and so does the
+count of label pairs that move. CLIP moves 5 of 6 pairs, DINOv2 and ResNet-50 move 2 of 6,
+and some of those rest on the 9-case Monk-India stratum (D-023). So "most label pairs move
+the verdict" is a CLIP result and is not claimed. The claim is the narrower and more robust
+one: **the two Fitzpatrick labels disagree about the disparity on every model, and the two
+Monk rater pools agree on every model.**
+
+ResNet-50 is the noise-floor control (D-021). That its Fitzpatrick contrast still clears zero
+even though the probe barely works is consistent with the effect coming from who lands in
+which stratum, not from the model. It is supporting evidence only and is never quoted as a
+fairness finding of its own.

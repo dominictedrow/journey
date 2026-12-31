@@ -87,10 +87,15 @@ matters: bootstrapping `gap(a) - gap(b)` paired on the same cases gives
 **-0.227 [-0.371, -0.041]** for the two Fitzpatrick labels. Two columns a reader would both
 call "Fitzpatrick skin type" disagree about the direction of the harm.
 
-Five of the six label pairs move the verdict on at least one metric. The one that does not is
-Monk US versus Monk India — the pair that agrees most (kappa 0.632). Where the labels measure
-the same construct the verdict is stable; where they measure different constructs it is not.
-That is what rules out "any two labels disagree, so this is just noise".
+This replicates across all three frozen backbones the study uses (CLIP, DINOv2, ResNet-50).
+The Fitzpatrick-vs-Fitzpatrick contrast is negative on every model and metric, and clears zero
+on at least one metric for each model. The Monk US vs Monk India contrast, the pair that
+agrees most (kappa 0.632), never clears zero on any of them. Where the labels measure the same
+construct the verdict is stable; where they measure different constructs it is not. That
+rules out "any two labels disagree, so this is just noise".
+
+What does *not* replicate is how many label pairs move: five of six on CLIP, two of six on the
+other two backbones. That broader count is a single-model result and is not claimed here.
 
 ## Status
 
