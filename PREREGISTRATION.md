@@ -48,6 +48,10 @@ bar at Panama without removing any number that was previously promised.
 > responds to were published in RESEARCH §6 by the S00 research pass and were not produced
 > by any model of ours. The original wording, "the trailing 4-week mean, not last-value
 > naive", is preserved in this note so the change is legible.
+>
+> **Signed off by Dom on 2026-12-31**, after the amendment was put to him with the
+> alternative — leave the single 4-week-mean bar and report the Panama discrepancy as a
+> caveat instead. He chose the amendment. D-023 carries his name.
 
 ## Headline comparison
 

@@ -36,6 +36,8 @@ The bar is the **strongest naive baseline per series and horizon**, which is the
 
 All of it uses telemetry this project is not allowed to use as input, and beating it by less
 than **10% relative** is not an improvement anyone would act on — see `PREREGISTRATION.md`.
+**Dom signed off on D-023 on 2026-12-31**, so the per-series benchmark is settled and the
+Panama row is binding on S02 and S05.
 **136 forecast origins at h=2, 134 at h=4** — that is the denominator for every test in S05.
 
 ### Next exact task
@@ -46,10 +48,6 @@ feature's availability date is later than the forecast origin (D-006). Then
 `metrics.py`. Nothing parallel touches the harness.
 
 ### Open questions for Dom
-- **D-023 needs your sign-off.** S01 amended `PREREGISTRATION.md` and `CLAUDE.md` to benchmark
-  Panama on the 52-week mean instead of the 4-week mean, because the 4-week bar there is
-  beatable-by-the-margin while still losing to an average. Done before any model was fitted,
-  which is the only point at which amending a pre-registration is free, but it is your call.
 - Project name is still provisional.
 - The idea scout is **built but not running**, and has never ticked. One `launchctl bootstrap`,
   in the comment at the top of `scripts/com.chokepoint.scout.plist`.
