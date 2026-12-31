@@ -228,3 +228,31 @@ def test_macro_auc_of_a_coin_flip_is_about_a_half() -> None:
     probabilities = rng.random((2000, 2))
     probabilities /= probabilities.sum(axis=1, keepdims=True)
     assert macro_ovr_auc(truth, probabilities) == pytest.approx(0.5, abs=0.05)
+
+
+@pytest.mark.network
+def test_image_count_does_not_track_skin_tone() -> None:
+    """Mean-pooling hides how many photographs a case contributed, so that count must not
+    correlate with tone -- otherwise pooled features carry a tone signal by construction and
+    every S04 stratum comparison is confounded.
+
+    Measured: all |rho| < 0.03 and mean images per case is 2.12 / 2.15 / 2.14 across the three
+    Monk-US bins. If this ever fails, the pooling in features.extract has to change, not this
+    test.
+    """
+    from scipy.stats import spearmanr
+
+    from skin_tone_labels.targets import load_split
+
+    split = load_split()
+    counts = image_manifest(split.index).groupby("case_id").size()
+    n_images = split["case_id"].astype(str).map(counts)
+
+    for column in ("monk_us", "monk_india", "fst_derm_modal", "fst_self"):
+        pair = pd.DataFrame({"tone": split[column], "n": n_images}).dropna()
+        rho = spearmanr(pair["tone"], pair["n"]).statistic
+        assert abs(rho) < 0.05, f"{column} correlates with image count at rho={rho:.4f}"
+
+    by_bin = pd.DataFrame({"bin": split["monk_us_bin"], "n": n_images}).dropna()
+    means = by_bin.groupby("bin", observed=True)["n"].mean()
+    assert means.max() - means.min() < 0.1
