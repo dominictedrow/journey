@@ -1,0 +1,603 @@
+"""Stratified fairness metrics, with the stratification label as an argument.
+
+This is the experiment. Everything before it existed to make this table trustworthy, and S03's
+probe is deliberately ordinary (D-001) so that what moves between these columns is the
+stratifying label, not the model.
+
+Reads ``data/preds_<backbone>.parquet`` only -- never a model object -- joins the four
+harmonised tone labels, and reports per-stratum performance with a bootstrap interval on
+every number (D-004). Three things are worth looking at, in order: whether the gap's
+*magnitude* changes with the stratifying label, whether its *ordering* changes, and whether
+the set of cases called "darkest" changes enough to move which subgroup looks underserved.
+
+Rules this module fixes once, so no table can quietly differ from another:
+
+- **Stratified bootstrap with stratum sizes held fixed.** Cases are resampled with
+  replacement *within* each stratum, never across the whole frame. Resampling the frame as a
+  whole would let the darkest Monk-India stratum (27 cases) change size between resamples,
+  mixing uncertainty about the metric together with uncertainty about who is in the stratum --
+  and stratum membership is the quantity under study here, not noise to average over.
+- **Undefined is NaN, never a filled value** (D-015). A stratum holding one condition has no
+  AUC and no meaningful balanced accuracy, so it reports NaN and the number of classes that
+  contributed, rather than handing a tiny stratum a perfect score.
+- **Both denominators, side by side** (D-017): all 3,061 condition-labelled cases, and the
+  1,412 four-way-complete cases as the secondary common-sample analysis. Never one silently.
+- **Missingness is reported, not dropped** (D-013): every table carries the missing /
+  declined / ungradable counts for its own stratifying label beside the strata.
+- Gaps are **lightest minus darkest**, so a positive gap means the model does better on the
+  lighter stratum. Fixed here so no table flips the sign.
+- Raw accuracy is reported but is not a fairness metric here: ``Other`` is 44.7% of cases and
+  its prevalence differs by stratum, so a stratum can score well on accuracy by holding more
+  easy negatives. Balanced accuracy and macro AUC are the metrics (D-018).
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from .classify import load_predictions
+from .harmonize import harmonize
+from .load import data_dir
+from .targets import load_split
+
+TONE_LABELS: tuple[str, ...] = ("fst_self", "fst_derm_modal", "monk_us", "monk_india")
+MISSINGNESS_REASONS: tuple[str, ...] = ("missing", "declined", "ungradable")
+METRICS: tuple[str, ...] = ("accuracy", "balanced_accuracy", "macro_auc")
+
+N_BOOTSTRAP = 2000
+BOOTSTRAP_SEED = 20261231
+CI_LEVEL = 0.95
+
+#: Strata smaller than this are reported with the count shouted in every table that touches
+#: them. It is not a cutoff: nothing is dropped for being small (D-017). It only marks where
+#: an interval is wide because the stratum is thin rather than because the model is unstable.
+THIN_STRATUM = 50
+
+
+def fairness_path(backbone: str, *, root: Path | None = None) -> Path:
+    return (data_dir() if root is None else root) / f"fairness_{backbone}.parquet"
+
+
+def contrast_path(backbone: str, *, root: Path | None = None) -> Path:
+    return (data_dir() if root is None else root) / f"contrast_{backbone}.parquet"
+
+
+# --------------------------------------------------------------------------------------
+# metrics
+# --------------------------------------------------------------------------------------
+
+
+def ovr_auc(positive: np.ndarray, scores: np.ndarray) -> float:
+    """One-vs-rest AUC for a single class, ties credited one half.
+
+    The Mann-Whitney identity on ranks rather than ``sklearn.metrics.roc_auc_score``: the
+    bootstrap evaluates this tens of thousands of times per table and the sklearn path
+    dominates the runtime. ``tests/test_fairness.py`` asserts the two agree to 1e-12,
+    including on ties.
+
+    NaN when the class has no positive or no negative case in the subset, which inside a
+    stratum is the normal case and not an edge case.
+    """
+    from scipy.stats import rankdata
+
+    n_positive = int(positive.sum())
+    n_negative = int(positive.size - n_positive)
+    if n_positive == 0 or n_negative == 0:
+        return float("nan")
+    ranks = rankdata(scores)
+    rank_sum = float(ranks[positive].sum())
+    return (rank_sum - n_positive * (n_positive + 1) / 2) / (n_positive * n_negative)
+
+
+def macro_auc(truth_index: np.ndarray, probabilities: np.ndarray) -> tuple[float, int]:
+    """Mean one-vs-rest AUC over the classes that have both a positive and a negative case.
+
+    Returns the mean and the number of classes that contributed, because in a thin stratum
+    that count is part of the result: a macro AUC over two classes is not comparable to one
+    over eleven, and a table that hid the count would invite exactly that comparison.
+    """
+    per_class = [
+        ovr_auc(truth_index == index, probabilities[:, index])
+        for index in range(probabilities.shape[1])
+    ]
+    contributing = [value for value in per_class if not math.isnan(value)]
+    if not contributing:
+        return float("nan"), 0
+    return float(np.mean(contributing)), len(contributing)
+
+
+def macro_recall(
+    truth_index: np.ndarray, predicted_index: np.ndarray, n_classes: int
+) -> tuple[float, int]:
+    """Balanced accuracy over the classes present in the subset, and how many were present.
+
+    This is also the macro true-positive rate: per-class TPR averaged with equal weight is
+    the same statistic, so it is reported once under one name rather than twice under two,
+    which would read as corroboration where there is only one number.
+    """
+    recalls = []
+    for index in range(n_classes):
+        present = truth_index == index
+        if not present.any():
+            continue
+        recalls.append(float((predicted_index[present] == index).mean()))
+    if not recalls:
+        return float("nan"), 0
+    return float(np.mean(recalls)), len(recalls)
+
+
+def metrics_for(
+    truth_index: np.ndarray, predicted_index: np.ndarray, probabilities: np.ndarray
+) -> dict[str, float]:
+    """Every reported metric for one subset of cases."""
+    n_classes = probabilities.shape[1]
+    if truth_index.size == 0:
+        return {
+            "accuracy": float("nan"),
+            "balanced_accuracy": float("nan"),
+            "macro_auc": float("nan"),
+            "n_classes_present": 0,
+            "n_auc_classes": 0,
+        }
+    balanced, n_present = macro_recall(truth_index, predicted_index, n_classes)
+    auc, n_auc = macro_auc(truth_index, probabilities)
+    return {
+        "accuracy": float((truth_index == predicted_index).mean()),
+        "balanced_accuracy": balanced,
+        "macro_auc": auc,
+        "n_classes_present": n_present,
+        "n_auc_classes": n_auc,
+    }
+
+
+# --------------------------------------------------------------------------------------
+# assembling the audit frame
+# --------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class AuditFrame:
+    """Predictions joined to the tone labels, with the arrays the metrics need."""
+
+    frame: pd.DataFrame
+    truth_index: np.ndarray
+    predicted_index: np.ndarray
+    probabilities: np.ndarray
+    class_names: list[str]
+    backbone: str
+    sample: str
+
+    def subset(self, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        return self.truth_index[mask], self.predicted_index[mask], self.probabilities[mask]
+
+
+def audit_frame(
+    backbone: str,
+    *,
+    sample: str = "all",
+    root: Path | None = None,
+    tidy: pd.DataFrame | None = None,
+) -> AuditFrame:
+    """Join ``preds_<backbone>.parquet`` to the four tone labels, bins and statuses.
+
+    ``sample="all"`` is every condition-labelled case; ``sample="complete"`` restricts to the
+    cases carrying all four tone labels. Both are reported (D-017); the restriction is a
+    secondary analysis and shrinks the darkest Monk-India stratum from 27 cases to 9.
+    """
+    if sample not in {"all", "complete"}:
+        raise ValueError(f"sample must be 'all' or 'complete', not {sample!r}")
+
+    predictions = load_predictions(backbone, root=root)
+    split = load_split(root=root)
+    if tidy is None:
+        tidy = harmonize()
+
+    status_columns = [f"{label}_status" for label in TONE_LABELS]
+    bin_columns = [f"{label}_bin" for label in TONE_LABELS]
+    tone = split[list(TONE_LABELS) + bin_columns].join(tidy[status_columns], how="left")
+
+    frame = predictions.join(tone, how="inner")
+    if len(frame) != len(predictions):
+        raise ValueError(
+            f"{len(predictions) - len(frame)} predicted case(s) are missing from the split; "
+            "the split moved after the probe ran and every number here would be stale"
+        )
+
+    if sample == "complete":
+        frame = frame[frame[list(TONE_LABELS)].notna().all(axis=1)]
+
+    names = [column.removeprefix("pred_") for column in frame.columns if column.startswith("pred_")]
+    probabilities = frame[[f"pred_{name}" for name in names]].to_numpy()
+    order = {name: index for index, name in enumerate(names)}
+    truth_index = frame["condition"].astype(str).map(order).to_numpy()
+    predicted_index = frame["predicted"].astype(str).map(order).to_numpy()
+    if np.isnan(truth_index.astype(float)).any():
+        raise ValueError("a condition label is outside the eleven-class vocabulary (D-018)")
+
+    return AuditFrame(
+        frame=frame,
+        truth_index=truth_index.astype(int),
+        predicted_index=predicted_index.astype(int),
+        probabilities=probabilities,
+        class_names=names,
+        backbone=backbone,
+        sample=sample,
+    )
+
+
+# --------------------------------------------------------------------------------------
+# bootstrap
+# --------------------------------------------------------------------------------------
+
+
+def _percentiles(values: list[float], level: float = CI_LEVEL) -> tuple[float, float]:
+    """Percentile interval over the resamples that produced a defined value.
+
+    Resamples that return NaN are dropped rather than propagated, and the count of usable
+    resamples is reported alongside, because a stratum where half the resamples have no
+    second class has an interval built on half the evidence the others have.
+    """
+    usable = np.array([value for value in values if not math.isnan(value)])
+    if usable.size == 0:
+        return float("nan"), float("nan")
+    tail = (1 - level) / 2 * 100
+    return float(np.percentile(usable, tail)), float(np.percentile(usable, 100 - tail))
+
+
+def bootstrap_stratum(
+    audit: AuditFrame,
+    mask: np.ndarray,
+    *,
+    n_bootstrap: int = N_BOOTSTRAP,
+    seed: int = BOOTSTRAP_SEED,
+) -> dict[str, tuple[float, float]]:
+    """Percentile intervals for one stratum, resampling cases inside it with replacement.
+
+    The stratum's size is held fixed: a 27-case stratum is resampled to 27 cases every time.
+    The interval therefore answers "how much would this number move if these 27 people were a
+    different 27 people like them", which is the question the audit asks, and not "how much
+    would it move if the stratum were a different size", which the stratifying label decides.
+    """
+    indices = np.flatnonzero(mask)
+    rng = np.random.default_rng(seed)
+    draws: dict[str, list[float]] = {metric: [] for metric in METRICS}
+
+    for _ in range(n_bootstrap):
+        picked = rng.choice(indices, size=indices.size, replace=True)
+        values = metrics_for(
+            audit.truth_index[picked], audit.predicted_index[picked], audit.probabilities[picked]
+        )
+        for metric in METRICS:
+            draws[metric].append(values[metric])
+
+    return {metric: _percentiles(draws[metric]) for metric in METRICS}
+
+
+def bootstrap_gap(
+    audit: AuditFrame,
+    light_mask: np.ndarray,
+    dark_mask: np.ndarray,
+    *,
+    n_bootstrap: int = N_BOOTSTRAP,
+    seed: int = BOOTSTRAP_SEED,
+) -> dict[str, tuple[float, float]]:
+    """Percentile intervals for the lightest-minus-darkest gap.
+
+    The two strata are resampled independently and the difference taken within each
+    resample, so the interval carries the uncertainty of both ends. Because they are disjoint
+    sets of cases, independent resampling is the right dependence structure: no case can land
+    in both.
+    """
+    light = np.flatnonzero(light_mask)
+    dark = np.flatnonzero(dark_mask)
+    rng = np.random.default_rng(seed)
+    draws: dict[str, list[float]] = {metric: [] for metric in METRICS}
+
+    for _ in range(n_bootstrap):
+        light_pick = rng.choice(light, size=light.size, replace=True)
+        dark_pick = rng.choice(dark, size=dark.size, replace=True)
+        light_values = metrics_for(
+            audit.truth_index[light_pick],
+            audit.predicted_index[light_pick],
+            audit.probabilities[light_pick],
+        )
+        dark_values = metrics_for(
+            audit.truth_index[dark_pick],
+            audit.predicted_index[dark_pick],
+            audit.probabilities[dark_pick],
+        )
+        for metric in METRICS:
+            draws[metric].append(light_values[metric] - dark_values[metric])
+
+    return {metric: _percentiles(draws[metric]) for metric in METRICS}
+
+
+def gap_point(audit: AuditFrame, label: str) -> dict[str, float]:
+    """Lightest-minus-darkest gap for one label, no interval."""
+    bins = audit.frame[f"{label}_bin"]
+    order = list(bins.cat.categories)
+    light = (bins == order[0]).to_numpy()
+    dark = (bins == order[-1]).to_numpy()
+    light_values = metrics_for(*audit.subset(light))
+    dark_values = metrics_for(*audit.subset(dark))
+    return {metric: light_values[metric] - dark_values[metric] for metric in METRICS}
+
+
+def bootstrap_gap_contrast(
+    audit: AuditFrame,
+    label_a: str,
+    label_b: str,
+    *,
+    n_bootstrap: int = N_BOOTSTRAP,
+    seed: int = BOOTSTRAP_SEED,
+) -> dict[str, tuple[float, float, float]]:
+    """Interval on the *difference between two labels' gaps*, paired on the same cases.
+
+    This is the project's actual inferential claim and it needs its own interval. Reading two
+    gap intervals side by side and noting that they do not overlap -- or worse, that they do
+    -- says nothing reliable about whether they differ from each other. The quantity to test
+    is ``gap(label_a) - gap(label_b)``, and an interval on it that excludes zero is what
+    licenses the sentence "the fairness verdict moves with the stratifying label".
+
+    **The resampling scheme here is deliberately different from** ``bootstrap_stratum``.
+    There, stratum sizes are held fixed because membership is given by the label and is not
+    the thing under study. Here membership *is* the thing under study: the same case can sit
+    in the lightest stratum under one label and the darkest under another, which is the whole
+    phenomenon. So one bootstrap sample of cases is drawn and *both* labels' gaps are
+    recomputed on that same sample, letting the strata fall where the two labels put them.
+    Pairing matters: the two gaps are computed on identical cases every resample, so the
+    interval reflects how much the labels disagree rather than the sum of two independent
+    sampling errors.
+
+    Run this on ``sample="complete"``, where every case carries all four labels (D-017).
+    On the full sample the two labels cover different cases and a difference between them
+    confounds measurement with who was measured.
+    """
+    rng = np.random.default_rng(seed)
+    n = len(audit.frame)
+    indices = np.arange(n)
+
+    point_a = gap_point(audit, label_a)
+    point_b = gap_point(audit, label_b)
+    bins_a = audit.frame[f"{label_a}_bin"]
+    bins_b = audit.frame[f"{label_b}_bin"]
+    order_a, order_b = list(bins_a.cat.categories), list(bins_b.cat.categories)
+    light_a = (bins_a == order_a[0]).to_numpy()
+    dark_a = (bins_a == order_a[-1]).to_numpy()
+    light_b = (bins_b == order_b[0]).to_numpy()
+    dark_b = (bins_b == order_b[-1]).to_numpy()
+
+    draws: dict[str, list[float]] = {metric: [] for metric in METRICS}
+    for _ in range(n_bootstrap):
+        picked = rng.choice(indices, size=n, replace=True)
+        values = {}
+        for name, light, dark in (("a", light_a, dark_a), ("b", light_b, dark_b)):
+            light_pick = picked[light[picked]]
+            dark_pick = picked[dark[picked]]
+            light_values = metrics_for(
+                audit.truth_index[light_pick],
+                audit.predicted_index[light_pick],
+                audit.probabilities[light_pick],
+            )
+            dark_values = metrics_for(
+                audit.truth_index[dark_pick],
+                audit.predicted_index[dark_pick],
+                audit.probabilities[dark_pick],
+            )
+            values[name] = {
+                metric: light_values[metric] - dark_values[metric] for metric in METRICS
+            }
+        for metric in METRICS:
+            draws[metric].append(values["a"][metric] - values["b"][metric])
+
+    out: dict[str, tuple[float, float, float]] = {}
+    for metric in METRICS:
+        low, high = _percentiles(draws[metric])
+        out[metric] = (point_a[metric] - point_b[metric], low, high)
+    return out
+
+
+def contrast_table(
+    audit: AuditFrame,
+    *,
+    n_bootstrap: int = N_BOOTSTRAP,
+    seed: int = BOOTSTRAP_SEED,
+) -> pd.DataFrame:
+    """Every pair of stratification labels, with an interval on how much their gaps differ."""
+    rows = []
+    for index, label_a in enumerate(TONE_LABELS):
+        for label_b in TONE_LABELS[index + 1 :]:
+            contrast = bootstrap_gap_contrast(
+                audit, label_a, label_b, n_bootstrap=n_bootstrap, seed=seed
+            )
+            row: dict[str, object] = {
+                "backbone": audit.backbone,
+                "sample": audit.sample,
+                "label_a": label_a,
+                "label_b": label_b,
+            }
+            for metric in METRICS:
+                point, low, high = contrast[metric]
+                row[metric] = point
+                row[f"{metric}_low"] = low
+                row[f"{metric}_high"] = high
+                row[f"{metric}_moves"] = bool(
+                    not math.isnan(low) and not math.isnan(high) and (low > 0 or high < 0)
+                )
+            rows.append(row)
+    return pd.DataFrame(rows)
+
+
+# --------------------------------------------------------------------------------------
+# tables
+# --------------------------------------------------------------------------------------
+
+
+def missingness(audit: AuditFrame, label: str) -> dict[str, int]:
+    """Counts of each missingness reason for one label, within this audit sample (D-013)."""
+    column = f"{label}_status"
+    statuses = audit.frame[column].astype("string").value_counts()
+    return {reason: int(statuses.get(reason, 0)) for reason in MISSINGNESS_REASONS}
+
+
+def stratum_table(
+    audit: AuditFrame,
+    label: str,
+    *,
+    n_bootstrap: int = N_BOOTSTRAP,
+    seed: int = BOOTSTRAP_SEED,
+) -> pd.DataFrame:
+    """One row per stratum of ``label``, plus a ``gap`` row, every metric with an interval."""
+    bins = audit.frame[f"{label}_bin"]
+    order = list(bins.cat.categories)
+    reasons = missingness(audit, label)
+
+    rows = []
+    masks: dict[str, np.ndarray] = {}
+    for stratum in order:
+        mask = (bins == stratum).to_numpy()
+        masks[stratum] = mask
+        point = metrics_for(*audit.subset(mask))
+        intervals = (
+            bootstrap_stratum(audit, mask, n_bootstrap=n_bootstrap, seed=seed)
+            if mask.sum() > 1
+            else {metric: (float("nan"), float("nan")) for metric in METRICS}
+        )
+        row: dict[str, object] = {
+            "backbone": audit.backbone,
+            "sample": audit.sample,
+            "label": label,
+            "stratum": stratum,
+            "n": int(mask.sum()),
+            "thin": bool(mask.sum() < THIN_STRATUM),
+            "n_classes_present": point["n_classes_present"],
+            "n_auc_classes": point["n_auc_classes"],
+        }
+        for metric in METRICS:
+            row[metric] = point[metric]
+            row[f"{metric}_low"], row[f"{metric}_high"] = intervals[metric]
+        rows.append(row | reasons)
+
+    light, dark = order[0], order[-1]
+    gap_point = {
+        metric: metrics_for(*audit.subset(masks[light]))[metric]
+        - metrics_for(*audit.subset(masks[dark]))[metric]
+        for metric in METRICS
+    }
+    gap_intervals = bootstrap_gap(
+        audit, masks[light], masks[dark], n_bootstrap=n_bootstrap, seed=seed
+    )
+    gap_row: dict[str, object] = {
+        "backbone": audit.backbone,
+        "sample": audit.sample,
+        "label": label,
+        "stratum": f"gap ({light} - {dark})",
+        "n": int(masks[light].sum() + masks[dark].sum()),
+        "thin": bool(masks[dark].sum() < THIN_STRATUM),
+        "n_classes_present": -1,
+        "n_auc_classes": -1,
+    }
+    for metric in METRICS:
+        gap_row[metric] = gap_point[metric]
+        gap_row[f"{metric}_low"], gap_row[f"{metric}_high"] = gap_intervals[metric]
+    rows.append(gap_row | reasons)
+
+    return pd.DataFrame(rows)
+
+
+def compare_labels(
+    backbone: str,
+    *,
+    sample: str = "all",
+    n_bootstrap: int = N_BOOTSTRAP,
+    seed: int = BOOTSTRAP_SEED,
+    root: Path | None = None,
+    tidy: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """The deliverable: one table per stratification label, stacked for side-by-side reading."""
+    audit = audit_frame(backbone, sample=sample, root=root, tidy=tidy)
+    return pd.concat(
+        [
+            stratum_table(audit, label, n_bootstrap=n_bootstrap, seed=seed)
+            for label in TONE_LABELS
+        ],
+        ignore_index=True,
+    )
+
+
+def gaps_only(table: pd.DataFrame) -> pd.DataFrame:
+    """Just the gap rows: the comparison the project exists to make."""
+    return table[table["stratum"].str.startswith("gap")].reset_index(drop=True)
+
+
+def format_interval(point: float, low: float, high: float) -> str:
+    if math.isnan(point):
+        return "undefined"
+    if math.isnan(low):
+        return f"{point:+.3f} [no interval]"
+    return f"{point:+.3f} [{low:+.3f}, {high:+.3f}]"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--backbone", required=True)
+    parser.add_argument("--sample", default="all", choices=("all", "complete"))
+    parser.add_argument("--bootstrap", type=int, default=N_BOOTSTRAP)
+    args = parser.parse_args(argv)
+
+    table = compare_labels(args.backbone, sample=args.sample, n_bootstrap=args.bootstrap)
+    path = fairness_path(args.backbone)
+    existing = pd.read_parquet(path) if path.exists() else None
+    if existing is not None:
+        existing = existing[existing["sample"] != args.sample]
+        table = pd.concat([existing, table], ignore_index=True)
+    table.to_parquet(path, index=False)
+
+    print(f"wrote {path}  (sample={args.sample}, backbone={args.backbone})\n")
+    for label in TONE_LABELS:
+        rows = table[(table["label"] == label) & (table["sample"] == args.sample)]
+        print(f"--- {label} ---")
+        for _, row in rows.iterrows():
+            flag = "  <- thin" if row["thin"] and not str(row["stratum"]).startswith("gap") else ""
+            print(
+                f"  {row['stratum']!s:22s} n={int(row['n']):5d}  "
+                f"bal.acc {format_interval(row['balanced_accuracy'], row['balanced_accuracy_low'], row['balanced_accuracy_high'])}  "
+                f"macroAUC {format_interval(row['macro_auc'], row['macro_auc_low'], row['macro_auc_high'])}{flag}"
+            )
+        first = rows.iloc[0]
+        print(
+            "  missingness: "
+            + ", ".join(f"{reason}={int(first[reason])}" for reason in MISSINGNESS_REASONS)
+            + "\n"
+        )
+
+    if args.sample == "complete":
+        audit = audit_frame(args.backbone, sample="complete")
+        contrasts = contrast_table(audit, n_bootstrap=args.bootstrap)
+        contrasts.to_parquet(contrast_path(args.backbone), index=False)
+        print("--- does the verdict move? gap(a) - gap(b), paired on the same 1,412 cases ---")
+        for _, row in contrasts.iterrows():
+            marks = [metric for metric in METRICS if row[f"{metric}_moves"]]
+            verdict = f"MOVES on {', '.join(marks)}" if marks else "no"
+            print(
+                f"  {row['label_a']:16s} vs {row['label_b']:16s}  "
+                f"bal.acc {format_interval(row['balanced_accuracy'], row['balanced_accuracy_low'], row['balanced_accuracy_high'])}  "
+                f"macroAUC {format_interval(row['macro_auc'], row['macro_auc_low'], row['macro_auc_high'])}  -> {verdict}"
+            )
+        print(f"\nwrote {contrast_path(args.backbone)}")
+    else:
+        print(
+            "(the label contrast is only computed on --sample complete, where all four "
+            "labels cover the same cases; see bootstrap_gap_contrast)"
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

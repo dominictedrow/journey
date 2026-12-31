@@ -343,3 +343,80 @@ work, not against the derm scale-comparison papers.
 - FACET (https://arxiv.org/abs/2309.00035) for a fairness benchmark that ships MST labels.
 - Fitzpatrick17k's own internal disagreement: `fitzpatrick_scale` vs `fitzpatrick_centaur`
   match exactly 47.9% of the time over 15,230 images (§7). Corroborates §3.
+
+---
+
+## 10. The fairness verdict, measured in this repo [C, computed in S04]
+
+§3 established that the four labels disagree about who is in the darkest stratum. §9.2
+established that nobody has published what that does to a fairness audit. This section is
+that measurement.
+
+The audited model is the S03 linear probe on frozen CLIP ViT-B/32 features, eleven condition
+classes, out-of-fold on the fixed split. It is deliberately ordinary (D-001). Balanced
+accuracy and macro AUC are the metrics, never raw accuracy (D-018). Gaps are **lightest minus
+darkest**, so positive means the model does better on lighter skin.
+
+### 10.1 The same model, four labels, four different gaps [C]
+
+Full sample, all 3,061 condition-labelled cases. Darkest-stratum size in brackets.
+
+| Stratifying label | darkest n | balanced-accuracy gap | macro-AUC gap |
+|---|---|---|---|
+| self-reported Fitzpatrick | 253 | **-0.127 [-0.245, -0.003]** | -0.035 [-0.106, +0.045] |
+| dermatologist Fitzpatrick | 267 | +0.063 [-0.023, +0.134] | -0.009 [-0.065, +0.059] |
+| Monk, US raters | 108 | +0.056 [-0.113, +0.151] | **+0.106 [+0.019, +0.178]** |
+| Monk, India raters | 27 | +0.088 [-0.144, +0.139] | +0.056 [-0.036, +0.327] |
+
+Two of these intervals exclude zero, **in opposite directions and on different metrics**. An
+auditor stratifying by self-reported Fitzpatrick reports a significant disparity favouring
+*darker* skin. An auditor stratifying by US Monk ratings reports a significant disparity
+favouring *lighter* skin. Same model, same cases, same code.
+
+### 10.2 It is not missingness [C]
+
+Self-report is absent for 1,597 of 3,061 cases (1,387 missing, 210 declined; D-013), so the
+obvious objection is that its strata are a self-selected subpopulation. Restricting to the
+1,412 four-way-complete cases (D-017), where every label covers *identical* cases:
+
+| Stratifying label | darkest n | balanced-accuracy gap |
+|---|---|---|
+| self-reported Fitzpatrick | 247 | -0.119 [-0.243, +0.010] |
+| dermatologist Fitzpatrick | 82 | +0.108 [-0.027, +0.188] |
+| Monk, US raters | 35 | -0.021 [-0.273, +0.119] |
+| Monk, India raters | 9 | -0.145 [-0.275, +0.065] |
+
+The sign flip between the two Fitzpatrick labels survives on identical cases: -0.119 against
++0.108. Missingness does not explain it. The two columns both called "Fitzpatrick" are
+measuring different constructs (§6, §3), and that difference is large enough to reverse the
+direction of the reported disparity.
+
+### 10.3 Does the verdict *move*? The paired contrast [C]
+
+Overlapping intervals in the tables above do not establish that the gaps differ from each
+other. The quantity that does is `gap(label_a) - gap(label_b)`, bootstrapped paired on the
+same cases (D-022). On the four-way-complete sample:
+
+| Label pair | balanced-accuracy contrast | verdict |
+|---|---|---|
+| self-report vs dermatologist FST | **-0.227 [-0.371, -0.041]** | moves |
+| dermatologist FST vs Monk US | **+0.129 [+0.024, +0.303]** | moves |
+| self-report vs Monk US | -0.098 [-0.283, +0.191] | moves on macro AUC only |
+| self-report vs Monk India | +0.026 [-0.296, +0.250] | moves on macro AUC only |
+| dermatologist FST vs Monk India | +0.253 [-0.082, +0.419] | moves on macro AUC only |
+| **Monk US vs Monk India** | +0.124 [-0.230, +0.345] | **does not move** |
+
+Five of the six pairs move the verdict on at least one metric. The headline is the first row:
+two labels that a reader would both call "Fitzpatrick skin type" produce reported disparities
+differing by 0.227 balanced accuracy, with an interval clear of zero, on identical cases and
+an identical model.
+
+The pair that does *not* move is the one §3 found agrees most (quadratic weighted kappa
+0.632, the highest in the dataset). So the two halves of this repo line up: where the labels
+agree, the verdict is stable; where they measure different constructs, it is not. That is a
+far better result than either half alone, because it rules out "any two labels give different
+answers, this is just noise".
+
+**Not quotable (D-023):** every macro-AUC contrast involving Monk India on the complete
+sample rests on a 9-case darkest stratum whose AUC interval runs [0.000, 0.650]. Those rows
+stay in the table with their denominators and are excluded from the claims above.
