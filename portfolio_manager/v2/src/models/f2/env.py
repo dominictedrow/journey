@@ -616,6 +616,13 @@ def encode_f2_observation(
     max_open_pos = max(1, int(sz_cfg.get("max_open_positions", 20)))
     bearish_cr_thresh = float(sz_cfg.get("bearish_crypto_threshold", 0.0))
     decider_thresh = float(sz_cfg.get("decider_prob_threshold", 0.5))
+    raw_cr_decider_thresh = sz_cfg.get(
+        "crypto_decider_threshold",
+        rcfg.get("decider", {}).get("crypto_prob_threshold", decider_thresh),
+    )
+    crypto_decider_thresh = (
+        float(raw_cr_decider_thresh) if raw_cr_decider_thresh is not None else decider_thresh
+    )
 
     min_eq_usd = float(rcfg.get("shorts", {}).get("min_account_equity_usd", sz_cfg.get("min_account_equity_usd", 2000.0)))
     min_alt_years = float(rcfg.get("filters", {}).get("min_alt_coin_history_years", 3.0))
@@ -637,7 +644,7 @@ def encode_f2_observation(
     eq_prob, eq_prob_m = score_lookup[("N2", "trade_equities_prob")]
     cr_prob, cr_prob_m = score_lookup[("N2", "trade_crypto_prob")]
     trade_equities = eq_allowed_rule and (eq_prob_m == 1 or eq_prob >= decider_thresh)
-    trade_crypto = cr_allowed_rule and (cr_prob_m == 1 or cr_prob >= decider_thresh)
+    trade_crypto = cr_allowed_rule and (cr_prob_m == 1 or cr_prob >= crypto_decider_thresh)
 
     # X1 alt coin unlock
     x1_val, x1_m = score_lookup[("X1", "crypto_macro_risk")]

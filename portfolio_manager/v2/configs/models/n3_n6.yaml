@@ -18,7 +18,9 @@ model_ids:
 
 mode: hf_4bit
 purge_gap_trading_days: 10
-decider_threshold: 0.50  # N2 switch probability below this turns off the market (learned missing value + missing_flag=1)
+decider_threshold: 0.50  # Default fallback N2 switch probability threshold
+decider_threshold_equities: 0.50  # Two-sided |SPY_5d| > 0.25 switch (base rate ~0.80)
+decider_threshold_crypto: 0.35    # One-sided BTC_7d > +0.25 upside switch (base rate ~0.38)
 
 assets:
   equity_benchmark: SPY
@@ -49,6 +51,7 @@ inputs:
   # Articles from these sources (or tagged with SPY/TLT/MACRO) are eligible for both equity & crypto streams
   macro_article_sources:
     - fed
+    - fed_fomc
     - gdelt
 
 labels:
@@ -118,11 +121,23 @@ tiny_cpu:
   dropout: 0.0
 
 training:
-  loss: mse
-  lr: 0.0002
-  weight_decay: 0.01
-  batch_size: 4
-  max_epochs: 3
+  loss: huber
+  huber_delta: 1.0
+  target_standardize: true
+  target_winsor_z: 4.0
+  inner_train_frac: 0.82
+  inner_val_frac: 0.15
+  inner_val_min_active_rows: 80
+  inner_purge_trading_days: 10
+  inner_purge_calendar_days: 14
+  shrinkage_ridge_l2: 0.50
+  lr: 0.00015
+  weight_decay: 0.05
+  batch_size: 2
+  grad_accum_steps: 2
+  eval_batch_size: 8
+  max_epochs: 2
+  max_train_samples: 192
   grad_clip_norm: 1.0
   seed: 42
 

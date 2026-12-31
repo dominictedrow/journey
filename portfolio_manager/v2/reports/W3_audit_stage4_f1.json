@@ -1,37 +1,38 @@
 {
   "report_id": "W3_audit_stage4_f1",
+  "experiment_id": "EXP-034",
   "verdict": "PASS",
   "stage": "Wave 3 Stage 4",
-  "audited_scope": "F1 (LightGBM Cross-Sectional Asset Ranker)",
-  "audited_utc": "2026-12-29T11:02:00Z",
+  "audited_scope": "F1 (LightGBM Cross-Sectional Asset Ranker — EXP-034 6-Year 2021..2026 Retrain)",
+  "audited_utc": "2026-12-30T19:03:00Z",
   "auditor_compute_device": "cpu (CUDA_VISIBLE_DEVICES='-1'; torch.cuda.is_available() == False)",
   "sealed_start_utc": "2026-06-28T00:00:00Z",
   "usable_end_utc": "2026-06-11T20:00:00+00:00",
   "sealed_data_opened": false,
-  "summary": "PASS (0 survivorship, data, vintage, forward-label boundary, XNYS purge-gap, or sealed-period leaks detected). Across all 6,077 OOF cross-sections (3,136,803 rows), PIT S&P 500 membership had 0 premature additions and 0 lingering removals (verified globally and on 6 historical additions/removals: UBER, ABNB, PLTR, ATVI, SIVB, TWTR). 5-seed within-run_time shuffled-label null check collapsed mean_run_ic to -0.001479 (-0.32 sigma, all 5 seeds inside +/-2 sigma). F1 beat MomentumRankerBaseline on mean_ndcg_at_k in 3/5 years (2023, 2024, 2026) with leak_alarm=False -> authoritative decision: KEEP.",
+  "summary": "PASS (0 survivorship, data, vintage, forward-label boundary, XNYS purge-gap, upstream OOF routing, or sealed-period leaks detected). Across all 7,449 OOF cross-sections (3,847,504 rows, 2021..2026), PIT S&P 500 membership had 0 premature additions and 0 lingering removals (verified globally and on 6 historical additions/removals: UBER, ABNB, PLTR, ATVI, SIVB, TWTR). All 15 routed upstream OOF parquets (including EXP-034 newly kept N3, N4, N5, P1, P3, P5, X2, X3 from oof alongside N1, N2) have 0 sealed rows and >=10 XNYS purge sessions. 5-seed within-run_time shuffled-label null check collapsed mean_run_ic to +0.002954 (+0.70 sigma, |mean| < 0.005) on paired eval rows and -0.000260 (-0.15 sigma, |mean| < 0.005) on full labeled rows, with all 5 seeds inside +/-2 sigma. F1 beat MomentumRankerBaseline on mean_ndcg_at_k in 5/6 years (2021, 2023, 2024, 2025, 2026; overall 0.7435 vs 0.7402, mean_run_ic +0.0253 vs +0.0230) with leak_alarm=False -> authoritative decision: KEEP.",
   "leak_findings": [],
   "non_leak_observations": [
     {
       "id": "OBS-F1-01",
       "severity": "INFO",
       "file": "src/training/wave3_stage4_6.py",
-      "lines": "293-317, 920",
+      "lines": "343-368, 979-988",
       "summary": "load_presealed_membership filters WHERE known_time < '2026-06-28T00:00:00Z'; 15 pre-sealed intervals carry end_date_utc >= 2026-06-28T00:00:00Z, which is mathematically equivalent to end_date_utc IS NULL on 100% of pre-sealed run_times (<= 2026-06-11T20:00:00Z).",
-      "detail": "In d12_sp500_membership/membership_intervals.parquet, known_time = start_date_utc + 1s. For any interval starting before 2026-06-28 whose removal occurred during the sealed period (end_date_utc >= 2026-06-28T00:00:00Z, 15 intervals), every F1 training and OOF run_time satisfies run_time <= 2026-06-11T20:00:00Z < 2026-06-28T00:00:00Z <= end_date_utc. Masking end_date_utc >= 2026-06-28T00:00:00Z to NULL inside DuckDB produces 0 constituent differences across all 6,077 OOF cross-sections (3,136,803 rows), confirming zero future removal signal entered F1."
+      "detail": "In d12_sp500_membership/membership_intervals.parquet, known_time = start_date_utc + 1s. For any interval starting before 2026-06-28 whose removal occurred during the sealed period (end_date_utc >= 2026-06-28T00:00:00Z, 15 intervals), every F1 training and OOF run_time satisfies run_time <= 2026-06-11T20:00:00Z < 2026-06-28T00:00:00Z <= end_date_utc. Masking end_date_utc >= 2026-06-28T00:00:00Z to NULL produces 0 constituent differences across all 7,449 OOF cross-sections (3,847,504 rows), confirming zero future removal signal entered F1."
     },
     {
       "id": "OBS-F1-02",
       "severity": "INFO",
       "file": "src/training/wave3_stage4_6.py",
-      "lines": "1393-1399, 1554-1600",
-      "summary": "F1_oof.parquet contains 3,136,803 rows across 6,077 multi-session run_times, while paired baseline evaluation covers 564,391 labeled rows (580,621 full F1 labeled rows).",
-      "detail": "all_cand_rts includes all pre-sealed label timestamps (equity closes at 20:00:01Z/21:00:01Z, crypto midnights at 00:00:01Z, and commodity closes at 17:30:01Z/18:30:01Z/22:00:01Z) so downstream stages receive fresh causal F1 cross-sections (516..519 assets) at every multi-asset run_time. During training, _pack_train_ds skips commodity-only timestamps with <2 labeled F1 universe assets; during evaluation, joining against realized equity scaled_5d_return and crypto scaled_7d_return yields 580,621 labeled F1 predictions, of which 564,391 share matched non-missing rows in Stage 0 F1_baseline_oof.parquet (which scored the 3 core coins rather than the 10 altcoin candidates at 00:00:01Z)."
+      "lines": "1293-1297, 1593-1635",
+      "summary": "F1_oof.parquet contains 3,847,504 rows across 7,449 multi-session run_times (2021..2026), while paired baseline evaluation covers 692,662 labeled rows (712,542 full F1 labeled rows).",
+      "detail": "With P1_oof.parquet starting in 2019 (allowing min_train_years=2 to score 2021..2026), all_cand_rts includes all pre-sealed multi-session label timestamps (equity closes at 20:00:01Z/21:00:01Z, crypto midnights at 00:00:01Z, and commodity closes at 17:30:01Z/18:30:01Z/22:00:01Z) so downstream stages (F2, O1, O3) receive fresh causal F1 cross-sections (516..519 assets) at every multi-asset run_time across all 6 OOF years. Joining against realized equity scaled_5d_return and crypto scaled_7d_return yields 712,542 labeled F1 predictions, of which 692,662 share matched non-missing rows in Stage 0 F1_baseline_oof.parquet (which scored the 3 core coins rather than the 10 altcoin candidates at 00:00:01Z)."
     },
     {
       "id": "OBS-F1-03",
       "severity": "INFO",
       "file": "src/training/wave3_stage4_6.py",
-      "lines": "967-973",
+      "lines": "979-988",
       "summary": "Equity GICS sector_code uses membership_intervals.parquet's interval-entry PIT sector (resolved at start_date_utc), falling back to series_daily.parquet sector_code when NaN.",
       "detail": "D12 stamps membership_intervals.parquet.sector using resolve_pit_sector_name(symbol, current_sector, start_date), strictly preventing post-2018 or post-2023 GICS reshuffle labels from backdating into earlier eras. Using the interval-entry PIT sector is 100% causal (known_time = start_date_utc + 1s <= run_time)."
     }
@@ -49,12 +50,12 @@
         {
           "file": "src/training/wave3_stage4_6.py",
           "function": "run_stage_4_f1",
-          "line": 1160
+          "line": 1205
         },
         {
           "file": "src/training/wave3_stage4_6.py",
           "function": "main",
-          "line": 3859
+          "line": 6076
         },
         {
           "file": "contracts/model_base.py",
@@ -75,7 +76,7 @@
           "max_event_time": "2026-06-27T00:00:00+00:00"
         },
         "d12_sp500_membership/membership_intervals.parquet": {
-          "loader": "load_presealed_membership (src/training/wave3_stage4_6.py:293-317)",
+          "loader": "load_presealed_membership (src/training/wave3_stage4_6.py:343-368)",
           "sql_where": "WHERE known_time < ?",
           "intervals_loaded": 767,
           "unique_symbols": 759,
@@ -101,18 +102,125 @@
             "N1": "oof:N1_oof.parquet",
             "N2": "oof:N2_oof.parquet",
             "N3": "oof:N3_oof.parquet",
-            "N4": "baseline:N4_baseline_oof.parquet",
-            "N5": "baseline:N5_baseline_oof.parquet",
+            "N4": "oof:N4_oof.parquet",
+            "N5": "oof:N5_oof.parquet",
             "N6": "baseline:N6_baseline_oof.parquet",
-            "P1": "baseline:P1_baseline_oof.parquet",
+            "P1": "oof:P1_oof.parquet",
             "P2": "baseline:P2_baseline_oof.parquet",
-            "P3": "baseline:P3_baseline_oof.parquet",
+            "P3": "oof:P3_oof.parquet",
             "P4": "baseline:P4_baseline_oof.parquet",
-            "P5": "baseline:P5_baseline_oof.parquet",
+            "P5": "oof:P5_oof.parquet",
             "X1": "baseline:X1_baseline_oof.parquet",
             "X2": "oof:X2_oof.parquet",
             "X3": "oof:X3_oof.parquet",
             "X4": "baseline:X4_baseline_oof.parquet"
+          },
+          "upstream_file_verification": {
+            "N1": {
+              "source": "oof:N1_oof.parquet",
+              "footer_rows": 146499,
+              "presealed_rows": 146499,
+              "sealed_rows": 0,
+              "min_xnys_gap": 10
+            },
+            "N2": {
+              "source": "oof:N2_oof.parquet",
+              "footer_rows": 9178,
+              "presealed_rows": 9178,
+              "sealed_rows": 0,
+              "min_xnys_gap": 11
+            },
+            "N3": {
+              "source": "oof:N3_oof.parquet",
+              "footer_rows": 1870,
+              "presealed_rows": 1870,
+              "sealed_rows": 0,
+              "min_xnys_gap": 11
+            },
+            "N4": {
+              "source": "oof:N4_oof.parquet",
+              "footer_rows": 2719,
+              "presealed_rows": 2719,
+              "sealed_rows": 0,
+              "min_xnys_gap": 11
+            },
+            "N5": {
+              "source": "oof:N5_oof.parquet",
+              "footer_rows": 20570,
+              "presealed_rows": 20570,
+              "sealed_rows": 0,
+              "min_xnys_gap": 11
+            },
+            "N6": {
+              "source": "baseline:N6_baseline_oof.parquet",
+              "footer_rows": 35347,
+              "presealed_rows": 35347,
+              "sealed_rows": 0,
+              "min_xnys_gap": 11
+            },
+            "P1": {
+              "source": "oof:P1_oof.parquet",
+              "footer_rows": 10195,
+              "presealed_rows": 10195,
+              "sealed_rows": 0,
+              "min_xnys_gap": 10
+            },
+            "P2": {
+              "source": "baseline:P2_baseline_oof.parquet",
+              "footer_rows": 16830,
+              "presealed_rows": 16830,
+              "sealed_rows": 0,
+              "min_xnys_gap": 11
+            },
+            "P3": {
+              "source": "oof:P3_oof.parquet",
+              "footer_rows": 2354,
+              "presealed_rows": 2354,
+              "sealed_rows": 0,
+              "min_xnys_gap": 11
+            },
+            "P4": {
+              "source": "baseline:P4_baseline_oof.parquet",
+              "footer_rows": 39347,
+              "presealed_rows": 39347,
+              "sealed_rows": 0,
+              "min_xnys_gap": 10
+            },
+            "P5": {
+              "source": "oof:P5_oof.parquet",
+              "footer_rows": 18700,
+              "presealed_rows": 18700,
+              "sealed_rows": 0,
+              "min_xnys_gap": 11
+            },
+            "X1": {
+              "source": "baseline:X1_baseline_oof.parquet",
+              "footer_rows": 2340,
+              "presealed_rows": 2340,
+              "sealed_rows": 0,
+              "min_xnys_gap": 21
+            },
+            "X2": {
+              "source": "oof:X2_oof.parquet",
+              "footer_rows": 10195,
+              "presealed_rows": 10195,
+              "sealed_rows": 0,
+              "min_xnys_gap": 10
+            },
+            "X3": {
+              "source": "oof:X3_oof.parquet",
+              "footer_rows": 7480,
+              "presealed_rows": 7480,
+              "sealed_rows": 0,
+              "min_xnys_gap": 11
+            },
+            "X4": {
+              "source": "baseline:X4_baseline_oof.parquet",
+              "footer_rows": 18700,
+              "presealed_rows": 18700,
+              "sealed_rows": 0,
+              "min_xnys_gap": 11
+            }
           },
           "all_15_upstream_tables_zero_sealed_rows": true,
           "min_xnys_purge_sessions_across_all_15_upstream": 10
@@ -124,16 +232,16 @@
       "n_timestamps_verified": 3,
       "max_abs_diff_vs_reference_extractor": 9.094947017729282e-13,
       "verified_run_times": [
-        "2019-01-02T21:00:01+00:00",
-        "2022-09-20T20:00:01+00:00",
+        "2019-01-01T00:00:01+00:00",
+        "2022-09-20T17:00:01+00:00",
         "2026-06-11T17:30:01+00:00"
       ]
     },
     "survivorship_bias_audit": {
       "passed": true,
       "pit_predicate": "known_time <= run_time AND start_date_utc <= run_time AND (end_date_utc IS NULL OR run_time <= end_date_utc)",
-      "total_oof_cross_sections_checked": 6077,
-      "total_oof_rows_checked": 3136803,
+      "total_oof_cross_sections_checked": 7449,
+      "total_oof_rows_checked": 3847504,
       "cross_section_size_range": [
         516,
         519
@@ -155,7 +263,7 @@
           "start_date_utc": "2023-12-18T05:00:00+00:00",
           "known_time": "2023-12-18T05:00:01+00:00",
           "end_date_utc": null,
-          "oof_runs_before_known_time": 2685,
+          "oof_runs_before_known_time": 4057,
           "oof_appearances_before_known_time": 0,
           "oof_runs_while_active": 3392,
           "oof_appearances_while_active": 3392,
@@ -170,7 +278,7 @@
           "start_date_utc": "2023-09-18T04:00:00+00:00",
           "known_time": "2023-09-18T04:00:01+00:00",
           "end_date_utc": null,
-          "oof_runs_before_known_time": 2336,
+          "oof_runs_before_known_time": 3708,
           "oof_appearances_before_known_time": 0,
           "oof_runs_while_active": 3741,
           "oof_appearances_while_active": 3741,
@@ -185,7 +293,7 @@
           "start_date_utc": "2024-09-23T04:00:00+00:00",
           "known_time": "2024-09-23T04:00:01+00:00",
           "end_date_utc": null,
-          "oof_runs_before_known_time": 3728,
+          "oof_runs_before_known_time": 5100,
           "oof_appearances_before_known_time": 0,
           "oof_runs_while_active": 2349,
           "oof_appearances_while_active": 2349,
@@ -200,8 +308,8 @@
           "start_date_utc": "2015-08-31T04:00:00+00:00",
           "known_time": "2015-08-31T04:00:01+00:00",
           "end_date_utc": "2023-10-18T04:00:00+00:00",
-          "oof_runs_while_active": 2454,
-          "oof_appearances_while_active": 2454,
+          "oof_runs_while_active": 3826,
+          "oof_appearances_while_active": 3826,
           "oof_runs_after_removal": 3623,
           "oof_appearances_after_removal": 0,
           "last_run_ranked_in_f1_oof": "2023-10-18T00:00:01+00:00",
@@ -215,8 +323,8 @@
           "start_date_utc": "2018-03-19T04:00:00+00:00",
           "known_time": "2018-03-19T04:00:01+00:00",
           "end_date_utc": "2023-03-15T04:00:00+00:00",
-          "oof_runs_while_active": 1638,
-          "oof_appearances_while_active": 1638,
+          "oof_runs_while_active": 3010,
+          "oof_appearances_while_active": 3010,
           "oof_runs_after_removal": 4439,
           "oof_appearances_after_removal": 0,
           "last_run_ranked_in_f1_oof": "2023-03-15T00:00:01+00:00",
@@ -230,8 +338,8 @@
           "start_date_utc": "2018-06-07T04:00:00+00:00",
           "known_time": "2018-06-07T04:00:01+00:00",
           "end_date_utc": "2022-11-01T04:00:00+00:00",
-          "oof_runs_while_active": 1141,
-          "oof_appearances_while_active": 1141,
+          "oof_runs_while_active": 2513,
+          "oof_appearances_while_active": 2513,
           "oof_runs_after_removal": 4936,
           "oof_appearances_after_removal": 0,
           "last_run_ranked_in_f1_oof": "2022-11-01T00:00:01+00:00",
@@ -247,13 +355,26 @@
       "per_fold_model_reset": "Every fold instantiates a fresh F1AssetDecisionModel(config=f1_cfg) on CPU, computes relevance grades strictly within each training cross-section via returns_to_relevance_grades, and computes x1_unlock_threshold strictly on training x1_vals.",
       "folds": [
         {
+          "fold_id": "F1_y2021",
+          "train_start": "2019-01-01T00:00:01+00:00",
+          "train_end": "2020-12-15T18:30:01+00:00",
+          "val_start": "2021-01-01T00:00:01+00:00",
+          "val_end": "2021-12-31T22:00:01+00:00",
+          "xnys_sessions_train_end_to_val_start": 10,
+          "train_runs_kept": 1196,
+          "train_runs_purged_for_forward_label_bleed": 12,
+          "max_train_label_end_time": "2020-12-15T00:00:00+00:00",
+          "val_runs": 1372,
+          "train_only_x1_unlock_threshold": 1.5186607874857454
+        },
+        {
           "fold_id": "F1_y2022",
-          "train_start": "2019-01-02T21:00:01+00:00",
+          "train_start": "2019-01-01T00:00:01+00:00",
           "train_end": "2021-12-15T18:30:01+00:00",
           "val_start": "2022-01-01T00:00:01+00:00",
           "val_end": "2022-12-31T00:00:01+00:00",
           "xnys_sessions_train_end_to_val_start": 10,
-          "train_runs_kept": 1811,
+          "train_runs_kept": 1813,
           "train_runs_purged_for_forward_label_bleed": 12,
           "max_train_label_end_time": "2021-12-15T00:00:00+00:00",
           "val_runs": 1368,
@@ -261,12 +382,12 @@
         },
         {
           "fold_id": "F1_y2023",
-          "train_start": "2019-01-02T21:00:01+00:00",
+          "train_start": "2019-01-01T00:00:01+00:00",
           "train_end": "2022-12-15T18:30:01+00:00",
           "val_start": "2023-01-01T00:00:01+00:00",
           "val_end": "2023-12-31T00:00:01+00:00",
           "xnys_sessions_train_end_to_val_start": 10,
-          "train_runs_kept": 2428,
+          "train_runs_kept": 2430,
           "train_runs_purged_for_forward_label_bleed": 12,
           "max_train_label_end_time": "2022-12-15T00:00:00+00:00",
           "val_runs": 1366,
@@ -274,12 +395,12 @@
         },
         {
           "fold_id": "F1_y2024",
-          "train_start": "2019-01-02T21:00:01+00:00",
+          "train_start": "2019-01-01T00:00:01+00:00",
           "train_end": "2023-12-14T18:30:01+00:00",
           "val_start": "2024-01-01T00:00:01+00:00",
           "val_end": "2024-12-31T22:00:01+00:00",
           "xnys_sessions_train_end_to_val_start": 10,
-          "train_runs_kept": 3042,
+          "train_runs_kept": 3044,
           "train_runs_purged_for_forward_label_bleed": 12,
           "max_train_label_end_time": "2023-12-14T00:00:00+00:00",
           "val_runs": 1371,
@@ -287,12 +408,12 @@
         },
         {
           "fold_id": "F1_y2025",
-          "train_start": "2019-01-02T21:00:01+00:00",
+          "train_start": "2019-01-01T00:00:01+00:00",
           "train_end": "2024-12-13T18:30:01+00:00",
           "val_start": "2025-01-01T00:00:01+00:00",
           "val_end": "2025-12-31T22:00:01+00:00",
           "xnys_sessions_train_end_to_val_start": 10,
-          "train_runs_kept": 3658,
+          "train_runs_kept": 3660,
           "train_runs_purged_for_forward_label_bleed": 12,
           "max_train_label_end_time": "2024-12-13T00:00:00+00:00",
           "val_runs": 1368,
@@ -300,12 +421,12 @@
         },
         {
           "fold_id": "F1_y2026",
-          "train_start": "2019-01-02T21:00:01+00:00",
+          "train_start": "2019-01-01T00:00:01+00:00",
           "train_end": "2025-12-15T18:30:01+00:00",
           "val_start": "2026-01-01T00:00:01+00:00",
           "val_end": "2026-06-11T17:30:01+00:00",
           "xnys_sessions_train_end_to_val_start": 10,
-          "train_runs_kept": 4275,
+          "train_runs_kept": 4277,
           "train_runs_purged_for_forward_label_bleed": 12,
           "max_train_label_end_time": "2025-12-15T00:00:00+00:00",
           "val_runs": 604,
@@ -314,7 +435,7 @@
       ],
       "final_checkpoint_dataset": {
         "usable_end_utc": "2026-06-11T20:00:00+00:00",
-        "train_runs_kept": 4576,
+        "train_runs_kept": 4578,
         "train_runs_purged_for_label_end_gt_usable_end": 11,
         "max_label_end_time": "2026-06-11T20:00:00+00:00",
         "recomputed_x1_unlock_threshold": 0.6043335564796544,
@@ -333,93 +454,97 @@
     ],
     "permutation_mode": "within_run_time_cross_section",
     "F1_paired_eval_set": {
-      "n_eval_rows": 564391,
-      "n_evaluated_cross_sections": 2736,
+      "n_eval_rows": 692662,
+      "n_evaluated_cross_sections": 3353,
       "group_size_range": [
         3,
         505
       ],
-      "real_mean_run_ic": 0.012676,
-      "real_std_run_ic": 0.56529,
-      "real_icir": 0.022423,
-      "theoretical_1sigma_null_se_per_seed": 0.010426,
-      "theoretical_2sigma_bound_per_seed": 0.020852,
+      "real_mean_run_ic": 0.025257,
+      "real_std_run_ic": 0.558235,
+      "real_icir": 0.045244,
+      "theoretical_1sigma_null_se_per_seed": 0.009416,
+      "theoretical_2sigma_bound_per_seed": 0.018831,
       "shuffled_mean_run_ic_per_seed": [
-        -0.013899,
-        -0.017877,
-        0.009819,
-        0.01101,
-        0.00355
+        -0.007982,
+        0.012021,
+        0.00427,
+        0.002901,
+        0.00356
       ],
       "shuffled_icir_per_seed": [
-        -0.025515,
-        -0.03288,
-        0.017834,
-        0.020088,
-        0.00644
+        -0.01459,
+        0.021948,
+        0.007678,
+        0.005356,
+        0.00653
       ],
       "shuffled_z_score_per_seed": [
-        -1.3331,
-        -1.7146,
-        0.9418,
-        1.056,
-        0.3405
+        -0.8478,
+        1.2767,
+        0.4535,
+        0.3081,
+        0.3781
       ],
       "shuffled_pooled_spearman_ic_per_seed": [
-        -0.002531,
-        -0.003793,
-        -0.003572,
-        -0.0019,
-        -0.001371
+        -0.010934,
+        -0.010047,
+        -0.009466,
+        -0.010502,
+        -0.010287
       ],
-      "shuffled_5seed_mean_of_mean_run_ic": -0.001479,
-      "max_abs_single_seed_z": 1.7146,
-      "five_seed_average_z_vs_zero": -0.3173,
+      "shuffled_5seed_mean_of_mean_run_ic": 0.002954,
+      "max_abs_single_seed_z": 1.2767,
+      "five_seed_average_z_vs_zero": 0.7015,
       "all_seeds_within_2sigma": true,
+      "abs_5seed_mean_lt_0_005": true,
       "collapsed_to_null": true
     },
     "F1_full_labeled_set": {
-      "n_eval_rows": 580621,
-      "n_evaluated_cross_sections": 2736,
+      "n_eval_rows": 712542,
+      "n_evaluated_cross_sections": 3353,
       "group_size_range": [
         13,
         505
       ],
-      "real_mean_run_ic": 0.02308,
-      "real_std_run_ic": 0.264224,
-      "real_icir": 0.087352,
-      "theoretical_1sigma_null_se_per_seed": 0.004285,
-      "theoretical_2sigma_bound_per_seed": 0.008571,
+      "real_mean_run_ic": 0.020432,
+      "real_std_run_ic": 0.259579,
+      "real_icir": 0.078713,
+      "theoretical_1sigma_null_se_per_seed": 0.00387,
+      "theoretical_2sigma_bound_per_seed": 0.00774,
       "shuffled_mean_run_ic_per_seed": [
-        0.004197,
-        -0.009874,
-        0.001535,
-        -0.005942,
-        0.005807
+        0.001954,
+        0.002404,
+        0.001308,
+        -0.003456,
+        -0.003512
       ],
       "shuffled_icir_per_seed": [
-        0.018595,
-        -0.042762,
-        0.006943,
-        -0.027148,
-        0.025339
+        0.008887,
+        0.010448,
+        0.005773,
+        -0.0156,
+        -0.015809
       ],
       "shuffled_z_score_per_seed": [
-        0.9794,
-        -2.304,
-        0.3581,
-        -1.3866,
-        1.355
+        0.505,
+        0.6212,
+        0.3381,
+        -0.893,
+        -0.9076
       ],
       "shuffled_pooled_spearman_ic_per_seed": [
-        -0.002189,
-        -0.003913,
-        -0.002538,
-        -0.003827,
-        -0.005609
+        -0.009992,
+        -0.011529,
+        -0.009478,
+        -0.010394,
+        -0.01206
       ],
-      "shuffled_5seed_mean_of_mean_run_ic": -0.000855,
-      "five_seed_average_z_vs_zero": -0.4463,
+      "shuffled_5seed_mean_of_mean_run_ic": -0.00026,
+      "max_abs_single_seed_z": 0.9076,
+      "five_seed_average_z_vs_zero": -0.1505,
+      "all_seeds_within_2sigma": true,
+      "abs_5seed_mean_lt_0_005": true,
       "collapsed_to_null": true
     }
   },
@@ -437,30 +562,41 @@
       "oof_parquet": "data/scores/oof/F1_oof.parquet",
       "baseline_oof_parquet": "data/scores/baselines/F1_baseline_oof.parquet",
       "checkpoint_dir": "models/wave3/F1",
-      "years_compared": 5,
-      "years_model_won": 3,
-      "years_baseline_won": 2,
+      "years_compared": 6,
+      "years_model_won": 5,
+      "years_baseline_won": 1,
       "years_tied": 0,
       "beats_baseline_majority": true,
       "leak_alarm": false,
       "leak_alarm_years": [],
       "leak_alarm_details": [],
-      "overall_model_mean_ndcg_at_10": 0.7452163412848481,
-      "overall_baseline_mean_ndcg_at_10": 0.7453013802519667,
-      "overall_model_mean_run_ic": 0.012675720065538854,
-      "overall_baseline_mean_run_ic": 0.016085383346282765,
-      "overall_model_spearman_ic": 0.004642019192048694,
-      "overall_baseline_spearman_ic": -0.00790983321120263,
-      "overall_model_direction_accuracy": 0.47794423046202456,
-      "overall_baseline_direction_accuracy": 0.5007478195996234,
+      "overall_model_mean_ndcg_at_10": 0.7434656825785981,
+      "overall_baseline_mean_ndcg_at_10": 0.740194488269135,
+      "overall_model_mean_run_ic": 0.02525674228262554,
+      "overall_baseline_mean_run_ic": 0.0230302437029454,
+      "overall_model_spearman_ic": -0.0025237918335378287,
+      "overall_baseline_spearman_ic": -0.007512995697966629,
+      "overall_model_direction_accuracy": 0.4722034996572083,
+      "overall_baseline_direction_accuracy": 0.5027386949221238,
       "per_year": [
+        {
+          "year": 2021,
+          "n_samples": 128271,
+          "model_value": 0.7204068184174146,
+          "baseline_value": 0.7175486917293821,
+          "delta": 0.0028581266880325362,
+          "model_mean_run_ic": 0.02864435848656466,
+          "baseline_mean_run_ic": 0.05382625332341373,
+          "winner": "model",
+          "year_leak_alarm": false
+        },
         {
           "year": 2022,
           "n_samples": 127404,
-          "model_value": 0.752486519024192,
+          "model_value": 0.7452706755176884,
           "baseline_value": 0.7609253230615611,
-          "delta": -0.008438804037369185,
-          "model_mean_run_ic": 0.07792130032213887,
+          "delta": -0.01565464754387269,
+          "model_mean_run_ic": 0.04573805966504473,
           "baseline_mean_run_ic": 0.10373827564894113,
           "winner": "baseline",
           "year_leak_alarm": false
@@ -468,10 +604,10 @@
         {
           "year": 2023,
           "n_samples": 126781,
-          "model_value": 0.7489571808973262,
+          "model_value": 0.7445721263562415,
           "baseline_value": 0.7442916097024935,
-          "delta": 0.004665571194832685,
-          "model_mean_run_ic": -0.0032363856591922507,
+          "delta": 0.0002805166537479531,
+          "model_mean_run_ic": -0.006017068102405455,
           "baseline_mean_run_ic": -0.03362779714921498,
           "winner": "model",
           "year_leak_alarm": false
@@ -479,10 +615,10 @@
         {
           "year": 2024,
           "n_samples": 127735,
-          "model_value": 0.7362289088884584,
+          "model_value": 0.7392969225730928,
           "baseline_value": 0.7230998389420819,
-          "delta": 0.013129069946376526,
-          "model_mean_run_ic": -0.021161029460392423,
+          "delta": 0.01619708363101091,
+          "model_mean_run_ic": 0.00045444338025112346,
           "baseline_mean_run_ic": -0.04717150720733852,
           "winner": "model",
           "year_leak_alarm": false
@@ -490,48 +626,112 @@
         {
           "year": 2025,
           "n_samples": 126748,
-          "model_value": 0.7437008337547714,
+          "model_value": 0.7639706058342602,
           "baseline_value": 0.7598826243511101,
-          "delta": -0.01618179059633873,
-          "model_mean_run_ic": -0.034874258737194484,
+          "delta": 0.004087981483150149,
+          "model_mean_run_ic": 0.01844559166409272,
           "baseline_mean_run_ic": 0.053737795170534376,
-          "winner": "baseline",
+          "winner": "model",
           "year_leak_alarm": false
         },
         {
           "year": 2026,
           "n_samples": 55723,
-          "model_value": 0.7441399607806436,
+          "model_value": 0.7522919564568712,
           "baseline_value": 0.7296754520378189,
-          "delta": 0.014464508742824678,
-          "model_mean_run_ic": 0.0852823956293276,
+          "delta": 0.022616504419052275,
+          "model_mean_run_ic": 0.11365167255269341,
           "baseline_mean_run_ic": -0.01142950843122907,
           "winner": "model",
           "year_leak_alarm": false
         }
       ],
-      "reason": "Model beat baseline on 'mean_ndcg_at_k' in 3/5 years (ties=0, losses=2).",
+      "reason": "Model beat baseline on 'mean_ndcg_at_k' in 5/6 years (ties=0, losses=1).",
       "oof_validation": {
         "validate_oof_scores_passed": true,
-        "footer_total_rows": 3136803,
-        "presealed_rows": 3136803,
+        "footer_total_rows": 3847504,
+        "presealed_rows": 3847504,
         "sealed_rows_present": 0,
-        "min_run_time": "2022-01-01T00:00:01+00:00",
+        "min_run_time": "2021-01-01T00:00:01+00:00",
         "max_run_time": "2026-06-11T17:30:01+00:00",
-        "min_trained_through": "2021-12-15T18:30:01+00:00",
+        "min_trained_through": "2020-12-15T18:30:01+00:00",
         "max_trained_through": "2025-12-15T18:30:01+00:00",
         "nan_count": 0,
         "inf_count": 0,
-        "min_value": -1.6849742705138733,
-        "max_value": 1.7206649319470446,
+        "nan_count_missing_flag_0": 0,
+        "inf_count_missing_flag_0": 0,
+        "min_value": -2.0492072379312245,
+        "max_value": 1.791897310281751,
         "duplicate_4key_count": 0,
         "duplicate_5key_count": 0,
         "min_xnys_purge_sessions": 10,
-        "max_xnys_purge_sessions": 261,
-        "missing_flag_0_rows": 3136787,
-        "missing_flag_1_rows": 16,
-        "n_unique_run_times": 6077,
-        "n_unique_assets": 611
+        "max_xnys_purge_sessions": 262,
+        "missing_flag_0_rows": 3847486,
+        "missing_flag_1_rows": 18,
+        "n_unique_run_times": 7449,
+        "n_unique_assets": 632,
+        "per_fold_gaps": [
+          {
+            "fold_id": "F1_y2021",
+            "n_rows": 710701,
+            "n_val_runs": 1372,
+            "trained_through": "2020-12-15T18:30:01+00:00",
+            "min_run_time": "2021-01-01T00:00:01+00:00",
+            "max_run_time": "2021-12-31T22:00:01+00:00",
+            "min_xnys_gap": 10,
+            "max_xnys_gap": 262
+          },
+          {
+            "fold_id": "F1_y2022",
+            "n_rows": 706914,
+            "n_val_runs": 1368,
+            "trained_through": "2021-12-15T18:30:01+00:00",
+            "min_run_time": "2022-01-01T00:00:01+00:00",
+            "max_run_time": "2022-12-31T00:00:01+00:00",
+            "min_xnys_gap": 10,
+            "max_xnys_gap": 261
+          },
+          {
+            "fold_id": "F1_y2023",
+            "n_rows": 704866,
+            "n_val_runs": 1366,
+            "trained_through": "2022-12-15T18:30:01+00:00",
+            "min_run_time": "2023-01-01T00:00:01+00:00",
+            "max_run_time": "2023-12-31T00:00:01+00:00",
+            "min_xnys_gap": 10,
+            "max_xnys_gap": 260
+          },
+          {
+            "fold_id": "F1_y2024",
+            "n_rows": 707456,
+            "n_val_runs": 1371,
+            "trained_through": "2023-12-14T18:30:01+00:00",
+            "min_run_time": "2024-01-01T00:00:01+00:00",
+            "max_run_time": "2024-12-31T22:00:01+00:00",
+            "min_xnys_gap": 10,
+            "max_xnys_gap": 261
+          },
+          {
+            "fold_id": "F1_y2025",
+            "n_rows": 705898,
+            "n_val_runs": 1368,
+            "trained_through": "2024-12-13T18:30:01+00:00",
+            "min_run_time": "2025-01-01T00:00:01+00:00",
+            "max_run_time": "2025-12-31T22:00:01+00:00",
+            "min_xnys_gap": 10,
+            "max_xnys_gap": 260
+          },
+          {
+            "fold_id": "F1_y2026",
+            "n_rows": 311669,
+            "n_val_runs": 604,
+            "trained_through": "2025-12-15T18:30:01+00:00",
+            "min_run_time": "2026-01-01T00:00:01+00:00",
+            "max_run_time": "2026-06-11T17:30:01+00:00",
+            "min_xnys_gap": 10,
+            "max_xnys_gap": 121
+          }
+        ]
       },
       "baseline_oof_validation": {
         "validate_oof_scores_passed": true,
@@ -543,6 +743,8 @@
         "max_trained_through": "2025-12-15T00:00:01+00:00",
         "nan_count": 0,
         "inf_count": 0,
+        "min_value": -0.9055008146481496,
+        "max_value": 39.04761904761905,
         "duplicate_4key_count": 0,
         "duplicate_5key_count": 0,
         "min_xnys_purge_sessions": 11,
@@ -563,22 +765,24 @@
         "deterministic": true,
         "n_features": 74,
         "n_trees": 300,
-        "n_nodes": 18292,
+        "n_nodes": 18300,
         "x1_unlock_threshold": 0.6043335564796544,
+        "x1_unlock_threshold_finite": true,
         "all_feature_importances_finite": true,
         "top10_feature_importances_gain": {
-          "realized_vol_20d": 6858.8371,
-          "log_dollar_volume_20d": 5188.712,
-          "realized_vol_60d": 4714.8973,
-          "score_N3_equity_risk_on": 4558.0108,
-          "ret_60d": 3746.6393,
-          "score_X2_consumer_wellbeing": 3635.6436,
-          "days_since_earnings": 3400.9029,
-          "score_N1_relevance": 3220.352,
-          "score_X1_crypto_macro_risk": 2880.7811,
-          "eps_change_prev": 2841.301
+          "realized_vol_20d": 7011.5097,
+          "sector_code": 5940.8081,
+          "log_dollar_volume_20d": 5468.1434,
+          "score_N5_sector_projected_return": 4226.1908,
+          "score_N1_relevance": 4040.7334,
+          "ret_60d": 3946.1863,
+          "days_since_earnings": 3579.7502,
+          "score_X2_consumer_wellbeing": 3517.1526,
+          "score_X1_crypto_macro_risk": 3268.07,
+          "realized_vol_60d": 3184.652
         },
         "cpu_reload_and_live_predict_passed": true,
+        "live_predict_rows": 516,
         "retroactive_run_time_rejected": true
       }
     }

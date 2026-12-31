@@ -4,7 +4,29 @@
 
 ---
 
-## CURRENT CHECKPOINT: v48 / 2026-12-29 (Session 42 Complete, D-107 — `portfolio_manager/v2` Wave 3 Full 21-Model Walk-Forward Training & Independent Leak Audits Complete; Sealed Holdout Untouched)
+## CURRENT CHECKPOINT: v49 / 2026-12-31 (Session 43 Complete, D-108 / `EXP-034` — `portfolio_manager/v2` Option B 12-Model Remediation & Re-Chaining Complete: `13/21` `KEEP`; Sealed Holdout Untouched)
+
+| | |
+|---|---|
+| **Phase** | **`portfolio_manager/v2` `EXP-034` OPTION B REMEDIATION COMPLETE (`13 / 21` `KEEP`, NET `+5` vs `EXP-033`, `D-108`):** (1) **12-Model Remediation & Live Baseline Substitution:** While keeping the 6-month sealed holdout (`>= 2026-06-28T00:00:00Z`) 100% unopened and `contracts-v1` untouched (`0` diff bytes), remediated all 12 trainable `FALLBACK_TO_BASELINE` models from `EXP-033` (`P1..P5` Huber + `±5σ` train winsorization + compact width/dropout + purged inner-tail shrinkage; `X1` `2,048`-row hybrid recency context on 12 GB `RTX 5070`; `N3..N6` crypto-news/FOMC plumbing + `N2` crypto threshold `0.35` + standardized Huber + per-output shrinkage; `X4` trailing-4Q residual anchoring + global shared MIDAS slopes; `O3` `6,144` trajectories + causal horizon-vol bounds + purged inner-tail CRPS dispersion/drift calibration + `OnlinePathForecastAccumulator`; `F1` extended to `2021`; `F2` equal-size anchor + inner-tail blend) and wired `load_kept_or_baseline_models` in `src/live/run.py` (including `_LiveO1ClassPriorBaselineAdapter` and `O2` `TopOfBookTouchBaseline`). (2) **Authoritative `EXP-034` Scorecard (`13/21` `KEEP`, `6` Flips):** **`13` `KEEP`** (`N1` `7/8`, `N2` `8/8`, `N3` `7/8` `+2 yrs`, `N4` `7/8` **FLIP** `-38.8%` RMSE, `N5` `8/8` **FLIP**, `P1` `7/8` **FLIP**, `P3` `7/7` **FLIP**, `P5` `8/8` **FLIP**, `X2` `8/8`, `X3` `8/8`, `F1` `5/6` `+2 yrs` `2026-H1` Run IC `+0.1137`, `O3` `5/5` **FLIP** terminal CRPS `0.057..0.091` vs GARCH `54.3..83.6`, `O4` `3/3` `+65.3..+77.9 bps`/trade across `53,488` pairs); **`8` `FALLBACK_TO_BASELINE`** (`P2` `7/8` RMSE w/ `2020` alarm, `P4` `3/7`, `X1` `3/7`, `X4` `2/7`, `N6` `4/8` tie, `F2` `1/5`, `O1` `1/5` on `5.5×` multi-session grid, `O2` `0` pre-sealed OB) routed cleanly to their winning baselines both in OOF and live inference. (3) **Independent CPU Leak Audits & Verification:** All stage-gate + final 21-model CPU leak audits (`W3_audit_stage6_o4_final`) **`PASS`** (`0` sealed rows across `21` OOF + `19` baseline Parquets + `18/18` checkpoint dirs, `0` purge/geometry/NaN violations, `0` pickle files); pre-sealed `2026-06-25T20:00:01Z` `load_kept_or_baseline_models` live dry-run **`PASS`** (`21/21` models emitted, `82/82` `O2` valid rows, `0` `o4_missing` skips, valid `DOT/USD` long bracket emitted after fixing `_LiveO1ClassPriorBaselineAdapter` `chart_disagreement` veto); **`350/350` `pytest` PASS**, `ruff` `0` errors, `contracts-v1` diff empty. |
+| **Last session** | S43 ([handoff](docs/handoffs/2026-12-31_s43_pm_v2_exp034_12_model_remediation.md)) |
+| **DB / Live** | `qt_db` (`:54320`, `public` mig `18`, `dt` mig `001`) & `qt_db_backup` (`:54321`) **Up (healthy)**. `\quant_trader\scheduler` **Running** (`portfolio_manager/v1` on `PA3BKC...` `\$1,000` + `day_trader` RTH on `PA3A19AIG` `\$1,000`). `v2` `EXP-034` `21/21` checkpoints saved on `D:\quant_pipeline\portfolio_manager\v2\models\wave3\`; Wave 4 `T5` sealed holdout (`>= 2026-06-28T00:00:00Z`) **UNOPENED**. |
+| **Git** | Branch `vibe/quant_trader` — S42 (`EXP-033`) pushed; S43 `EXP-034` (`D-108`) code, configs, tests, reports, and `v49` governance files verified locally awaiting Dom's commit/push OK. |
+
+### Next exact task
+1. **Commit & push `EXP-034` (`D-108`, on Dom's OK):** Secret-scan and commit explicit `portfolio_manager/v2` remediation code, configs, tests, reports, and `v49` governance docs on `vibe/quant_trader` (`data/` and `models/` junctions remain gitignored on `D:`).
+2. **Wave 4 `T5` One-Shot Sealed Evaluation (`2026-06-28 .. 2026-12-28`, on Dom's go-ahead):** Run the frozen `EXP-034` `v2` system (`13/21` `KEEP` + `8/21` live baseline adapters) **once and only once** on the 6-month sealed holdout (`T5`), then launch the 2-week Alpaca paper gate on `PA3BRJ...` (`\$1,000`, `T6`) and write `reports/final_validation.md` (`T7`).
+3. **Unattended Live Benchmarks (`v1` + `day_trader`):** Keep `\quant_trader\scheduler` + Docker `qt_db` running `v1` (`PA3BKC...` `\$1,000`) and `day_trader` (`PA3A19AIG` `\$1,000`, accumulating sub-second `dt.raw_l1_ticks` & `1m` bars during RTH).
+
+### Open questions for Dom
+- [ ] Ready to commit (and push) `EXP-034` (`D-108`, `13/21` `KEEP`) on `vibe/quant_trader`?
+- [ ] Ready to open **Wave 4 `T5`** (the one-shot sealed holdout evaluation on `2026-06-28 .. 2026-12-28`), or want any final pre-sealed adjustment first?
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v48 / 2026-12-29 (Session 42 Complete, D-107 — `portfolio_manager/v2` Wave 3 Full 21-Model Walk-Forward Training & Independent Leak Audits Complete; Sealed Holdout Untouched)
 
 | | |
 |---|---|

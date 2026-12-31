@@ -6,6 +6,7 @@
 model_id: F1
 output_name: rank_score
 purge_gap_trading_days: 10
+min_train_years: 2
 
 labels:
   equity_label_name: scaled_5d_return
@@ -66,4 +67,5 @@ selection:
   bottom_k_shorts: 5
   bearish_crypto_score_threshold: 0.0
   decider_prob_threshold: 0.5
+  crypto_decider_threshold: 0.35
   alt_unlock_top_percentile: 0.40

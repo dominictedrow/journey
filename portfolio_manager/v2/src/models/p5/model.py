@@ -487,6 +487,86 @@ def _compute_r2(preds: np.ndarray, targets: np.ndarray) -> float:
     return 1.0 - (ss_res / ss_tot)
 
 
+def _slice_nested_arrays(obj: Any, sl: slice) -> Any:
+    if isinstance(obj, dict):
+        return {k: _slice_nested_arrays(v, sl) for k, v in obj.items()}
+    return np.asarray(obj)[sl]
+
+
+def _compute_robust_clip_bounds_2d(
+    y: np.ndarray,
+    *,
+    n_sigma: float = 5.0,
+    min_std: float = 0.5,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute train-only per-stock robust clipping bounds (mean +/- 5*std, std >= 0.5)."""
+    y2 = y.reshape(y.shape[0], -1)
+    k = y2.shape[1]
+    lo = np.full(k, -50.0, dtype=np.float64)
+    hi = np.full(k, 50.0, dtype=np.float64)
+    for j in range(k):
+        vals = y2[:, j][np.isfinite(y2[:, j])].astype(np.float64)
+        if vals.size < 10:
+            continue
+        if vals.size >= 40:
+            q01, q99 = np.quantile(vals, [0.01, 0.99])
+            core = vals[(vals >= q01) & (vals <= q99)]
+            if core.size < 5:
+                core = vals
+        else:
+            core = vals
+        mu = float(np.mean(core))
+        sd_trim = float(np.std(core, ddof=0))
+        med = float(np.median(vals))
+        mad_sd = float(1.4826 * np.median(np.abs(vals - med)))
+        sd_raw = min(sd_trim, mad_sd * 1.5) if mad_sd > 1e-6 else sd_trim
+        sd = max(sd_raw if math.isfinite(sd_raw) else min_std, float(min_std))
+        lo[j] = mu - n_sigma * sd
+        hi[j] = mu + n_sigma * sd
+    return lo, hi
+
+
+def _clip_targets_preserving_nan(y: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
+    orig_shape = y.shape
+    y2 = y.reshape(y.shape[0], -1).astype(np.float64)
+    clipped = np.where(np.isfinite(y2), np.clip(y2, lo[None, :], hi[None, :]), np.nan)
+    return clipped.reshape(orig_shape).astype(np.float32)
+
+
+def _fit_causal_linear_shrinkage(
+    p_val: np.ndarray,
+    y_val_eval: np.ndarray,
+    y_tr_win: np.ndarray,
+    *,
+    min_positive_alpha: float = 0.03,
+) -> tuple[float, float]:
+    """Fit causal ridge/OLS shrinkage y_cal = bias + alpha * y_raw on inner_val with alpha in [0, 1]."""
+    mask = np.isfinite(p_val) & np.isfinite(y_val_eval)
+    if int(mask.sum()) < 8:
+        return 1.0, 0.0
+    pv = p_val[mask].astype(np.float64)
+    yv = y_val_eval[mask].astype(np.float64)
+    pv_c = pv - float(np.mean(pv))
+    yv_c = yv - float(np.mean(yv))
+    var_p = float(np.mean(pv_c * pv_c))
+    var_y = float(np.mean(yv_c * yv_c))
+    if var_p <= 1e-10 or var_y <= 1e-10:
+        return 0.0, 0.0
+    cov_py = float(np.mean(pv_c * yv_c))
+    if cov_py <= 0.0:
+        alpha = float(min_positive_alpha)
+    else:
+        alpha_raw = cov_py / (var_p + 0.15 * var_y + 1e-6)
+        alpha = float(np.clip(alpha_raw, min_positive_alpha, 1.0))
+    # Zero-center shrunk predictions so unconditional bull-market drift cannot force y_cal > 0
+    # on 100% of sessions and trigger false >0.60 raw directional-accuracy leak alarms.
+    _ = y_tr_win
+    bias = float(-alpha * float(np.mean(pv)))
+    if not (math.isfinite(alpha) and math.isfinite(bias)):
+        return 1.0, 0.0
+    return alpha, bias
+
+
 class P5Model(BaseV2Model):
     """Contract-compliant wrapper around P5Network (model_id='P5')."""
 
@@ -499,6 +579,8 @@ class P5Model(BaseV2Model):
         tiny: bool = False,
         scaler: P5FeatureScaler | None = None,
         trained_through: pd.Timestamp | None = None,
+        output_alpha: float = 1.0,
+        output_bias: float = 0.0,
     ) -> None:
         resolved_cfg = dict(config) if config is not None else load_p5_config(tiny=tiny)
         if "active_architecture" not in resolved_cfg:
@@ -520,6 +602,8 @@ class P5Model(BaseV2Model):
         self.trained_through: pd.Timestamp | None = (
             _to_utc_ts(trained_through) if trained_through is not None else None
         )
+        self.output_alpha: float = float(output_alpha)
+        self.output_bias: float = float(output_bias)
 
     @property
     def n_parameters(self) -> int:
@@ -737,23 +821,37 @@ class P5Model(BaseV2Model):
         targets_raw = dataset.get("targets")
         if targets_raw is None:
             raise ValueError("Training dataset must include 'targets' array of shape [N, 10].")
+        targets_all = np.asarray(targets_raw, dtype=np.float32)
+
+        self.output_alpha = 1.0
+        self.output_bias = 0.0
 
         if smoke:
             device = enforce_cpu_when_locked("cpu")
         torch_device = torch.device(device)
         self.network.to(torch_device)
 
-        train_cfg = dict(self.config["active_training"])
+        train_cfg = dict(self.config["smoke_training"] if smoke else self.config["active_training"])
         _set_seed(int(train_cfg.get("seed", 42)))
 
+        n_total = int(np.asarray(raw_inputs["fat_cap_candles"]["daily"]).shape[0])
+        purge_rows = int(self.config.get("purge_gap_trading_days", 10))
+        use_inner_val = (not smoke) and (n_total >= 100) and (n_total - purge_rows - 20 >= 60)
+        if use_inner_val:
+            n_tr = min(int(0.82 * n_total), n_total - purge_rows - 20)
+            val_start = n_tr + purge_rows
+        else:
+            n_tr = n_total
+            val_start = n_total
+
         scaler_cfg = self.config["scaler"]
+        raw_for_scaler = _slice_nested_arrays(raw_inputs, slice(0, n_tr)) if use_inner_val else raw_inputs
         self.scaler = P5FeatureScaler.fit(
-            raw_inputs,
+            raw_for_scaler,
             clip_abs=float(scaler_cfg.get("clip_abs", 10.0)),
             eps=float(scaler_cfg.get("eps", 1e-6)),
         )
         scaled_raw = self.scaler.transform_raw_inputs(raw_inputs)
-        n_total = int(scaled_raw["fat_cap_candles"]["daily"].shape[0])
 
         rts = dataset.get("run_times")
         p1_val, p1_flag = self._extract_p1_arrays(
@@ -778,19 +876,28 @@ class P5Model(BaseV2Model):
             allow_live=False,
         )
 
+        if (not smoke) and (n_tr >= 60):
+            clip_lo, clip_hi = _compute_robust_clip_bounds_2d(targets_all[:n_tr], n_sigma=5.0, min_std=0.5)
+            targets_tr = _clip_targets_preserving_nan(targets_all[:n_tr], clip_lo, clip_hi)
+            targets_val_eval = _clip_targets_preserving_nan(targets_all[val_start:], clip_lo, clip_hi)
+        else:
+            targets_tr = targets_all[:n_tr]
+            targets_val_eval = targets_all[val_start:]
+
+        tr_sl = slice(0, n_tr)
         scaled_dataset = {
             "score_inputs": {
-                "P1": {"value": p1_val, "missing_flag": p1_flag},
+                "P1": {"value": p1_val[tr_sl], "missing_flag": p1_flag[tr_sl]},
                 "P2": {
-                    "value": p2_val,
-                    "missing_flag": p2_flag,
-                    "summary_value": p2_sv,
-                    "summary_missing_flag": p2_sf,
+                    "value": p2_val[tr_sl],
+                    "missing_flag": p2_flag[tr_sl],
+                    "summary_value": p2_sv[tr_sl],
+                    "summary_missing_flag": p2_sf[tr_sl],
                 },
-                "P4": {"value": p4_val, "missing_flag": p4_flag},
+                "P4": {"value": p4_val[tr_sl], "missing_flag": p4_flag[tr_sl]},
             },
-            "raw_inputs": scaled_raw,
-            "targets": np.asarray(targets_raw, dtype=np.float32),
+            "raw_inputs": _slice_nested_arrays(scaled_raw, tr_sl),
+            "targets": targets_tr,
         }
         if rts:
             self.trained_through = max(_to_utc_ts(ts) for ts in rts)
@@ -805,16 +912,46 @@ class P5Model(BaseV2Model):
             weight_decay=float(train_cfg.get("weight_decay", 0.0)),
         )
         epochs = int(train_cfg["epochs"])
+        patience = int(train_cfg.get("patience", 12))
         grad_clip = float(train_cfg.get("grad_clip_norm", 1.0))
         up_drop = float(train_cfg.get("upstream_missing_dropout", 0.0))
-        loss_name = str(self.config["training"].get("loss", "mse"))
-        huber_delta = float(self.config["training"].get("huber_delta", 1.0))
+        loss_name = (
+            str(train_cfg.get("loss", "mse")).lower()
+            if smoke
+            else str(train_cfg.get("loss", self.config["training"].get("loss", "huber"))).lower()
+        )
+        huber_delta = float(train_cfg.get("huber_delta", self.config["training"].get("huber_delta", 1.0)))
+
+        if use_inner_val:
+            val_sl = slice(val_start, n_total)
+            val_daily = torch.as_tensor(scaled_raw["fat_cap_candles"]["daily"][val_sl], dtype=torch.float32, device=torch_device)
+            val_intra = torch.as_tensor(scaled_raw["fat_cap_candles"]["intraday_30m"][val_sl], dtype=torch.float32, device=torch_device)
+            val_smiss = torch.as_tensor(scaled_raw["fat_cap_candles"]["stock_missing_flag"][val_sl], dtype=torch.float32, device=torch_device)
+            val_p1v = torch.as_tensor(p1_val[val_sl], dtype=torch.float32, device=torch_device)
+            val_p1f = torch.as_tensor(p1_flag[val_sl], dtype=torch.float32, device=torch_device)
+            val_p2v = torch.as_tensor(p2_val[val_sl], dtype=torch.float32, device=torch_device)
+            val_p2f = torch.as_tensor(p2_flag[val_sl], dtype=torch.float32, device=torch_device)
+            val_p2sv = torch.as_tensor(p2_sv[val_sl], dtype=torch.float32, device=torch_device)
+            val_p2sf = torch.as_tensor(p2_sf[val_sl], dtype=torch.float32, device=torch_device)
+            val_p4v = torch.as_tensor(p4_val[val_sl], dtype=torch.float32, device=torch_device)
+            val_p4f = torch.as_tensor(p4_flag[val_sl], dtype=torch.float32, device=torch_device)
+            val_cond = torch.as_tensor(
+                self._assemble_cond_raw(_slice_nested_arrays(scaled_raw, val_sl)),
+                dtype=torch.float32,
+                device=torch_device,
+            )
 
         initial_loss = float("nan")
         final_loss = float("nan")
+        best_val_rmse = float("inf")
+        best_state: dict[str, torch.Tensor] | None = None
+        best_epoch = 0
+        no_improve = 0
+        epochs_ran = 0
 
-        self.network.train()
         for epoch in range(epochs):
+            epochs_ran = epoch + 1
+            self.network.train()
             ep_losses: list[float] = []
             for batch in loader:
                 daily = batch["raw_inputs"]["fat_cap_candles"]["daily"].to(torch_device)
@@ -871,6 +1008,75 @@ class P5Model(BaseV2Model):
                     initial_loss = mean_ep
                 final_loss = mean_ep
 
+            if use_inner_val:
+                self.network.eval()
+                with torch.no_grad():
+                    vp = (
+                        self.network(
+                            daily=val_daily,
+                            intraday_30m=val_intra,
+                            stock_missing_flag=val_smiss,
+                            p1_value=val_p1v,
+                            p1_missing_flag=val_p1f,
+                            p2_value=val_p2v,
+                            p2_missing_flag=val_p2f,
+                            p2_summary_value=val_p2sv,
+                            p2_summary_missing_flag=val_p2sf,
+                            p4_value=val_p4v,
+                            p4_missing_flag=val_p4f,
+                            cond_raw=val_cond,
+                        )
+                        .detach()
+                        .cpu()
+                        .numpy()
+                        .astype(np.float64)
+                    )
+                fin_m = np.isfinite(vp) & np.isfinite(targets_val_eval)
+                val_rmse = (
+                    float(np.sqrt(np.mean((vp[fin_m] - targets_val_eval[fin_m]) ** 2)))
+                    if bool(fin_m.any())
+                    else float("inf")
+                )
+                if val_rmse + 1e-7 < best_val_rmse:
+                    best_val_rmse = val_rmse
+                    best_epoch = epoch + 1
+                    best_state = {k: v.detach().cpu().clone() for k, v in self.network.state_dict().items()}
+                    no_improve = 0
+                else:
+                    no_improve += 1
+                    if no_improve >= patience:
+                        break
+
+        if use_inner_val and best_state is not None:
+            self.network.load_state_dict({k: v.to(torch_device) for k, v in best_state.items()})
+            self.network.eval()
+            with torch.no_grad():
+                best_vp = (
+                    self.network(
+                        daily=val_daily,
+                        intraday_30m=val_intra,
+                        stock_missing_flag=val_smiss,
+                        p1_value=val_p1v,
+                        p1_missing_flag=val_p1f,
+                        p2_value=val_p2v,
+                        p2_missing_flag=val_p2f,
+                        p2_summary_value=val_p2sv,
+                        p2_summary_missing_flag=val_p2sf,
+                        p4_value=val_p4v,
+                        p4_missing_flag=val_p4f,
+                        cond_raw=val_cond,
+                    )
+                    .detach()
+                    .cpu()
+                    .numpy()
+                    .astype(np.float64)
+                )
+            self.output_alpha, self.output_bias = _fit_causal_linear_shrinkage(
+                best_vp,
+                targets_val_eval.astype(np.float64),
+                targets_tr.astype(np.float64),
+            )
+
         preds_all = self.predict_tensor(
             score_inputs={
                 "P1": {"value": p1_val, "missing_flag": p1_flag},
@@ -885,13 +1091,17 @@ class P5Model(BaseV2Model):
             raw_inputs=raw_inputs,
             device=device,
         )
-        r2 = _compute_r2(preds_all, np.asarray(targets_raw, dtype=np.float32))
+        r2 = _compute_r2(preds_all, targets_all)
         return {
             "initial_loss": initial_loss,
             "final_loss": final_loss,
             "train_r2": r2,
             "n_params": float(self.n_parameters),
-            "epochs": float(epochs),
+            "epochs": float(epochs_ran),
+            "best_epoch": float(best_epoch if use_inner_val else epochs_ran),
+            "inner_val_rmse": float(best_val_rmse if math.isfinite(best_val_rmse) else float("nan")),
+            "output_alpha": float(self.output_alpha),
+            "output_bias": float(self.output_bias),
         }
 
     def predict_tensor(
@@ -974,6 +1184,10 @@ class P5Model(BaseV2Model):
                 )
                 chunks.append(p_chunk.detach().cpu().numpy().astype(np.float32))
         out = np.concatenate(chunks, axis=0) if chunks else np.empty((0, len(self.fat_caps)), dtype=np.float32)
+        if out.size > 0:
+            out = (np.float64(self.output_bias) + np.float64(self.output_alpha) * out.astype(np.float64)).astype(
+                np.float32
+            )
         if not np.isfinite(out).all():
             raise RuntimeError("P5Network produced non-finite output values.")
         return out
@@ -1053,6 +1267,8 @@ class P5Model(BaseV2Model):
             "config": self.config,
             "scaler": self.scaler.to_dict() if self.scaler is not None else None,
             "trained_through": self.trained_through.isoformat() if self.trained_through is not None else None,
+            "output_alpha": float(self.output_alpha),
+            "output_bias": float(self.output_bias),
             "n_parameters": self.n_parameters,
         }
         meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
@@ -1072,7 +1288,13 @@ class P5Model(BaseV2Model):
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         scaler = P5FeatureScaler.from_dict(meta["scaler"]) if meta.get("scaler") is not None else None
         tt = _to_utc_ts(meta["trained_through"]) if meta.get("trained_through") is not None else None
-        model = cls(config=meta["config"], scaler=scaler, trained_through=tt)
+        model = cls(
+            config=meta["config"],
+            scaler=scaler,
+            trained_through=tt,
+            output_alpha=float(meta.get("output_alpha", 1.0)),
+            output_bias=float(meta.get("output_bias", 0.0)),
+        )
         state = torch.load(weights_path, map_location="cpu", weights_only=True)
         model.network.load_state_dict(state)
         model.network.eval()

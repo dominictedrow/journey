@@ -7,6 +7,7 @@ For equities, historical overnight gaps are resampled at every session boundary 
 
 from __future__ import annotations
 
+import functools
 import math
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -45,23 +46,21 @@ class GARCHFitParams:
         return asdict(self)
 
 
-def fit_causal_garch11(
-    step_returns: np.ndarray,
-    *,
-    p: int = 1,
-    q: int = 1,
-    dist: str = "t",
-    return_scale: float = 100.0,
-    min_obs: int = 30,
-    max_persistence: float = 0.995,
-    min_nu: float = 2.5,
-    max_nu: float = 50.0,
-    fallback_step_vol: float = 0.005,
-    n_jumps: int = 0,
+@functools.lru_cache(maxsize=4096)
+def _fit_causal_garch11_cached(
+    clean_bytes: bytes,
+    p: int,
+    q: int,
+    dist: str,
+    return_scale: float,
+    min_obs: int,
+    max_persistence: float,
+    min_nu: float,
+    max_nu: float,
+    fallback_step_vol: float,
+    n_jumps: int,
 ) -> GARCHFitParams:
-    """Fit causal GARCH(1,1) in percentage units via arch 9.0.0 with safe numerical fallbacks."""
-    raw = np.asarray(step_returns, dtype=np.float64)
-    clean = raw[np.isfinite(raw)]
+    clean = np.frombuffer(clean_bytes, dtype=np.float64)
     n_obs = int(clean.size)
 
     if n_obs < max(min_obs, 10) or float(np.std(clean, ddof=0)) < 1e-8:
@@ -140,6 +139,38 @@ def fit_causal_garch11(
         used_arch_mle=False,
         n_obs=n_obs,
         n_jumps=n_jumps,
+    )
+
+
+def fit_causal_garch11(
+    step_returns: np.ndarray,
+    *,
+    p: int = 1,
+    q: int = 1,
+    dist: str = "t",
+    return_scale: float = 100.0,
+    min_obs: int = 30,
+    max_persistence: float = 0.995,
+    min_nu: float = 2.5,
+    max_nu: float = 50.0,
+    fallback_step_vol: float = 0.005,
+    n_jumps: int = 0,
+) -> GARCHFitParams:
+    """Fit causal GARCH(1,1) in percentage units via arch 9.0.0 with safe numerical fallbacks."""
+    raw = np.asarray(step_returns, dtype=np.float64)
+    clean = np.ascontiguousarray(raw[np.isfinite(raw)], dtype=np.float64)
+    return _fit_causal_garch11_cached(
+        clean.tobytes(),
+        int(p),
+        int(q),
+        str(dist),
+        float(return_scale),
+        int(min_obs),
+        float(max_persistence),
+        float(min_nu),
+        float(max_nu),
+        float(fallback_step_vol),
+        int(n_jumps),
     )
 
 
@@ -317,6 +348,7 @@ class GARCHJumpBaseline:
         trained_through: pd.Timestamp | None = None,
         fold_id: str = "garch_baseline",
         missing_flag: int = 0,
+        skip_validate: bool = False,
     ) -> pd.DataFrame:
         """Convert simulated baseline paths to SCORES_SCHEMA summary rows."""
         rt = _to_utc_ts(run_time)
@@ -338,7 +370,8 @@ class GARCHJumpBaseline:
             }
         )[list(SCORES_COLUMNS)]
         df = coerce_utc_timestamps(df, ("run_time", "trained_through"))
-        validate_scores(df, enforce_oof_gap=(str(fold_id).lower() != "live"), allow_live=(str(fold_id).lower() == "live"))
+        if not skip_validate:
+            validate_scores(df, enforce_oof_gap=(str(fold_id).lower() != "live"), allow_live=(str(fold_id).lower() == "live"))
         return df
 
 
@@ -355,6 +388,125 @@ def empirical_crps(ensemble: np.ndarray, realized: float) -> float:
     return max(0.0, term1 - 0.5 * pair_mean)
 
 
+class OnlinePathForecastAccumulator:
+    """Bounded-memory streaming accumulator for CRPS, coverage, vol ratio, kurtosis, and Wasserstein-1.
+
+    Exact per-forecast metrics (`crps_terminal`, `crps_multi_horizon`, `coverage_p10_p90`,
+    `coverage_p25_p75`, `wasserstein_terminal`, `vol_ratio`) are accumulated across 100% of paths.
+    Step-level pooled 1D returns (`wasserstein_step`, `sim_step_kurtosis`, `real_step_kurtosis`) use
+    contiguous NumPy chunk buffers with deterministic strided downsampling only when total pooled step
+    returns exceed ``max_step_samples`` (default 2,000,000 float64s = 16 MB), preventing multi-GB
+    Python-float list and SciPy sorting OOMs across multi-session walk-forward grids.
+    """
+
+    def __init__(self, *, max_step_samples: int = 2_000_000) -> None:
+        self.max_step_samples = int(max(max_step_samples, 10_000))
+        self.crps_term: list[float] = []
+        self.crps_multi: list[float] = []
+        self.cov80: list[float] = []
+        self.cov50: list[float] = []
+        self._sim_term_chunks: list[np.ndarray] = []
+        self._real_term_list: list[float] = []
+        self._sim_step_buf = np.empty((0,), dtype=np.float64)
+        self._sim_step_pending: list[np.ndarray] = []
+        self._sim_step_pending_n = 0
+        self._real_step_chunks: list[np.ndarray] = []
+
+    def _compact_sim_steps(self) -> None:
+        if not self._sim_step_pending:
+            return
+        parts = [self._sim_step_buf] if self._sim_step_buf.size > 0 else []
+        parts.extend(self._sim_step_pending)
+        merged = np.concatenate(parts, axis=0)
+        self._sim_step_pending.clear()
+        self._sim_step_pending_n = 0
+        if merged.size > self.max_step_samples:
+            idx = np.linspace(0, merged.size - 1, self.max_step_samples, dtype=np.int64)
+            merged = np.ascontiguousarray(merged[idx], dtype=np.float64)
+        self._sim_step_buf = merged
+
+    def update(self, sim_p: np.ndarray, real_p: np.ndarray, p0: float) -> None:
+        sp = np.asarray(sim_p, dtype=np.float64)
+        rp = np.asarray(real_p, dtype=np.float64).reshape(-1)
+        p0_f = float(p0)
+        h = min(sp.shape[1], rp.size)
+        if h == 0 or p0_f <= 0.0:
+            return
+
+        s_ret = (sp[:, h - 1] / p0_f) - 1.0
+        r_ret = float((rp[h - 1] / p0_f) - 1.0)
+        self.crps_term.append(empirical_crps(s_ret, r_ret))
+
+        checkpoints = sorted({max(0, int(round(frac * (h - 1)))) for frac in (0.25, 0.50, 0.75, 1.0)})
+        ck_crps = [empirical_crps((sp[:, c] / p0_f) - 1.0, float((rp[c] / p0_f) - 1.0)) for c in checkpoints]
+        self.crps_multi.append(float(np.mean(ck_crps)))
+
+        p10, p25, p75, p90 = np.percentile(s_ret, [10.0, 25.0, 75.0, 90.0])
+        self.cov80.append(1.0 if (p10 <= r_ret <= p90) else 0.0)
+        self.cov50.append(1.0 if (p25 <= r_ret <= p75) else 0.0)
+
+        self._sim_term_chunks.append(np.ascontiguousarray(s_ret, dtype=np.float64))
+        self._real_term_list.append(r_ret)
+
+        sp_h = sp[:, :h]
+        s_prev = np.empty_like(sp_h)
+        s_prev[:, 0] = p0_f
+        if h > 1:
+            s_prev[:, 1:] = sp_h[:, :-1]
+        s_steps = np.log(sp_h / s_prev).reshape(-1)
+        self._sim_step_pending.append(s_steps)
+        self._sim_step_pending_n += int(s_steps.size)
+        if self._sim_step_pending_n >= self.max_step_samples:
+            self._compact_sim_steps()
+
+        rp_h = rp[:h]
+        r_prev = np.empty_like(rp_h)
+        r_prev[0] = p0_f
+        if h > 1:
+            r_prev[1:] = rp_h[:-1]
+        self._real_step_chunks.append(np.log(rp_h / r_prev))
+
+    @property
+    def n_forecasts(self) -> int:
+        return len(self.crps_term)
+
+    def finalize(self) -> dict[str, float]:
+        if not self.crps_term:
+            raise ValueError("No valid path forecasts accumulated.")
+        self._compact_sim_steps()
+        sim_t = np.concatenate(self._sim_term_chunks, axis=0)
+        real_t = np.asarray(self._real_term_list, dtype=np.float64)
+        sim_s = self._sim_step_buf
+        real_s = np.concatenate(self._real_step_chunks, axis=0)
+        if real_s.size > self.max_step_samples:
+            r_idx = np.linspace(0, real_s.size - 1, self.max_step_samples, dtype=np.int64)
+            real_s = np.ascontiguousarray(real_s[r_idx], dtype=np.float64)
+
+        w1_term = float(wasserstein_distance(sim_t, real_t))
+        w1_step = float(wasserstein_distance(sim_s, real_s))
+        c80 = float(np.mean(self.cov80))
+        c50 = float(np.mean(self.cov50))
+        real_std = float(np.std(real_t, ddof=0))
+        sim_std = float(np.std(sim_t, ddof=0))
+        vol_ratio = sim_std / max(real_std, 1e-8)
+        sim_kurt = float(kurtosis(sim_s, fisher=False)) if sim_s.size >= 4 else float("nan")
+        real_kurt = float(kurtosis(real_s, fisher=False)) if real_s.size >= 4 else float("nan")
+
+        return {
+            "crps_terminal": float(np.mean(self.crps_term)),
+            "crps_multi_horizon": float(np.mean(self.crps_multi)),
+            "wasserstein_terminal": w1_term,
+            "wasserstein_step": w1_step,
+            "coverage_p10_p90": c80,
+            "coverage_p10_p90_error": abs(c80 - 0.80),
+            "coverage_p25_p75": c50,
+            "coverage_p25_p75_error": abs(c50 - 0.50),
+            "vol_ratio": vol_ratio,
+            "sim_step_kurtosis": sim_kurt,
+            "real_step_kurtosis": real_kurt,
+        }
+
+
 def evaluate_path_forecasts(
     paths_list: list[np.ndarray],
     realized_paths: list[np.ndarray],
@@ -364,71 +516,10 @@ def evaluate_path_forecasts(
     if not (len(paths_list) == len(realized_paths) == len(anchor_prices)) or len(paths_list) == 0:
         raise ValueError("paths_list, realized_paths, and anchor_prices must be non-empty and equal length.")
 
-    crps_term: list[float] = []
-    crps_multi: list[float] = []
-    cov80: list[float] = []
-    cov50: list[float] = []
-    sim_term_rets: list[float] = []
-    real_term_rets: list[float] = []
-    sim_step_rets: list[float] = []
-    real_step_rets: list[float] = []
-
+    acc = OnlinePathForecastAccumulator()
     for sim_p, real_p, p0 in zip(paths_list, realized_paths, anchor_prices):
-        sp = np.asarray(sim_p, dtype=np.float64)
-        rp = np.asarray(real_p, dtype=np.float64).reshape(-1)
-        p0_f = float(p0)
-        h = min(sp.shape[1], rp.size)
-        if h == 0 or p0_f <= 0.0:
-            continue
-
-        s_ret = (sp[:, h - 1] / p0_f) - 1.0
-        r_ret = float((rp[h - 1] / p0_f) - 1.0)
-        crps_term.append(empirical_crps(s_ret, r_ret))
-
-        checkpoints = sorted({max(0, int(round(frac * (h - 1)))) for frac in (0.25, 0.50, 0.75, 1.0)})
-        ck_crps = [empirical_crps((sp[:, c] / p0_f) - 1.0, float((rp[c] / p0_f) - 1.0)) for c in checkpoints]
-        crps_multi.append(float(np.mean(ck_crps)))
-
-        p10, p25, p75, p90 = np.percentile(s_ret, [10.0, 25.0, 75.0, 90.0])
-        cov80.append(1.0 if (p10 <= r_ret <= p90) else 0.0)
-        cov50.append(1.0 if (p25 <= r_ret <= p75) else 0.0)
-
-        sim_term_rets.extend(s_ret.tolist())
-        real_term_rets.append(r_ret)
-
-        sim_seq = np.concatenate([np.full((sp.shape[0], 1), p0_f), sp[:, :h]], axis=1)
-        real_seq = np.concatenate([[p0_f], rp[:h]])
-        sim_step_rets.extend(np.log(sim_seq[:, 1:] / sim_seq[:, :-1]).reshape(-1).tolist())
-        real_step_rets.extend(np.log(real_seq[1:] / real_seq[:-1]).tolist())
-
-    sim_t = np.asarray(sim_term_rets, dtype=np.float64)
-    real_t = np.asarray(real_term_rets, dtype=np.float64)
-    sim_s = np.asarray(sim_step_rets, dtype=np.float64)
-    real_s = np.asarray(real_step_rets, dtype=np.float64)
-
-    w1_term = float(wasserstein_distance(sim_t, real_t))
-    w1_step = float(wasserstein_distance(sim_s, real_s))
-    c80 = float(np.mean(cov80))
-    c50 = float(np.mean(cov50))
-    real_std = float(np.std(real_t, ddof=0))
-    sim_std = float(np.std(sim_t, ddof=0))
-    vol_ratio = sim_std / max(real_std, 1e-8)
-    sim_kurt = float(kurtosis(sim_s, fisher=False)) if sim_s.size >= 4 else float("nan")
-    real_kurt = float(kurtosis(real_s, fisher=False)) if real_s.size >= 4 else float("nan")
-
-    return {
-        "crps_terminal": float(np.mean(crps_term)),
-        "crps_multi_horizon": float(np.mean(crps_multi)),
-        "wasserstein_terminal": w1_term,
-        "wasserstein_step": w1_step,
-        "coverage_p10_p90": c80,
-        "coverage_p10_p90_error": abs(c80 - 0.80),
-        "coverage_p25_p75": c50,
-        "coverage_p25_p75_error": abs(c50 - 0.50),
-        "vol_ratio": vol_ratio,
-        "sim_step_kurtosis": sim_kurt,
-        "real_step_kurtosis": real_kurt,
-    }
+        acc.update(sim_p, real_p, p0)
+    return acc.finalize()
 
 
 def compare_diffusion_vs_garch(

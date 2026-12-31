@@ -1,6 +1,6 @@
 # Portfolio Manager v2 — Build Status
 
-Last updated: 2026-12-29T19:45:00Z
+Last updated: 2026-12-31T19:40:00Z
 Concurrency cap: max 6 subagents at a time (at most 1 GPU job per physical graphics card)
 Data storage: `portfolio_manager/v2/data` -> NTFS junction to `D:\quant_pipeline\portfolio_manager\v2\data` (~1.75 TiB free)
 Python env: conda `ai` (Python 3.14)
@@ -74,34 +74,34 @@ Sealed holdout (`>= 2026-06-28T00:00:00Z`): **UNOPENED / 0 ROWS ACCESSED** (rese
 | C9 | Full test suite & ruff pass | DONE | **PASS** (100% CPU tests pass, `ruff` 0 errors, `contracts-v1` untouched) |
 | C10 | End-to-end fake-data pipeline (news -> paper order) | DONE | **PASS** (0 manual steps; isolated `$1,000` `PA3BRJ...` paper account configured) |
 
-## Wave 3 — Train in Order (`21 / 21` Models Trained, OOF-Scored & Independently Leak-Audited `PASS`)
+## Wave 3 — Train in Order (`21 / 21` Models Trained, Remediated in `EXP-034`, OOF-Scored & Independently Leak-Audited `PASS`)
 - **VRAM Gates:** `W3_vram_cuda0.md` (`RTX 5070` 12 GB) = **PASS**; `W3_vram_cuda1.md` (`RTX 5060` 8 GB) = **PASS** (max 1 GPU job per card enforced across every stage).
 - **Stage 0 CPU Baselines:** `W3_stage0_baselines.{md,json}` = **DONE** (`19` baseline OOF Parquets in `data/scores/baselines/`, `7` live CatBoost checkpoints in `models/wave3_baselines/`).
-- **Pre-Sealed 21-Model Live Dry-Run (`2026-06-25T20:00:01Z < 2026-06-28T00:00:00Z`):** `load_pipeline_models_from_dir("models/wave3")` loaded **`21/21` models** (`18/18` checkpoint dirs, `0` pickle files); `PortfolioPipelineRunner` emitted **`21/21` models** (`4,131` validated score rows in `reports/live_runs/wave3_presealed_dryrun/`).
+- **`EXP-034` Remediation Summary (`D-108`):** **`13 / 21` `KEEP`** (`N1, N2, N3, N4, N5, P1, P3, P5, X2, X3, F1, O3, O4` — net `+5` `KEEP` vs `EXP-033`'s `8/21`, with `6` fallback models flipped: `P1, P3, P5, N4, N5, O3`) + **`8 / 21` `FALLBACK_TO_BASELINE`** cleanly routed to live baselines via `load_kept_or_baseline_models` (including `O1` `_LiveO1ClassPriorBaselineAdapter` and `O2` `TopOfBookTouchBaseline`).
 
 | Stage | Model | Architecture | Comparator Baseline | OOF Rows | Years Won | Decision | Independent Leak Audit |
 | :---: | :---: | --- | --- | ---: | :---: | --- | --- |
 | 1 | `N1` | `ModernBERT-base` News Filter | `n1_keyword_filter` | `146,499` | **`7/8`** | **`KEEP`** | **PASS** (`W3_audit_stage1_n1`) |
-| 1 | `P1` | `TimeXer` S&P 500 Tracker | `p1_catboost_tracker` | `10,195` | `3/8` | `FALLBACK_TO_BASELINE` | **PASS** (`W3_audit_stage1_p1_x1_x2`) |
+| 1 | `P1` | `TimeXer` S&P 500 Tracker | `p1_catboost_tracker` | `10,195` | **`7/8`** | **`KEEP`** | **PASS** (`W3_audit_stage1_p1_x1_x2`) |
 | 1 | `X1` | `TabPFN v2` Crypto Risk (`20d` purge) | `x1_catboost_tabular` | `10,141` | `3/7` | `FALLBACK_TO_BASELINE` | **PASS** (`W3_audit_stage1_p1_x1_x2`) |
 | 1 | `X2` | Consumer Well-Being SSM | UMich sentiment anchor (`r=+0.494`) | `10,195` | **`8/8`** | **`KEEP`** | **PASS** (`W3_audit_stage1_p1_x1_x2`) |
 | 2 | `N2` | Hierarchical `ModernBERT` Decider | `n2_always_both` | `9,178` | **`8/8`** | **`KEEP`** | **PASS** (`W3_audit_stage2_news`) |
-| 2 | `N3` | `Qwen/Qwen3-8B` 4-bit LoRA Eq Risk | `n3_n6_lexicon_sentiment` | `1,870` | **`5/8`** | **`KEEP`** | **PASS** (`W3_audit_stage2_news`, redaction `PASS`) |
-| 2 | `N4` | `Qwen/Qwen3-8B` 4-bit LoRA Cr Risk | `n3_n6_lexicon_sentiment` | `2,719` | `0/0` | `FALLBACK_TO_BASELINE` | **PASS** (`W3_audit_stage2_news`) |
-| 2 | `N5` | `Qwen/Qwen3-8B` 4-bit LoRA Eq Ret | `n3_n6_lexicon_sentiment` | `20,570` | `0/8` | `FALLBACK_TO_BASELINE` | **PASS** (`W3_audit_stage2_news`) |
-| 2 | `N6` | `Qwen/Qwen3-8B` 4-bit LoRA Cr Ret | `n3_n6_lexicon_sentiment` | `35,347` | `0/0` | `FALLBACK_TO_BASELINE` | **PASS** (`W3_audit_stage2_news`) |
-| 2–3 | `P2` | International Tracker (`GAT + GRU`) | `p2_catboost_tracker` | `10,195` | `1/8` | `FALLBACK_TO_BASELINE` | **PASS** (`W3_audit_stage2_3_trackers_macro`) |
-| 2–3 | `P3` | Crypto Tracker (`Mamba`-style SSM) | `p3_catboost_tracker` | `10,195` | `2/7` | `FALLBACK_TO_BASELINE` | **PASS** (`W3_audit_stage2_3_trackers_macro`) |
-| 2–3 | `P4` | Commodity Tracker (`6`-Expert MoE TCN) | `p4_catboost_tracker` | `61,170` | `2/7` | `FALLBACK_TO_BASELINE` | **PASS** (`W3_audit_stage2_3_trackers_macro`) |
-| 2–3 | `P5` | Fat-Cap Tracker (`MASTER`-style) | `p5_catboost_tracker` | `10,195` | `1/8` | `FALLBACK_TO_BASELINE` | **PASS** (`W3_audit_stage2_3_trackers_macro`) |
-| 2–3 | `X3` | Global Health MAE (`INDPRO` anchor) | `94.5%` masked-MSE drop | `40,780` | **`8/8`** | **`KEEP`** | **PASS** (`W3_audit_stage2_3_trackers_macro`) |
-| 2–3 | `X4` | Multi-Frequency Almon `MIDAS` GDP | `x4_trailing_4q_gdp_mean` | `81,560` | `0/7` | `FALLBACK_TO_BASELINE` | **PASS** (`W3_audit_stage2_3_trackers_macro`) |
-| 4 | `F1` | `LightGBM` Cross-Sectional Ranker | `f1_momentum_ranker` | `3,136,803` | **`3/5`** | **`KEEP`** | **PASS** (`W3_audit_stage4_f1`) |
-| 4 | `F2` | `SAC` Investment Sizing RL | `f2_equal_size` | `131,613` | `2/5` | `FALLBACK_TO_BASELINE` | **PASS** (`W3_audit_stage4_f2`) |
-| 5 | `O1` | `Kronos-small` (`24.7M`) Chart History | `o1_causal_barrier_class_prior` | `120,204` | **`3/5`** | **`KEEP`** | **PASS** (`W3_audit_stage5_o1`) |
+| 2 | `N3` | `Qwen/Qwen3-8B` 4-bit LoRA Eq Risk | `n3_n6_lexicon_sentiment` | `1,870` | **`7/8`** | **`KEEP`** | **PASS** (`W3_audit_stage2_news`, redaction `PASS`) |
+| 2 | `N4` | `Qwen/Qwen3-8B` 4-bit LoRA Cr Risk | `n3_n6_lexicon_sentiment` | `2,719` | **`7/8`** | **`KEEP`** | **PASS** (`W3_audit_stage2_news`) |
+| 2 | `N5` | `Qwen/Qwen3-8B` 4-bit LoRA Eq Ret | `n3_n6_lexicon_sentiment` | `20,570` | **`8/8`** | **`KEEP`** | **PASS** (`W3_audit_stage2_news`) |
+| 2 | `N6` | `Qwen/Qwen3-8B` 4-bit LoRA Cr Ret | `n3_n6_lexicon_sentiment` | `35,347` | `4/8` | `FALLBACK_TO_BASELINE` | **PASS** (`W3_audit_stage2_news`) |
+| 2–3 | `P2` | International Tracker (`GAT + GRU`) | `p2_catboost_tracker` | `16,830` | `7/8` (`alarm`) | `FALLBACK_TO_BASELINE` | **PASS** (`W3_audit_stage2_3_trackers_macro`) |
+| 2–3 | `P3` | Crypto Tracker (`Mamba`-style SSM) | `p3_catboost_tracker` | `2,354` | **`7/7`** | **`KEEP`** | **PASS** (`W3_audit_stage2_3_trackers_macro`) |
+| 2–3 | `P4` | Commodity Tracker (`6`-Expert MoE TCN) | `p4_catboost_tracker` | `34,055` | `3/7` | `FALLBACK_TO_BASELINE` | **PASS** (`W3_audit_stage2_3_trackers_macro`) |
+| 2–3 | `P5` | Fat-Cap Tracker (`MASTER`-style) | `p5_catboost_tracker` | `18,700` | **`8/8`** | **`KEEP`** | **PASS** (`W3_audit_stage2_3_trackers_macro`) |
+| 2–3 | `X3` | Global Health MAE (`INDPRO` anchor) | `94.5%` masked-MSE drop | `7,480` | **`8/8`** | **`KEEP`** | **PASS** (`W3_audit_stage2_3_trackers_macro`) |
+| 2–3 | `X4` | Multi-Frequency Almon `MIDAS` GDP | `x4_trailing_4q_gdp_mean` | `17,600` | `2/7` | `FALLBACK_TO_BASELINE` | **PASS** (`W3_audit_stage2_3_trackers_macro`) |
+| 4 | `F1` | `LightGBM` Cross-Sectional Ranker | `f1_momentum_ranker` | `3,847,504` | **`5/6`** | **`KEEP`** | **PASS** (`W3_audit_stage4_f1`) |
+| 4 | `F2` | `SAC` Investment Sizing RL | `f2_equal_size` | `717,474` | `1/5` | `FALLBACK_TO_BASELINE` | **PASS** (`W3_audit_stage4_f2`) |
+| 5 | `O1` | `Kronos-small` (`24.7M`) Chart History | `o1_causal_barrier_class_prior` | `656,316` | `1/5` | `FALLBACK_TO_BASELINE` | **PASS** (`W3_audit_stage5_o1`) |
 | 5 | `O2` | Order Book Survival (`0` pre-sealed OB) | `o2_top_of_book_touch_baseline` | `80,136` | `0/0` | `FALLBACK_TO_BASELINE` | **PASS** (`W3_audit_stage5_o2`) |
-| 5 | `O3` | `CoFinDiff` 100-Path Trajectory Gen | `o3_garch11_jump_baseline` | `62,328` | `0/5` | `FALLBACK_TO_BASELINE` | **PASS** (`W3_audit_stage5_o3`) |
-| 6 | `O4` | Combined Verdict Multi-Head MLP | `o4_fixed_vol_levels` | `25,704` | **`3/3`** | **`KEEP`** | **PASS** (`W3_audit_stage6_o4_final`) |
+| 5 | `O3` | `CoFinDiff` 100-Path Trajectory Gen | `o3_garch11_jump_baseline` | `388,928` | **`5/5`** | **`KEEP`** | **PASS** (`W3_audit_stage5_o3`) |
+| 6 | `O4` | Combined Verdict Multi-Head MLP | `o4_fixed_vol_levels` | `160,464` | **`3/3`** | **`KEEP`** | **PASS** (`W3_audit_stage6_o4_final`) |
 
 ## Wave 4 — Final Evaluation & Paper Gate (PENDING — Sealed Period Unopened)
 | Task | Description | Status | Notes |

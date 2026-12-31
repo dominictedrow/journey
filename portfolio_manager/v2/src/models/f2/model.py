@@ -23,6 +23,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.distributions import Normal
 
+from contracts.calendar import count_xnys_sessions_between, subtract_xnys_sessions
 from contracts.model_base import BaseV2Model
 from contracts.schemas import SCORES_COLUMNS, coerce_utc_timestamps
 from contracts.validators import _to_utc_ts, validate_scores
@@ -70,6 +71,22 @@ def _build_mlp(
 def _atanh_safe(x: torch.Tensor) -> torch.Tensor:
     clipped = torch.clamp(x, -_ATANH_CLIP, _ATANH_CLIP)
     return 0.5 * (torch.log1p(clipped) - torch.log1p(-clipped))
+
+
+def build_equal_size_anchor_action(
+    act_dim: int,
+    *,
+    slot_value: float = 0.25,
+    cash_slot_value: float = -0.85,
+) -> np.ndarray:
+    """Construct equal-size allocation anchor action vector `a_base = [0.25, ..., 0.25, -0.85]`."""
+    dim = int(act_dim)
+    if dim < 1:
+        raise ValueError(f"act_dim must be >= 1, got {act_dim}")
+    base = np.full((dim,), float(slot_value), dtype=np.float32)
+    if dim >= 2:
+        base[-1] = float(cash_slot_value)
+    return np.clip(base, -_ATANH_CLIP, _ATANH_CLIP).astype(np.float32)
 
 
 class ReplayBuffer:
@@ -194,7 +211,13 @@ class RolloutBuffer:
 
 
 class SquashedGaussianActor(nn.Module):
-    """Tanh-squashed diagonal Gaussian policy mapping obs -> bounded actions in (-1, 1)."""
+    """Tanh-squashed diagonal Gaussian policy mapping obs -> bounded actions in (-1, 1).
+
+    Supports optional residual anchoring around an equal-size allocation vector `a_base`:
+      mean = atanh(a_base) + residual_scale * mean_head(trunk(obs))
+      deterministic(obs) = tanh(mean)
+    so neutral policy outputs deploy diversified equal-weight exposure instead of hoarding cash.
+    """
 
     def __init__(
         self,
@@ -204,12 +227,16 @@ class SquashedGaussianActor(nn.Module):
         *,
         log_std_min: float = -5.0,
         log_std_max: float = 2.0,
+        anchor_action: np.ndarray | None = None,
+        residual_scale: float = 1.0,
     ) -> None:
         super().__init__()
         self.obs_dim = int(obs_dim)
         self.act_dim = int(act_dim)
         self.log_std_min = float(log_std_min)
         self.log_std_max = float(log_std_max)
+        self.use_anchor = anchor_action is not None
+        self.residual_scale = float(residual_scale) if self.use_anchor else 1.0
         self.trunk = _build_mlp(obs_dim, hidden_dims, out_dim=None, use_layer_norm=True)
         last_h = int(hidden_dims[-1]) if hidden_dims else int(obs_dim)
         self.mean_head = nn.Linear(last_h, self.act_dim)
@@ -218,10 +245,24 @@ class SquashedGaussianActor(nn.Module):
         nn.init.zeros_(self.mean_head.bias)
         nn.init.uniform_(self.log_std_head.weight, -3e-3, 3e-3)
         nn.init.zeros_(self.log_std_head.bias)
+        if anchor_action is not None:
+            a_t = torch.as_tensor(anchor_action, dtype=torch.float32).view(1, self.act_dim)
+            u_base = _atanh_safe(a_t)
+        else:
+            u_base = torch.zeros((1, self.act_dim), dtype=torch.float32)
+        self.register_buffer("_anchor_atanh", u_base, persistent=False)
+
+    def _compute_mean(self, h: torch.Tensor) -> torch.Tensor:
+        raw_mean = self.mean_head(h)
+        if self.use_anchor:
+            return self._anchor_atanh.to(dtype=raw_mean.dtype, device=raw_mean.device) + (
+                self.residual_scale * raw_mean
+            )
+        return raw_mean
 
     def distribution(self, obs: torch.Tensor) -> tuple[Normal, torch.Tensor, torch.Tensor]:
         h = self.trunk(obs)
-        mean = self.mean_head(h)
+        mean = self._compute_mean(h)
         log_std = torch.clamp(self.log_std_head(h), self.log_std_min, self.log_std_max)
         std = torch.exp(log_std)
         return Normal(mean, std), mean, log_std
@@ -244,7 +285,7 @@ class SquashedGaussianActor(nn.Module):
 
     def deterministic(self, obs: torch.Tensor) -> torch.Tensor:
         h = self.trunk(obs)
-        return torch.tanh(self.mean_head(h))
+        return torch.tanh(self._compute_mean(h))
 
 
 class TwinQCritic(nn.Module):
@@ -305,7 +346,21 @@ class SACAgent:
         self.target_entropy = -float(cfg.get("target_entropy_scale", 1.0)) * float(self.act_dim)
 
         self.actor = SquashedGaussianActor(
-            self.obs_dim, self.act_dim, hidden_dims, log_std_min=log_std_min, log_std_max=log_std_max
+            self.obs_dim,
+            self.act_dim,
+            hidden_dims,
+            log_std_min=log_std_min,
+            log_std_max=log_std_max,
+            anchor_action=(
+                build_equal_size_anchor_action(
+                    self.act_dim,
+                    slot_value=float(cfg.get("anchor_slot_value", 0.25)),
+                    cash_slot_value=float(cfg.get("anchor_cash_slot_value", -0.85)),
+                )
+                if bool(cfg.get("anchor_equal_size", False))
+                else None
+            ),
+            residual_scale=float(cfg.get("residual_scale", 0.45)),
         ).to(self.device)
         self.critic = TwinQCritic(self.obs_dim, self.act_dim, hidden_dims).to(self.device)
         self.target_critic = TwinQCritic(self.obs_dim, self.act_dim, hidden_dims).to(self.device)
@@ -471,7 +526,21 @@ class PPOAgent:
         self.max_grad_norm = float(cfg.get("max_grad_norm", 0.5))
 
         self.actor = SquashedGaussianActor(
-            self.obs_dim, self.act_dim, hidden_dims, log_std_min=log_std_min, log_std_max=log_std_max
+            self.obs_dim,
+            self.act_dim,
+            hidden_dims,
+            log_std_min=log_std_min,
+            log_std_max=log_std_max,
+            anchor_action=(
+                build_equal_size_anchor_action(
+                    self.act_dim,
+                    slot_value=float(cfg.get("anchor_slot_value", 0.25)),
+                    cash_slot_value=float(cfg.get("anchor_cash_slot_value", -0.85)),
+                )
+                if bool(cfg.get("anchor_equal_size", False))
+                else None
+            ),
+            residual_scale=float(cfg.get("residual_scale", 0.45)),
         ).to(self.device)
         self.critic = ValueNetwork(self.obs_dim, hidden_dims).to(self.device)
         self.actor_opt = torch.optim.Adam(self.actor.parameters(), lr=float(cfg.get("actor_lr", 3e-4)))
@@ -626,6 +695,59 @@ def _evaluate_policy_on_env(
     return float(np.mean(totals))
 
 
+def _evaluate_policy_sharpe_on_env(
+    env: F2PortfolioEnv,
+    model: "F2InvestmentAmountModel",
+    *,
+    blend_alpha: float = 1.0,
+) -> tuple[float, float]:
+    """Roll out deterministic (optionally anchor-blended) policy on `env` and return `(net_sharpe, net_return)`."""
+    obs, _ = env.reset()
+    done = False
+    prev_nav = float(env.env_config.initial_equity)
+    step_rets: list[float] = []
+    while not done:
+        act = model.act_deterministic(obs, blend_alpha_override=blend_alpha)
+        obs, _, terminated, truncated, info = env.step(act)
+        done = bool(terminated or truncated)
+        cur_nav = float(info.get("equity_after", env.equity))
+        step_rets.append((cur_nav / max(prev_nav, 1.0)) - 1.0)
+        prev_nav = cur_nav
+    if not step_rets:
+        return 0.0, 0.0
+    rets = np.asarray(step_rets, dtype=np.float64)
+    net_ret = float(np.prod(1.0 + rets) - 1.0)
+    sd = float(np.std(rets, ddof=1)) if rets.size >= 2 else 0.0
+    sharpe = float((np.mean(rets) / sd) * math.sqrt(252.0)) if sd > 1e-12 else float(np.mean(rets) * 100.0)
+    return sharpe, net_ret
+
+
+def split_purged_inner_f2_snapshots(
+    snapshots: Sequence[Any],
+    *,
+    val_frac: float = 0.20,
+    min_snaps: int = 220,
+    purge_sessions: int = 14,
+) -> tuple[list[Any], list[Any], pd.Timestamp | None]:
+    """Split `snapshots` chronologically into `(inner_train, inner_val, inner_train_cutoff)` with XNYS purge gap."""
+    ordered = sorted(snapshots, key=lambda s: s.run_time)
+    n_tot = len(ordered)
+    if n_tot < int(min_snaps):
+        return list(ordered), [], None
+    n_val = max(20, int(round(float(val_frac) * n_tot)))
+    if n_val >= n_tot - 20:
+        return list(ordered), [], None
+    val_snaps = list(ordered[-n_val:])
+    val_start = val_snaps[0].run_time
+    cutoff = subtract_xnys_sessions(val_start, int(purge_sessions))
+    tr_snaps = [s for s in ordered[:-n_val] if s.run_time <= cutoff]
+    if len(tr_snaps) < 30:
+        return list(ordered), [], None
+    if count_xnys_sessions_between(tr_snaps[-1].run_time, val_start) < int(purge_sessions):
+        return list(ordered), [], None
+    return tr_snaps, val_snaps, cutoff
+
+
 class F2InvestmentAmountModel(BaseV2Model):
     """Model F2 (Investment amount): SAC (primary) or PPO (backup) portfolio sizing policy."""
 
@@ -643,13 +765,56 @@ class F2InvestmentAmountModel(BaseV2Model):
         self.agent: SACAgent | PPOAgent | None = None
         self.trained_through: pd.Timestamp | None = None
         self.x1_unlock_threshold: float | None = None
+        sac_cfg = self.config.get("sac", {})
+        self.use_equal_size_anchor: bool = (
+            self.algorithm == "sac" and bool(sac_cfg.get("anchor_equal_size", False))
+        )
+        self.blend_alpha: float = 1.0
         self._assets_cfg: dict[str, Any] = load_assets_config()
         self._rules_cfg: dict[str, Any] = load_rules_config()
 
-    def _build_agent(self, obs_dim: int, act_dim: int, device: str) -> SACAgent | PPOAgent:
+    def _anchor_action_np(self) -> np.ndarray:
+        sac_cfg = self.config.get("sac", {})
+        return build_equal_size_anchor_action(
+            self.act_dim,
+            slot_value=float(sac_cfg.get("anchor_slot_value", 0.25)),
+            cash_slot_value=float(sac_cfg.get("anchor_cash_slot_value", -0.85)),
+        )
+
+    def act_deterministic(
+        self,
+        obs: np.ndarray,
+        *,
+        blend_alpha_override: float | None = None,
+    ) -> np.ndarray:
+        """Return deterministic policy action, optionally convex-blended with `a_base`."""
+        if self.agent is None:
+            raise RuntimeError("F2 model must be fitted or loaded before acting.")
+        sac_act = self.agent.act(obs, deterministic=True)
+        alpha = float(self.blend_alpha if blend_alpha_override is None else blend_alpha_override)
+        if not self.use_equal_size_anchor or alpha >= 1.0 - 1e-9:
+            return sac_act
+        a_base = self._anchor_action_np()
+        if sac_act.ndim == 2:
+            blended = alpha * sac_act + (1.0 - alpha) * a_base[None, :]
+        else:
+            blended = alpha * sac_act + (1.0 - alpha) * a_base
+        return np.clip(blended, -1.0, 1.0).astype(np.float32)
+
+    def _build_agent(
+        self,
+        obs_dim: int,
+        act_dim: int,
+        device: str,
+        *,
+        use_anchor: bool | None = None,
+    ) -> SACAgent | PPOAgent:
         self.obs_dim = int(obs_dim)
         self.act_dim = int(act_dim)
         algo_cfg = dict(self.config.get(self.algorithm, {}))
+        if use_anchor is not None:
+            algo_cfg["anchor_equal_size"] = bool(use_anchor)
+            self.use_equal_size_anchor = (self.algorithm == "sac" and bool(use_anchor))
         seed = int(algo_cfg.get("seed", 42))
         torch.manual_seed(seed)
         if self.algorithm == "sac":
@@ -658,8 +823,16 @@ class F2InvestmentAmountModel(BaseV2Model):
 
     def _fit_impl(self, dataset: dict[str, Any], *, device: str, smoke: bool) -> dict[str, float]:
         resolved_device = enforce_cpu_when_locked(device)
-        _ = smoke
         algo_cfg = dict(self.config.get(self.algorithm, {}))
+        if smoke:
+            algo_cfg["anchor_equal_size"] = False
+            self.use_equal_size_anchor = False
+            self.blend_alpha = 1.0
+        else:
+            self.use_equal_size_anchor = (
+                self.algorithm == "sac" and bool(algo_cfg.get("anchor_equal_size", True))
+            )
+            self.blend_alpha = 1.0
         seed = int(algo_cfg.get("seed", 42))
         np_rng = np.random.default_rng(seed)
         torch.manual_seed(seed)
@@ -670,10 +843,26 @@ class F2InvestmentAmountModel(BaseV2Model):
             self.x1_unlock_threshold = float(dataset["x1_unlock_threshold"])
 
         if "transitions" in dataset:
-            return self._fit_from_transitions(dataset["transitions"], resolved_device, algo_cfg, np_rng)
+            return self._fit_from_transitions(
+                dataset["transitions"],
+                resolved_device,
+                algo_cfg,
+                np_rng,
+                use_anchor=self.use_equal_size_anchor,
+            )
         if "env" in dataset:
             env: F2PortfolioEnv = dataset["env"]
-            return self._fit_on_env(env, resolved_device, algo_cfg, np_rng)
+            val_env: F2PortfolioEnv | None = dataset.get("val_env")
+            n_total_snaps = int(dataset.get("n_total_train_snaps", len(env.snapshots)))
+            return self._fit_on_env(
+                env,
+                resolved_device,
+                algo_cfg,
+                np_rng,
+                smoke=smoke,
+                val_env=val_env,
+                n_total_train_snaps=n_total_snaps,
+            )
         raise ValueError("F2 dataset must contain either 'env' (F2PortfolioEnv) or 'transitions' dict.")
 
     def _fit_from_transitions(
@@ -682,6 +871,8 @@ class F2InvestmentAmountModel(BaseV2Model):
         device: str,
         algo_cfg: dict[str, Any],
         rng: np.random.Generator,
+        *,
+        use_anchor: bool = False,
     ) -> dict[str, float]:
         obs = np.asarray(transitions["obs"], dtype=np.float32)
         actions = np.asarray(transitions["actions"], dtype=np.float32)
@@ -691,7 +882,7 @@ class F2InvestmentAmountModel(BaseV2Model):
         if obs.ndim != 2 or actions.ndim != 2 or next_obs.shape != obs.shape:
             raise ValueError("Invalid transition array shapes; expected obs/next_obs:(N,D), actions:(N,A).")
 
-        self.agent = self._build_agent(obs.shape[1], actions.shape[1], device)
+        self.agent = self._build_agent(obs.shape[1], actions.shape[1], device, use_anchor=use_anchor)
         self.agent.train()
         n_samples = int(obs.shape[0])
         n_updates = int(algo_cfg.get("total_env_steps", 256))
@@ -761,16 +952,77 @@ class F2InvestmentAmountModel(BaseV2Model):
         device: str,
         algo_cfg: dict[str, Any],
         rng: np.random.Generator,
+        *,
+        smoke: bool = False,
+        val_env: F2PortfolioEnv | None = None,
+        n_total_train_snaps: int | None = None,
     ) -> dict[str, float]:
         self.max_picks = env.max_picks
-        self.agent = self._build_agent(env.obs_dim, env.act_dim, device)
+        # Auto-build purged inner-tail validation env if caller did not pre-split one (when not smoke)
+        train_env = env
+        inner_val_env = val_env
+        n_ref_snaps = int(n_total_train_snaps if n_total_train_snaps is not None else len(env.snapshots))
+        if (not smoke) and inner_val_env is None:
+            tr_sub, va_sub, tr_cut = split_purged_inner_f2_snapshots(
+                env.snapshots,
+                val_frac=float(algo_cfg.get("inner_val_frac", 0.20)),
+                min_snaps=int(algo_cfg.get("inner_val_min_snaps", 220)),
+                purge_sessions=int(algo_cfg.get("inner_val_purge_sessions", 14)),
+            )
+            if va_sub and tr_cut is not None:
+                tr_bars_cut = env.bars_df.loc[
+                    pd.to_datetime(env.bars_df["timestamp"], utc=True) <= tr_cut
+                ].copy()
+                if not tr_bars_cut.empty:
+                    train_env = F2PortfolioEnv(
+                        tr_sub,
+                        tr_bars_cut,
+                        env_config=env.env_config,
+                        f2_config=env.f2_config,
+                        rules_cfg=env.rules_cfg,
+                        assets_cfg=env.assets_cfg,
+                    )
+                    inner_val_env = F2PortfolioEnv(
+                        va_sub,
+                        env.bars_df.copy(),
+                        env_config=env.env_config,
+                        f2_config=env.f2_config,
+                        rules_cfg=env.rules_cfg,
+                        assets_cfg=env.assets_cfg,
+                    )
+
+        self.agent = self._build_agent(
+            train_env.obs_dim,
+            train_env.act_dim,
+            device,
+            use_anchor=self.use_equal_size_anchor,
+        )
         self.agent.eval()
 
-        rand_rew = _evaluate_policy_on_env(env, None, rng=np.random.default_rng(int(algo_cfg.get("seed", 42)) + 999))
-        init_rew = _evaluate_policy_on_env(env, self.agent)
+        rand_rew = _evaluate_policy_on_env(
+            train_env,
+            None,
+            rng=np.random.default_rng(int(algo_cfg.get("seed", 42)) + 999),
+        )
+        init_rew = _evaluate_policy_on_env(train_env, self.agent)
 
         self.agent.train()
-        total_steps = int(algo_cfg.get("total_env_steps", 256))
+        cfg_total_steps = int(algo_cfg.get("total_env_steps", 256))
+        if not smoke and self.algorithm == "sac":
+            min_scaled = int(algo_cfg.get("min_scaled_env_steps", 6_000))
+            per_snap = int(algo_cfg.get("env_steps_per_train_snap", 28))
+            total_steps = min(cfg_total_steps, max(min_scaled, per_snap * max(1, n_ref_snaps)))
+        else:
+            total_steps = cfg_total_steps
+
+        ckpt_fracs = [float(f) for f in algo_cfg.get("checkpoint_fracs", [0.25, 0.50, 0.75, 1.0])]
+        ckpt_step_targets = (
+            {max(1, min(total_steps, int(round(f * total_steps)))): f for f in ckpt_fracs}
+            if (not smoke and inner_val_env is not None and self.algorithm == "sac")
+            else {}
+        )
+        saved_ckpts: list[tuple[int, float, dict[str, Any]]] = []
+
         critic_losses: list[float] = []
         actor_losses: list[float] = []
         n_updates = 0
@@ -782,16 +1034,21 @@ class F2InvestmentAmountModel(BaseV2Model):
             updates_per_step = int(algo_cfg.get("updates_per_step", 1))
             buf = ReplayBuffer(buf_size, self.obs_dim, self.act_dim, seed=int(algo_cfg.get("seed", 42)))
 
-            obs, _ = env.reset()
+            obs, _ = train_env.reset()
             for step in range(total_steps):
                 if step < warmup_steps:
-                    act = rng.uniform(-1.0, 1.0, size=self.act_dim).astype(np.float32)
+                    if self.use_equal_size_anchor and not smoke:
+                        a_base = self._anchor_action_np()
+                        jitter = rng.normal(0.0, 0.30, size=self.act_dim).astype(np.float32)
+                        act = np.clip(a_base + jitter, -1.0, 1.0).astype(np.float32)
+                    else:
+                        act = rng.uniform(-1.0, 1.0, size=self.act_dim).astype(np.float32)
                 else:
                     act = self.agent.act(obs, deterministic=False)
-                next_obs, rew, terminated, truncated, _ = env.step(act)
+                next_obs, rew, terminated, truncated, _ = train_env.step(act)
                 done = terminated or truncated
                 buf.add(obs, act, rew, next_obs, done)
-                obs = env.reset()[0] if done else next_obs
+                obs = train_env.reset()[0] if done else next_obs
 
                 if len(buf) >= min(batch_size, max(1, warmup_steps)) and step + 1 >= warmup_steps:
                     for _ in range(updates_per_step):
@@ -800,11 +1057,15 @@ class F2InvestmentAmountModel(BaseV2Model):
                         critic_losses.append(stats["critic_loss"])
                         actor_losses.append(stats["actor_loss"])
                         n_updates += 1
+
+                step_num = step + 1
+                if step_num in ckpt_step_targets:
+                    saved_ckpts.append((step_num, ckpt_step_targets[step_num], self.agent.weights_dict()))
         else:
             assert isinstance(self.agent, PPOAgent)
             rollout_steps = int(algo_cfg.get("rollout_steps", 64))
             rollout = RolloutBuffer()
-            obs, _ = env.reset()
+            obs, _ = train_env.reset()
             collected = 0
             while collected < total_steps:
                 rollout.clear()
@@ -812,12 +1073,12 @@ class F2InvestmentAmountModel(BaseV2Model):
                 last_done = False
                 for _ in range(steps_this):
                     act, log_prob, val = self.agent.act_with_value(obs)
-                    next_obs, rew, terminated, truncated, _ = env.step(act)
+                    next_obs, rew, terminated, truncated, _ = train_env.step(act)
                     done = terminated or truncated
                     rollout.add(obs, act, log_prob, rew, val, done)
                     collected += 1
                     last_done = done
-                    obs = env.reset()[0] if done else next_obs
+                    obs = train_env.reset()[0] if done else next_obs
                 last_val = 0.0 if last_done else self.agent.value(obs)
                 adv, ret = rollout.compute_gae(last_val, self.agent.gamma, self.agent.gae_lambda)
                 stats = self.agent.update(
@@ -833,9 +1094,37 @@ class F2InvestmentAmountModel(BaseV2Model):
                 n_updates += 1
 
         self.agent.eval()
-        final_rew = _evaluate_policy_on_env(env, self.agent)
 
-        return {
+        best_inner_sharpe = float("nan")
+        best_inner_ret = float("nan")
+        best_ckpt_step = total_steps
+        if saved_ckpts and inner_val_env is not None:
+            alpha_grid = [float(a) for a in algo_cfg.get("blend_alpha_grid", [1.0, 0.7, 0.4, 0.15])]
+            best_score: tuple[float, float, float] | None = None
+            best_weights = saved_ckpts[-1][2]
+            best_alpha = 1.0
+            for ck_step, _ck_frac, ck_weights in saved_ckpts:
+                self.agent.load_weights_dict(ck_weights)
+                for alpha_cand in alpha_grid:
+                    sh, nret = _evaluate_policy_sharpe_on_env(
+                        inner_val_env,
+                        self,
+                        blend_alpha=alpha_cand,
+                    )
+                    cand_key = (sh, nret, -alpha_cand)
+                    if best_score is None or cand_key > best_score:
+                        best_score = cand_key
+                        best_inner_sharpe = sh
+                        best_inner_ret = nret
+                        best_ckpt_step = ck_step
+                        best_weights = ck_weights
+                        best_alpha = alpha_cand
+            self.agent.load_weights_dict(best_weights)
+            self.blend_alpha = float(best_alpha)
+
+        final_rew = _evaluate_policy_on_env(train_env, self.agent)
+
+        out_metrics: dict[str, float] = {
             "algorithm": 0.0 if self.algorithm == "sac" else 1.0,
             "random_mean_reward": float(rand_rew),
             "init_mean_reward": float(init_rew),
@@ -847,7 +1136,13 @@ class F2InvestmentAmountModel(BaseV2Model):
             "total_steps": float(total_steps),
             "n_updates": float(n_updates),
             "n_params": float(self.count_parameters()),
+            "blend_alpha": float(self.blend_alpha),
+            "selected_ckpt_step": float(best_ckpt_step),
         }
+        if math.isfinite(best_inner_sharpe):
+            out_metrics["inner_val_sharpe"] = float(best_inner_sharpe)
+            out_metrics["inner_val_net_return"] = float(best_inner_ret)
+        return out_metrics
 
     def predict(
         self,
@@ -878,7 +1173,7 @@ class F2InvestmentAmountModel(BaseV2Model):
             x1_threshold=x1_threshold if x1_threshold is not None else self.x1_unlock_threshold,
             alts_unlocked_override=alts_unlocked_override,
         )
-        raw_action = self.agent.act(obs, deterministic=True)
+        raw_action = self.act_deterministic(obs)
         dollars, summary = project_allocations(
             raw_action,
             slot_metas,
@@ -969,6 +1264,8 @@ class F2InvestmentAmountModel(BaseV2Model):
             "max_picks": self.max_picks,
             "obs_dim": self.obs_dim,
             "act_dim": self.act_dim,
+            "use_equal_size_anchor": bool(self.use_equal_size_anchor),
+            "blend_alpha": float(self.blend_alpha),
             "trained_through": self.trained_through.isoformat() if self.trained_through is not None else None,
             "x1_unlock_threshold": self.x1_unlock_threshold,
             "weights_file": weights_file.name,
@@ -988,12 +1285,20 @@ class F2InvestmentAmountModel(BaseV2Model):
         obj.max_picks = int(meta["max_picks"])
         obj.obs_dim = int(meta["obs_dim"])
         obj.act_dim = int(meta["act_dim"])
+        use_anchor = bool(meta.get("use_equal_size_anchor", False))
+        obj.use_equal_size_anchor = use_anchor
+        obj.blend_alpha = float(meta.get("blend_alpha", 1.0))
         tt = meta.get("trained_through")
         obj.trained_through = _to_utc_ts(tt) if tt else None
         x1_th = meta.get("x1_unlock_threshold")
         obj.x1_unlock_threshold = float(x1_th) if x1_th is not None else None
 
-        obj.agent = obj._build_agent(obj.obs_dim, obj.act_dim, resolved_device)
+        obj.agent = obj._build_agent(
+            obj.obs_dim,
+            obj.act_dim,
+            resolved_device,
+            use_anchor=use_anchor,
+        )
         weights_file = in_dir / str(meta.get("weights_file", "weights.pt"))
         state = torch.load(weights_file, map_location=resolved_device, weights_only=True)
         obj.agent.load_weights_dict(state)

@@ -19,6 +19,8 @@ from __future__ import annotations
 import copy
 import json
 import math
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +43,112 @@ from src.models.o3.dataset import (
     inputs_to_arrays,
     load_o3_config,
 )
+from src.models.o3.garch import empirical_crps
+
+
+@dataclass
+class CalibratedO3ScalerState(O3ScalerState):
+    """O3ScalerState extended with leak-free purged inner-tail dispersion & drift calibration."""
+
+    vol_temp_equity: float = 1.0
+    vol_temp_crypto: float = 1.0
+    drift_scale_equity: float = 1.0
+    drift_scale_crypto: float = 1.0
+
+    @classmethod
+    def from_base(
+        cls,
+        base: O3ScalerState,
+        *,
+        vol_temp_equity: float = 1.0,
+        vol_temp_crypto: float = 1.0,
+        drift_scale_equity: float = 1.0,
+        drift_scale_crypto: float = 1.0,
+    ) -> "CalibratedO3ScalerState":
+        payload = base.to_dict()
+        payload.update(
+            {
+                "vol_temp_equity": float(vol_temp_equity),
+                "vol_temp_crypto": float(vol_temp_crypto),
+                "drift_scale_equity": float(drift_scale_equity),
+                "drift_scale_crypto": float(drift_scale_crypto),
+            }
+        )
+        return cls(**payload)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "CalibratedO3ScalerState":
+        allowed = {
+            "intra_ret_mean",
+            "intra_ret_std",
+            "jump_ret_mean",
+            "jump_ret_std",
+            "crypto_ret_mean",
+            "crypto_ret_std",
+            "daily_mean",
+            "daily_std",
+            "intra_mean",
+            "intra_std",
+            "ob_mean",
+            "ob_std",
+            "clip",
+            "vol_temp_equity",
+            "vol_temp_crypto",
+            "drift_scale_equity",
+            "drift_scale_crypto",
+        }
+        filtered = {k: v for k, v in data.items() if k in allowed}
+        return cls(**filtered)
+
+
+def compute_o3_horizon_cum_log_ret_bound(
+    horizon_steps: int,
+    step_vol_scale: float,
+    *,
+    mult: float = 4.5,
+    min_bound: float = 0.35,
+    max_bound: float = 2.2,
+) -> float:
+    """Causal volatility-scaled cumulative log-return bound `±min(2.2, max(0.35, 4.5*sqrt(H)*step_vol_scale))`."""
+    h_f = max(float(horizon_steps), 1.0)
+    s_f = max(float(step_vol_scale) if math.isfinite(float(step_vol_scale)) else 1e-4, 1e-4)
+    raw_bound = float(mult) * math.sqrt(h_f) * s_f
+    return float(min(float(max_bound), max(float(min_bound), raw_bound)))
+
+
+def _postprocess_o3_step_returns_to_paths(
+    step_rets: np.ndarray,
+    *,
+    anchor_price: float,
+    is_crypto: bool,
+    step_vol_scale: float,
+    scaler: O3ScalerState,
+    max_abs_log_ret: float,
+    horizon_vol_mult: float = 4.5,
+    min_cum_bound: float = 0.35,
+    max_cum_bound: float = 2.2,
+) -> np.ndarray:
+    """Apply per-class `(vol_temp, drift_scale)` calibration and causal horizon bound identically for single & batch."""
+    vol_temp = float(
+        getattr(scaler, "vol_temp_crypto", 1.0) if is_crypto else getattr(scaler, "vol_temp_equity", 1.0)
+    )
+    drift_scale = float(
+        getattr(scaler, "drift_scale_crypto", 1.0) if is_crypto else getattr(scaler, "drift_scale_equity", 1.0)
+    )
+    sr = np.asarray(step_rets, dtype=np.float64)
+    if abs(vol_temp - 1.0) > 1e-9 or abs(drift_scale - 1.0) > 1e-9:
+        path_mean = np.mean(sr, axis=0, keepdims=True)
+        sr = drift_scale * path_mean + vol_temp * (sr - path_mean)
+        sr = np.clip(sr, -float(max_abs_log_ret), float(max_abs_log_ret))
+    h_bound = compute_o3_horizon_cum_log_ret_bound(
+        int(sr.shape[-1]),
+        float(step_vol_scale),
+        mult=horizon_vol_mult,
+        min_bound=min_cum_bound,
+        max_bound=max_cum_bound,
+    )
+    cum_log_ret = np.clip(np.cumsum(sr, axis=-1), -h_bound, h_bound)
+    return (float(anchor_price) * np.exp(cum_log_ret)).astype(np.float64)
 
 
 def count_parameters(module: nn.Module, *, trainable_only: bool = True) -> int:
@@ -448,7 +556,7 @@ class O3DiffusionModel(BaseV2Model):
         np.random.seed(seed)
 
         # Fit train-only scaler strictly on training split
-        self.scaler = O3ScalerState.fit(
+        base_scaler = O3ScalerState.fit(
             trajectories=trajs,
             loss_mask=loss_mask,
             is_crypto=is_crypto,
@@ -458,6 +566,7 @@ class O3DiffusionModel(BaseV2Model):
             ob_features=arrs["ob_features"],
             clip=scaler_clip,
         )
+        self.scaler = CalibratedO3ScalerState.from_base(base_scaler)
         x0_np = self.scaler.normalize_trajectories(trajs, loss_mask, is_crypto, step_scales)
         daily_np = self.scaler.transform_daily(arrs["daily"])
         intra_np = self.scaler.transform_intraday(arrs["intraday"])
@@ -511,8 +620,17 @@ class O3DiffusionModel(BaseV2Model):
         optimizer = torch.optim.AdamW(self.denoiser.parameters(), lr=lr, weight_decay=weight_decay)
         gen = torch.Generator(device="cpu").manual_seed(seed)
 
+        early_stop_patience = int(hp.get("early_stop_patience", 0 if smoke else 8))
+        early_stop_min_delta = float(hp.get("early_stop_min_delta", 0.0005))
+        use_early_stop = (not smoke) and (early_stop_patience > 0) and (n_samples >= 32)
+        best_probe = initial_probe_mse
+        best_state: dict[str, torch.Tensor] | None = None
+        stale_checks = 0
+        epochs_ran = 0
+
         last_loss = initial_probe_mse
-        for _ in range(max_epochs):
+        for ep in range(max_epochs):
+            epochs_ran = ep + 1
             perm = torch.randperm(n_samples, generator=gen).to(torch_dev)
             for start in range(0, n_samples, batch_size):
                 idx = perm[start : start + batch_size]
@@ -547,11 +665,36 @@ class O3DiffusionModel(BaseV2Model):
                 optimizer.step()
                 last_loss = float(loss.item())
 
+            if use_early_stop and ((ep + 1) % 2 == 0 or ep + 1 == max_epochs):
+                cur_probe = _eval_probe()
+                if cur_probe + early_stop_min_delta < best_probe:
+                    best_probe = cur_probe
+                    best_state = {k: v.detach().cpu().clone() for k, v in self.denoiser.state_dict().items()}
+                    stale_checks = 0
+                else:
+                    stale_checks += 1
+                    if stale_checks >= early_stop_patience:
+                        break
+
+        if use_early_stop and best_state is not None:
+            self.denoiser.load_state_dict({k: v.to(torch_dev) for k, v in best_state.items()})
+
         final_probe_mse = _eval_probe()
         self.denoiser.eval()
 
         if dataset.get("trained_through") is not None:
             self.trained_through = _to_utc_ts(dataset["trained_through"])
+
+        cal_metrics: dict[str, float] = {}
+        if (not smoke) and dataset.get("calibration_dataset") is not None:
+            cal_metrics = self.calibrate_on_purged_tail(
+                dataset["calibration_dataset"],
+                device=resolved_device,
+                ddim_steps=int(hp.get("calibration_ddim_steps", 20)),
+                n_paths=int(hp.get("calibration_n_paths", 64)),
+                max_samples=int(hp.get("calibration_max_samples", 256)),
+                seed=seed + 777,
+            )
 
         reduction = (initial_probe_mse - final_probe_mse) / max(initial_probe_mse, 1e-12)
         return {
@@ -559,10 +702,218 @@ class O3DiffusionModel(BaseV2Model):
             "final_loss": final_probe_mse,
             "last_train_loss": last_loss,
             "mse_reduction_frac": float(reduction),
-            "epochs": float(max_epochs),
+            "epochs": float(epochs_ran if not smoke else max_epochs),
             "n_samples": float(n_samples),
             "n_params": float(self.count_parameters()),
+            **cal_metrics,
         }
+
+    def calibrate_on_purged_tail(
+        self,
+        cal_dataset: dict[str, Any],
+        *,
+        device: str = "cpu",
+        ddim_steps: int = 20,
+        n_paths: int = 64,
+        max_samples: int = 256,
+        seed: int = 42,
+    ) -> dict[str, float]:
+        """Grid-search `(vol_temp, drift_scale)` per asset class on purged inner-val trajectories to minimize terminal CRPS."""
+        if self.scaler is None:
+            self.scaler = CalibratedO3ScalerState()
+        elif not isinstance(self.scaler, CalibratedO3ScalerState):
+            self.scaler = CalibratedO3ScalerState.from_base(self.scaler)
+
+        trajs_all = np.asarray(cal_dataset["trajectories"], dtype=np.float32)
+        lmask_all = np.asarray(cal_dataset["loss_mask"], dtype=np.float32)
+        n_tot = int(trajs_all.shape[0])
+        if n_tot == 0:
+            return {}
+
+        arrs_full = inputs_to_arrays(
+            score_inputs=cal_dataset.get("score_inputs"),
+            raw_inputs=cal_dataset["raw_inputs"],
+            config=self.config,
+            enforce_oof_gap=False,
+            allow_live=True,
+        )
+        is_cr_all = arrs_full["is_crypto"]
+        eq_idxs = np.flatnonzero(is_cr_all < 0.5)
+        cr_idxs = np.flatnonzero(is_cr_all >= 0.5)
+        half_cap = max(1, int(max_samples) // 2)
+        if eq_idxs.size > half_cap:
+            eq_idxs = eq_idxs[np.linspace(0, eq_idxs.size - 1, half_cap, dtype=np.int64)]
+        if cr_idxs.size > half_cap:
+            cr_idxs = cr_idxs[np.linspace(0, cr_idxs.size - 1, half_cap, dtype=np.int64)]
+
+        inp_cfg = self.config["inputs"]
+        max_abs_ret = float(inp_cfg.get("max_abs_step_log_return", 0.35))
+        h_mult = float(inp_cfg.get("horizon_vol_bound_mult", 4.5))
+        min_cb = float(inp_cfg.get("min_cum_log_ret_bound", 0.35))
+        max_cb = float(inp_cfg.get("max_cum_log_ret_bound", 2.2))
+
+        torch_dev = torch.device(enforce_cpu_when_locked(device))
+        self.denoiser.to(torch_dev)
+        self.denoiser.eval()
+
+        vol_grid = (0.05, 0.08, 0.12, 0.16, 0.20, 0.25, 0.30, 0.38, 0.46, 0.55, 0.65, 0.75, 0.85, 1.0, 1.12, 1.25)
+        drift_grid = (0.0, 0.15, 0.30, 0.50, 0.75, 1.0)
+        out_stats: dict[str, float] = {}
+
+        # Reset calibration to identity while sampling raw denoised step returns
+        self.scaler.vol_temp_equity = 1.0
+        self.scaler.vol_temp_crypto = 1.0
+        self.scaler.drift_scale_equity = 1.0
+        self.scaler.drift_scale_crypto = 1.0
+
+        for cls_label, sel_idxs, is_cr_cls in (("equity", eq_idxs, False), ("crypto", cr_idxs, True)):
+            if sel_idxs.size == 0:
+                continue
+            h_cls = horizon_steps_for_type(cls_label, self.config)
+            bars_per_session = int(self.config["horizons"]["equity_bars_per_session"])
+            bars_per_day = int(self.config["horizons"]["crypto_bars_per_day"])
+            ov_mask_np = build_overnight_mask(h_cls, cls_label, bars_per_session=bars_per_session)
+            sf_np = build_structural_features(
+                h_cls,
+                cls_label,
+                bars_per_session=bars_per_session,
+                bars_per_day=bars_per_day,
+            )
+            lm_np = np.zeros((2, h_cls), dtype=np.float32)
+            if is_cr_cls:
+                lm_np[0, :] = 1.0
+            else:
+                lm_np[0, :] = 1.0 - ov_mask_np
+                lm_np[1, :] = ov_mask_np
+            vs_np = np.ones((h_cls,), dtype=np.float32)
+
+            raw_sr_list: list[np.ndarray] = []
+            sv_list: list[float] = []
+            real_term_list: list[float] = []
+
+            chunk_sz = 16
+            n_steps = max(1, min(int(ddim_steps), self.num_timesteps))
+            step_seq = np.linspace(self.num_timesteps - 1, 0, n_steps, dtype=int).tolist()
+            alphas_bar = self._alphas_cumprod.to(torch_dev)
+
+            for c_start in range(0, sel_idxs.size, chunk_sz):
+                c_idx = sel_idxs[c_start : c_start + chunk_sz]
+                bsz = int(c_idx.size)
+                tot = bsz * int(n_paths)
+                daily_np = self.scaler.transform_daily(arrs_full["daily"][c_idx])
+                intra_np = self.scaler.transform_intraday(arrs_full["intraday"][c_idx])
+                ob_np = self.scaler.transform_ob(arrs_full["ob_features"][c_idx])
+
+                with torch.no_grad():
+                    cond_b = self.denoiser.encode_condition(
+                        {
+                            "upstream_values": torch.from_numpy(arrs_full["upstream_values"][c_idx]).to(torch_dev),
+                            "upstream_flags": torch.from_numpy(arrs_full["upstream_flags"][c_idx]).to(torch_dev),
+                            "daily": torch.from_numpy(daily_np).to(torch_dev),
+                            "intraday": torch.from_numpy(intra_np).to(torch_dev),
+                            "ob_features": torch.from_numpy(ob_np).to(torch_dev),
+                            "candles_missing": torch.from_numpy(arrs_full["candles_missing"][c_idx]).to(torch_dev),
+                            "is_crypto": torch.from_numpy(arrs_full["is_crypto"][c_idx]).to(torch_dev),
+                            "causal_daily_vol": torch.from_numpy(arrs_full["causal_daily_vol"][c_idx]).to(torch_dev),
+                        }
+                    )
+                    cond_exp = cond_b.repeat_interleave(int(n_paths), dim=0)
+                    sf_t = torch.from_numpy(sf_np).to(torch_dev).unsqueeze(0).expand(tot, -1, -1)
+                    lm_t = torch.from_numpy(lm_np).to(torch_dev).unsqueeze(0).expand(tot, -1, -1)
+                    vs_t = torch.from_numpy(vs_np).to(torch_dev).unsqueeze(0).expand(tot, -1)
+
+                    gen = torch.Generator(device="cpu").manual_seed(int(seed) + c_start)
+                    x = torch.randn((tot, 2, h_cls), generator=gen).to(torch_dev) * lm_t
+                    for i_s, t_idx in enumerate(step_seq):
+                        t_tensor = torch.full((tot,), int(t_idx), dtype=torch.long, device=torch_dev)
+                        eps_hat = self.denoiser(x, t_tensor, sf_t, vs_t, lm_t, cond_exp)
+                        ab_t = alphas_bar[t_idx]
+                        ab_prev = (
+                            alphas_bar[step_seq[i_s + 1]]
+                            if (i_s + 1 < len(step_seq))
+                            else torch.tensor(1.0, device=torch_dev)
+                        )
+                        x0_pred = (
+                            (x - torch.sqrt((1.0 - ab_t).clamp(min=1e-12)) * eps_hat)
+                            / torch.sqrt(ab_t).clamp(min=1e-6)
+                        ).clamp(-10.0, 10.0)
+                        if i_s + 1 < len(step_seq):
+                            x = torch.sqrt(ab_prev) * x0_pred + torch.sqrt((1.0 - ab_prev).clamp(min=0.0)) * eps_hat
+                        else:
+                            x = x0_pred
+                        x = x * lm_t
+
+                z_chunk = x.detach().cpu().numpy().reshape(bsz, int(n_paths), 2, h_cls)
+                for b_i, orig_idx in enumerate(c_idx.tolist()):
+                    sv = float(arrs_full["step_vol_scales"][orig_idx])
+                    sr_b = self.scaler.denormalize_trajectory(
+                        z_chunk[b_i],
+                        overnight_mask=ov_mask_np,
+                        is_crypto=is_cr_cls,
+                        step_vol_scale=sv,
+                        max_abs_log_ret=max_abs_ret,
+                    )
+                    real_log_sum = float(
+                        np.sum(
+                            (trajs_all[orig_idx, :, :h_cls] * (lmask_all[orig_idx, :, :h_cls] > 0.5)),
+                            dtype=np.float64,
+                        )
+                    )
+                    y_term = float(np.exp(np.clip(real_log_sum, -10.0, 10.0)) - 1.0)
+                    if math.isfinite(y_term):
+                        raw_sr_list.append(sr_b)
+                        sv_list.append(sv)
+                        real_term_list.append(y_term)
+
+            if not raw_sr_list:
+                continue
+
+            means_list = [np.mean(sr, axis=0, keepdims=True) for sr in raw_sr_list]
+            centered_list = [sr - pm for sr, pm in zip(raw_sr_list, means_list)]
+            hbounds_list = [
+                compute_o3_horizon_cum_log_ret_bound(h_cls, sv, mult=h_mult, min_bound=min_cb, max_bound=max_cb)
+                for sv in sv_list
+            ]
+
+            def _mean_crps(vt: float, ds: float) -> float:
+                vals: list[float] = []
+                for pm, cent, hb, yr in zip(means_list, centered_list, hbounds_list, real_term_list):
+                    sr_c = np.clip(ds * pm + vt * cent, -max_abs_ret, max_abs_ret)
+                    cum_end = np.clip(np.sum(sr_c, axis=-1), -hb, hb)
+                    ens_ret = np.exp(cum_end) - 1.0
+                    vals.append(empirical_crps(ens_ret, yr))
+                return float(np.mean(vals))
+
+            base_crps = _mean_crps(1.0, 1.0)
+            best_crps = base_crps
+            best_vt = 1.0
+            best_ds = 1.0
+            for vt in vol_grid:
+                for ds in drift_grid:
+                    c_val = _mean_crps(float(vt), float(ds))
+                    if math.isfinite(c_val) and c_val + 1e-9 < best_crps:
+                        best_crps = c_val
+                        best_vt = float(vt)
+                        best_ds = float(ds)
+
+            if is_cr_cls:
+                self.scaler.vol_temp_crypto = best_vt
+                self.scaler.drift_scale_crypto = best_ds
+                out_stats["cal_n_crypto"] = float(len(raw_sr_list))
+                out_stats["cal_crps_before_crypto"] = float(base_crps)
+                out_stats["cal_crps_after_crypto"] = float(best_crps)
+                out_stats["vol_temp_crypto"] = float(best_vt)
+                out_stats["drift_scale_crypto"] = float(best_ds)
+            else:
+                self.scaler.vol_temp_equity = best_vt
+                self.scaler.drift_scale_equity = best_ds
+                out_stats["cal_n_equity"] = float(len(raw_sr_list))
+                out_stats["cal_crps_before_equity"] = float(base_crps)
+                out_stats["cal_crps_after_equity"] = float(best_crps)
+                out_stats["vol_temp_equity"] = float(best_vt)
+                out_stats["drift_scale_equity"] = float(best_ds)
+
+        return out_stats
 
     def _prepare_single_context(
         self,
@@ -738,17 +1089,28 @@ class O3DiffusionModel(BaseV2Model):
             guidance_scale=eff_gs,
             seed=eff_seed,
         )
-        scaler = self.scaler if self.scaler is not None else O3ScalerState()
-        max_abs_ret = float(self.config["inputs"].get("max_abs_step_log_return", 0.35))
+        scaler = self.scaler if self.scaler is not None else CalibratedO3ScalerState()
+        inp_cfg = self.config["inputs"]
+        max_abs_ret = float(inp_cfg.get("max_abs_step_log_return", 0.35))
+        step_vol = float(arrs["step_vol_scales"][0])
         step_rets = scaler.denormalize_trajectory(
             z_traj,
             overnight_mask=ov_mask,
             is_crypto=is_crypto,
-            step_vol_scale=float(arrs["step_vol_scales"][0]),
+            step_vol_scale=step_vol,
             max_abs_log_ret=max_abs_ret,
         )
-        cum_log_ret = np.clip(np.cumsum(step_rets, axis=-1), -10.0, 10.0)
-        paths = (p0 * np.exp(cum_log_ret)).astype(np.float64)
+        paths = _postprocess_o3_step_returns_to_paths(
+            step_rets,
+            anchor_price=p0,
+            is_crypto=is_crypto,
+            step_vol_scale=step_vol,
+            scaler=scaler,
+            max_abs_log_ret=max_abs_ret,
+            horizon_vol_mult=float(inp_cfg.get("horizon_vol_bound_mult", 4.5)),
+            min_cum_bound=float(inp_cfg.get("min_cum_log_ret_bound", 0.35)),
+            max_cum_bound=float(inp_cfg.get("max_cum_log_ret_bound", 2.2)),
+        )
         if not np.all(np.isfinite(paths)) or np.any(paths <= 0.0):
             raise RuntimeError("O3 generated non-finite or non-positive price paths.")
         return paths
@@ -845,8 +1207,10 @@ class O3DiffusionModel(BaseV2Model):
         eta: float | None = None,
         guidance_scale: float | None = None,
         seed: int | None = None,
+        run_times: Sequence[pd.Timestamp] | None = None,
+        skip_validate: bool = False,
     ) -> tuple[list[np.ndarray], pd.DataFrame]:
-        """Batched DDIM sampling across homogenous-horizon assets at `run_time` (bit-identical to single calls)."""
+        """Batched DDIM sampling across homogenous-horizon assets (bit-identical to single calls)."""
         rt = _to_utc_ts(run_time)
         is_live = str(fold_id).lower() == "live"
         tt = (
@@ -857,6 +1221,9 @@ class O3DiffusionModel(BaseV2Model):
         bsz = int(arrs["batch_size"])
         if bsz == 0:
             return [], pd.DataFrame(columns=list(SCORES_COLUMNS))
+        item_rts = [_to_utc_ts(t) for t in run_times] if run_times is not None else [rt] * bsz
+        if len(item_rts) != bsz:
+            raise ValueError(f"run_times length ({len(item_rts)}) != batch_size ({bsz}).")
 
         diff_cfg = self.config["diffusion"]
         m_paths = int(n_paths if n_paths is not None else diff_cfg.get("default_n_paths", 100))
@@ -964,7 +1331,11 @@ class O3DiffusionModel(BaseV2Model):
                 x = x * lm_t
 
         z_all = x.detach().cpu().numpy().reshape(bsz, m_paths, 2, horizon_steps)
-        max_abs_ret = float(self.config["inputs"].get("max_abs_step_log_return", 0.35))
+        inp_cfg = self.config["inputs"]
+        max_abs_ret = float(inp_cfg.get("max_abs_step_log_return", 0.35))
+        h_mult = float(inp_cfg.get("horizon_vol_bound_mult", 4.5))
+        min_cb = float(inp_cfg.get("min_cum_log_ret_bound", 0.35))
+        max_cb = float(inp_cfg.get("max_cum_log_ret_bound", 2.2))
         paths_out: list[np.ndarray] = []
         rows: list[dict[str, Any]] = []
         for b in range(bsz):
@@ -972,24 +1343,35 @@ class O3DiffusionModel(BaseV2Model):
             p0 = float(arrs["anchor_price"][b])
             if not math.isfinite(p0) or p0 <= 0.0:
                 p0 = 1.0
+            step_vol_b = float(arrs["step_vol_scales"][b])
             step_rets = scaler.denormalize_trajectory(
                 z_all[b],
                 overnight_mask=ov_mask_np,
                 is_crypto=is_crypto,
-                step_vol_scale=float(arrs["step_vol_scales"][b]),
+                step_vol_scale=step_vol_b,
                 max_abs_log_ret=max_abs_ret,
             )
-            cum_log_ret = np.clip(np.cumsum(step_rets, axis=-1), -10.0, 10.0)
-            p_b = (p0 * np.exp(cum_log_ret)).astype(np.float64)
+            p_b = _postprocess_o3_step_returns_to_paths(
+                step_rets,
+                anchor_price=p0,
+                is_crypto=is_crypto,
+                step_vol_scale=step_vol_b,
+                scaler=scaler,
+                max_abs_log_ret=max_abs_ret,
+                horizon_vol_mult=h_mult,
+                min_cum_bound=min_cb,
+                max_cum_bound=max_cb,
+            )
             paths_out.append(p_b)
             term_ret = (p_b[:, -1] / p0) - 1.0
             p10, p50, p90 = np.percentile(term_ret, [10.0, 50.0, 90.0])
             pvol = float(np.std(term_ret, ddof=0))
             mflag = int(arrs["candles_missing"][b] >= 0.5)
+            rt_b = item_rts[b]
             for out_name, val in zip(self.spec.output_names, (float(p10), float(p50), float(p90), pvol)):
                 rows.append(
                     {
-                        "run_time": rt,
+                        "run_time": rt_b,
                         "model_id": self.model_id,
                         "output_name": out_name,
                         "asset_id": aid,
@@ -1002,7 +1384,8 @@ class O3DiffusionModel(BaseV2Model):
         df = pd.DataFrame(rows, columns=list(SCORES_COLUMNS))
         df = coerce_utc_timestamps(df, ("run_time", "trained_through"))
         df["missing_flag"] = df["missing_flag"].astype("int8")
-        validate_scores(df, enforce_oof_gap=True, allow_live=is_live)
+        if not skip_validate:
+            validate_scores(df, enforce_oof_gap=True, allow_live=is_live)
         return paths_out, df
 
     def predict(
@@ -1058,7 +1441,7 @@ class O3DiffusionModel(BaseV2Model):
         model.denoiser.to("cpu")
         model.denoiser.eval()
         if meta.get("scaler") is not None:
-            model.scaler = O3ScalerState.from_dict(meta["scaler"])
+            model.scaler = CalibratedO3ScalerState.from_dict(meta["scaler"])
         if meta.get("trained_through") is not None:
             model.trained_through = _to_utc_ts(meta["trained_through"])
         return model

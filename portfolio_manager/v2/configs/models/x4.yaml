@@ -29,8 +29,8 @@ inputs:
   monthly_lags: 6
   quarterly_lags: 4
   daily_step_days: 1
-  monthly_step_days: 21
-  quarterly_step_days: 63
+  monthly_step_days: 30
+  quarterly_step_days: 91
   cryptos:
     - BTC/USD
     - ETH/USD
@@ -69,9 +69,10 @@ inputs:
 
 architecture:
   almon_clamp: 20.0
-  almon_l2: 0.001
-  shared_l2: 0.001
-  econ_l2: 0.01
+  almon_l2: 0.05
+  shared_l2: 0.5
+  econ_l2: 5.0
+  econ_bias_l2: 0.1
 
 tiny:
   daily_lags: 10
@@ -79,13 +80,20 @@ tiny:
   quarterly_lags: 2
   almon_clamp: 20.0
   almon_l2: 0.0001
-  shared_l2: 0.0001
-  econ_l2: 0.001
+  shared_l2: 0.00001
+  econ_l2: 0.00005
+  econ_bias_l2: 0.0
 
 training:
-  lr: 0.03
+  loss: huber
+  huber_delta: 2.0
+  residual_clip: 8.0
+  inner_val_frac: 0.20
+  inner_purge_days: 95
+  patience: 25
+  lr: 0.02
   weight_decay: 0.0
-  max_epochs: 300
+  max_epochs: 250
   grad_clip_norm: 2.0
   seed: 42
   scaler_clip: 10.0

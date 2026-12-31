@@ -34,6 +34,9 @@ inputs:
   max_abs_step_log_return: 0.35
   min_step_vol_floor: 0.0001
   scaler_clip: 10.0
+  horizon_vol_bound_mult: 4.5
+  min_cum_log_ret_bound: 0.35
+  max_cum_log_ret_bound: 2.2
 
 diffusion:
   num_train_timesteps: 200
@@ -92,8 +95,15 @@ garch_baseline:
 training:
   lr: 0.0003
   weight_decay: 0.0001
-  batch_size: 32
-  max_epochs: 120
+  batch_size: 64
+  max_epochs: 60
+  early_stop_patience: 8
+  early_stop_min_delta: 0.0005
+  max_train_trajectories: 6144
+  calibration_tail_frac: 0.15
+  calibration_max_samples: 256
+  calibration_ddim_steps: 20
+  calibration_n_paths: 64
   grad_clip_norm: 1.0
   seed: 42
   min_train_years: 3

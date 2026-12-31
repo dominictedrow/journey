@@ -31,6 +31,7 @@ Stage 1 (`N1` on `cuda:0` and `P1, X1, X2` on `cuda:1`) finishes and is audited:
      verifying OOF purge gaps, schema invariants, scorecard generation, and checkpoint reloads.
 """
 
+# ruff: noqa: E402
 from __future__ import annotations
 
 import argparse
@@ -39,11 +40,42 @@ import json
 import math
 import os
 import re
+import sys
 import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
+
+_V2_ROOT = str(Path(__file__).resolve().parents[2])
+if _V2_ROOT not in sys.path:
+    sys.path.insert(0, _V2_ROOT)
+
+
+def _pre_pin_cuda_from_argv(argv: Sequence[str] | None = None) -> None:
+    """Pin CUDA_VISIBLE_DEVICES from --cuda-device / --smoke-fake before importing torch."""
+    if os.environ.get("CUDA_VISIBLE_DEVICES") is not None:
+        return
+    args = list(sys.argv[1:] if argv is None else argv)
+    if "--smoke-fake" in args:
+        os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+        return
+    for idx, tok in enumerate(args):
+        val: str | None = None
+        if tok == "--cuda-device" and idx + 1 < len(args):
+            val = str(args[idx + 1]).strip()
+        elif tok.startswith("--cuda-device="):
+            val = tok.split("=", 1)[1].strip()
+        if val is not None:
+            if val.lower() in ("cpu", "-1", ""):
+                os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+            elif val.isdigit():
+                os.environ["CUDA_VISIBLE_DEVICES"] = val
+            return
+
+
+if __name__ == "__main__":
+    _pre_pin_cuda_from_argv()
 
 import duckdb
 import numpy as np
@@ -89,12 +121,17 @@ from src.models.n3_n6.dataset import (
     filter_market_articles,
     get_flat_macro_fields,
     pack_sample_for_llm,
+    resolve_decider_threshold,
     resolve_model_assets,
 )
 from src.models.n3_n6.model import (
     NewsTaskAdapterHead,
     _BaseNewsLoRAModel,
+    _fit_causal_inner_val_shrinkage,
+    _fit_target_scaler_and_winsorize,
+    _masked_huber_loss,
     _masked_mse_loss,
+    _split_purged_inner_train_val,
     build_shared_n3_n6_models,
     load_n3_n6_config,
     load_shared_n3_n6,
@@ -124,9 +161,68 @@ from src.paths import DATA_CLEAN_DIR, DATA_DIR, DATA_LABELS_DIR, FAKE_DATA_DIR, 
 
 SEALED_START_UTC = "2026-06-28T00:00:00Z"
 N3_N6_IDS: tuple[str, ...] = ("N3", "N4", "N5", "N6")
+NEWS_LANE_MODELS: tuple[str, ...] = ("N2", "N3", "N4", "N5", "N6")
+TRACKERS_MACRO_LANE_MODELS: tuple[str, ...] = ("P2", "P3", "P4", "P5", "X3", "X4")
 SEALED_START_TS = pd.Timestamp(SEALED_START_UTC)
 DATASET_UPPER_BOUND_TS = pd.Timestamp("2026-12-28T00:00:00Z")
 PRETRAIN_CUTOFF_TS = pd.Timestamp("2024-12-31T23:59:59Z")
+
+
+def _parse_lane_models(
+    models_arg: str | Sequence[str] | None,
+    lane_models: Sequence[str],
+    *,
+    allow_other_lane: bool = False,
+) -> tuple[set[str], bool]:
+    """Parse optional comma-separated `--models` argument for a specific execution lane."""
+    lane_set = {str(m).upper() for m in lane_models}
+    if models_arg is None:
+        return set(lane_set), False
+    if isinstance(models_arg, str):
+        tokens = [tok.strip().upper() for tok in models_arg.split(",") if tok.strip()]
+    else:
+        tokens = [str(tok).strip().upper() for tok in models_arg if str(tok).strip()]
+    if not tokens:
+        return set(lane_set), False
+    all_valid = set(NEWS_LANE_MODELS) | set(TRACKERS_MACRO_LANE_MODELS)
+    valid_pool = all_valid if allow_other_lane else lane_set
+    unknown = sorted(set(tokens) - valid_pool)
+    if unknown:
+        raise ValueError(
+            f"Unsupported model ID(s) {unknown} for lane models {list(lane_models)}."
+        )
+    return set(tokens) & lane_set, True
+
+
+def _resolve_lane_device(
+    lane: str,
+    *,
+    device_arg: str | None = None,
+    cuda_device_arg: str | None = None,
+) -> str:
+    """Resolve PyTorch device respecting `--device`, `--cuda-device`, and `CUDA_VISIBLE_DEVICES`."""
+    env_cvd = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if env_cvd is not None and env_cvd.strip() in ("", "-1"):
+        return "cpu"
+
+    if device_arg is not None and str(device_arg).strip():
+        raw = str(device_arg).strip()
+    elif cuda_device_arg is not None and str(cuda_device_arg).strip():
+        cd = str(cuda_device_arg).strip()
+        if cd.lower() in ("cpu", "-1"):
+            return "cpu"
+        raw = cd if cd.lower().startswith("cuda") else f"cuda:{cd}"
+    else:
+        raw = "cuda:0" if lane == "news" else "cuda:1"
+
+    if raw.lower().startswith("cuda"):
+        if env_cvd is not None:
+            vis_cards = [tok.strip() for tok in env_cvd.split(",") if tok.strip() and tok.strip() != "-1"]
+            if len(vis_cards) == 1:
+                return "cuda:0"
+        if torch.cuda.is_available() and torch.cuda.device_count() == 1:
+            return "cuda:0"
+    return raw
 
 
 # ---------------------------------------------------------------------------
@@ -1391,46 +1487,16 @@ def _fit_n3_n6_minibatched(
     y_np = np.nan_to_num(y_np, nan=0.0, posinf=0.0, neginf=0.0)
 
     t_cfg = model.config.get("smoke_training" if smoke else "training", {})
-    lr = float(t_cfg.get("lr", 0.015 if smoke else 1e-4))
+    lr = float(t_cfg.get("lr", 0.015 if smoke else 1.5e-4))
     weight_decay = float(t_cfg.get("weight_decay", 0.0 if smoke else 0.05))
     batch_size = max(1, int(t_cfg.get("batch_size", 16 if smoke else 2)))
     grad_accum = max(1, int(t_cfg.get("grad_accum_steps", 1 if smoke else 2)))
-    max_epochs = int(t_cfg.get("max_epochs", 1 if smoke else 1))
+    max_epochs = int(t_cfg.get("max_epochs", 1 if smoke else 2))
     max_train_samples = int(t_cfg.get("max_train_samples", 0))
     grad_clip = float(t_cfg.get("grad_clip_norm", 1.0))
     seed = int(t_cfg.get("seed", 42))
 
-    if not smoke and max_train_samples > 0 and n_samples > max_train_samples:
-        samples = samples[-max_train_samples:]
-        y_np = y_np[-max_train_samples:]
-        m_np = m_np[-max_train_samples:]
-        n_samples = len(samples)
-
     torch.manual_seed(seed)
-    arrs_cpu = collate_packed_samples(samples)
-    model._fit_macro_scaler(arrs_cpu["macro_vec"], arrs_cpu["macro_missing"])
-
-    # Initialize head bias toward causal training target mean so small-scale targets (e.g. N5 ~0.03)
-    # start calibrated without variance overshoot.
-    if not smoke:
-        with torch.no_grad():
-            obs_counts = np.maximum(m_np.sum(axis=0), 1.0)
-            y_mean = (y_np * m_np).sum(axis=0) / obs_counts
-            last_linear = model.head.head[-1]
-            if isinstance(last_linear, nn.Linear):
-                last_linear.weight.mul_(0.1)
-                if last_linear.bias is not None:
-                    last_linear.bias.copy_(
-                        torch.as_tensor(y_mean, dtype=last_linear.bias.dtype, device=last_linear.bias.device)
-                    )
-            model.head.learned_missing_value.copy_(
-                torch.as_tensor(
-                    y_mean,
-                    dtype=model.head.learned_missing_value.dtype,
-                    device=model.head.learned_missing_value.device,
-                )
-            )
-
     adapter_params = list(model.backbone.get_adapter_parameters(model.adapter_name))
     if model.backbone_cfg.mode == "tiny_cpu":
         model.backbone.to(torch_dev)
@@ -1441,49 +1507,178 @@ def _fit_n3_n6_minibatched(
     model.head.to(exec_dev)
     model.backbone.activate_adapter(model.adapter_name)
 
+    if smoke:
+        arrs_cpu = collate_packed_samples(samples)
+        model._fit_macro_scaler(arrs_cpu["macro_vec"], arrs_cpu["macro_missing"])
+        trainable_params = adapter_params + list(model.head.parameters())
+        optimizer = torch.optim.AdamW(trainable_params, lr=lr, weight_decay=weight_decay)
+
+        def _eval_smoke_loss() -> float:
+            model.backbone.eval()
+            model.head.eval()
+            sq_sum = 0.0
+            obs_sum = 0.0
+            with torch.no_grad():
+                for start in range(0, n_samples, batch_size):
+                    end = min(n_samples, start + batch_size)
+                    sl = slice(start, end)
+                    sub = _slice_n36_minibatch(arrs_cpu, sl, exec_dev)
+                    yb = torch.from_numpy(y_np[sl]).to(exec_dev)
+                    mb = torch.from_numpy(m_np[sl]).to(exec_dev)
+                    preds = model._forward_batch(sub)
+                    diff_sq = ((preds.to(torch.float32) - yb) ** 2) * mb
+                    sq_sum += float(diff_sq.sum().item())
+                    obs_sum += float(mb.sum().item())
+            return sq_sum / max(obs_sum, 1.0)
+
+        initial_loss = _eval_smoke_loss()
+        model.backbone.train()
+        model.head.train()
+        gen = torch.Generator(device="cpu").manual_seed(seed)
+        final_batch_loss = initial_loss
+        optimizer.zero_grad(set_to_none=True)
+        for _ in range(max_epochs):
+            perm = torch.randperm(n_samples, generator=gen).numpy()
+            n_steps = math.ceil(n_samples / batch_size)
+            for step_idx, start in enumerate(range(0, n_samples, batch_size)):
+                idx = perm[start : start + batch_size]
+                sub = _slice_n36_minibatch(arrs_cpu, idx, exec_dev)
+                yb = torch.from_numpy(y_np[idx]).to(exec_dev)
+                mb = torch.from_numpy(m_np[idx]).to(exec_dev)
+                preds = model._forward_batch(sub)
+                raw_loss = _masked_mse_loss(preds.to(torch.float32), yb, mb)
+                final_batch_loss = float(raw_loss.item())
+                (raw_loss / float(grad_accum)).backward()
+                is_step = ((step_idx + 1) % grad_accum == 0) or ((step_idx + 1) == n_steps)
+                if is_step:
+                    if grad_clip > 0.0:
+                        nn.utils.clip_grad_norm_(trainable_params, max_norm=grad_clip)
+                    optimizer.step()
+                    optimizer.zero_grad(set_to_none=True)
+
+        final_loss = _eval_smoke_loss()
+        if dataset.get("trained_through") is not None:
+            model.trained_through = _to_utc_ts(dataset["trained_through"])
+        mse_red = (initial_loss - final_loss) / max(initial_loss, 1e-12)
+        return {
+            "initial_loss": float(initial_loss),
+            "final_loss": float(final_loss),
+            "final_batch_loss": float(final_batch_loss),
+            "mse_reduction_frac": float(mse_red),
+            "epochs": float(max_epochs),
+            "n_samples": float(n_samples),
+            "n_observed_targets": float(m_np.sum()),
+            "n_trainable_params": float(model.count_trainable_parameters()),
+        }
+
+    # Real training: chronological purged inner_train / inner_val split, standardized Huber loss,
+    # best-epoch raw-unit RMSE checkpointing, and per-output causal linear shrinkage.
+    huber_delta = float(t_cfg.get("huber_delta", 1.0))
+    winsor_z = float(t_cfg.get("target_winsor_z", 4.0))
+    ridge_l2 = float(t_cfg.get("shrinkage_ridge_l2", 0.50))
+    eval_bs = max(1, int(t_cfg.get("eval_batch_size", 8)))
+    prior_w = 0.35 if n_out == 1 else 0.0
+
+    inner_tr_idx, inner_va_idx = _split_purged_inner_train_val(
+        samples,
+        m_np,
+        run_times=dataset.get("run_times"),
+        label_end_times=dataset.get("label_end_times"),
+        inner_train_frac=float(t_cfg.get("inner_train_frac", 0.82)),
+        inner_val_frac=float(t_cfg.get("inner_val_frac", 0.15)),
+        min_active_rows=int(t_cfg.get("inner_val_min_active_rows", 80)),
+        purge_trading_days=int(t_cfg.get("inner_purge_trading_days", 10)),
+        purge_calendar_days=int(t_cfg.get("inner_purge_calendar_days", 14)),
+    )
+
+    arrs_tr_all = collate_packed_samples([samples[int(i)] for i in inner_tr_idx])
+    model._fit_macro_scaler(arrs_tr_all["macro_vec"], arrs_tr_all["macro_missing"])
+    t_mean, t_std, y_tr_all_norm = _fit_target_scaler_and_winsorize(
+        y_np[inner_tr_idx],
+        m_np[inner_tr_idx],
+        winsor_z=winsor_z,
+    )
+    model.head.set_target_scaler(t_mean, t_std)
+    model.head.set_output_shrinkage(np.ones(n_out, dtype=np.float32), np.zeros(n_out, dtype=np.float32))
+    with torch.no_grad():
+        last_linear = model.head.head[-1]
+        if isinstance(last_linear, nn.Linear):
+            last_linear.weight.mul_(0.1)
+            if last_linear.bias is not None:
+                last_linear.bias.zero_()
+        model.head.learned_missing_value.copy_(
+            torch.as_tensor(
+                prior_w * t_mean,
+                dtype=model.head.learned_missing_value.dtype,
+                device=model.head.learned_missing_value.device,
+            )
+        )
+
+    if max_train_samples > 0 and len(inner_tr_idx) > max_train_samples:
+        sgd_idx = inner_tr_idx[-max_train_samples:]
+        y_sgd_norm = y_tr_all_norm[-max_train_samples:]
+    else:
+        sgd_idx = inner_tr_idx
+        y_sgd_norm = y_tr_all_norm
+
+    n_sgd = len(sgd_idx)
+    arrs_sgd = collate_packed_samples([samples[int(i)] for i in sgd_idx])
+    m_sgd = m_np[sgd_idx]
+
+    has_val = len(inner_va_idx) > 0
+    arrs_val: dict[str, np.ndarray] | None = None
+    y_va_raw = np.empty((0, n_out), dtype=np.float32)
+    m_va = np.empty((0, n_out), dtype=np.float32)
+    if has_val:
+        arrs_val = collate_packed_samples([samples[int(i)] for i in inner_va_idx])
+        y_va_raw = y_np[inner_va_idx]
+        m_va = m_np[inner_va_idx]
+
+    def _eval_inner_val_raw() -> tuple[np.ndarray, float]:
+        assert arrs_val is not None
+        model.backbone.eval()
+        model.head.eval()
+        n_v = len(inner_va_idx)
+        preds_chunks: list[np.ndarray] = []
+        with torch.inference_mode():
+            for st in range(0, n_v, eval_bs):
+                en = min(n_v, st + eval_bs)
+                sub_v = _slice_n36_minibatch(arrs_val, slice(st, en), exec_dev)
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
+                    out_v = model._forward_batch(sub_v, normalized=False)
+                preds_chunks.append(out_v.to(torch.float32).detach().cpu().numpy())
+        u_np = np.concatenate(preds_chunks, axis=0).reshape(n_v, n_out)
+        sq = ((u_np - y_va_raw) ** 2) * m_va
+        rmse_v = float(math.sqrt(float(sq.sum()) / max(float(m_va.sum()), 1.0)))
+        return u_np, rmse_v
+
     trainable_params = adapter_params + list(model.head.parameters())
     optimizer = torch.optim.AdamW(trainable_params, lr=lr, weight_decay=weight_decay)
 
-    def _eval_streamed_loss() -> float:
-        model.backbone.eval()
-        model.head.eval()
-        sq_sum = 0.0
-        obs_sum = 0.0
-        with torch.no_grad():
-            for start in range(0, n_samples, batch_size):
-                end = min(n_samples, start + batch_size)
-                sl = slice(start, end)
-                sub = _slice_n36_minibatch(arrs_cpu, sl, exec_dev)
-                yb = torch.from_numpy(y_np[sl]).to(exec_dev)
-                mb = torch.from_numpy(m_np[sl]).to(exec_dev)
-                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
-                    preds = model._forward_batch(sub)
-                diff_sq = ((preds.to(torch.float32) - yb) ** 2) * mb
-                sq_sum += float(diff_sq.sum().item())
-                obs_sum += float(mb.sum().item())
-        return sq_sum / max(obs_sum, 1.0)
-
-    initial_loss = _eval_streamed_loss() if smoke else float("nan")
-
-    model.backbone.train()
-    model.head.train()
     gen = torch.Generator(device="cpu").manual_seed(seed)
-    final_batch_loss = initial_loss
     batch_losses: list[float] = []
-    optimizer.zero_grad(set_to_none=True)
+    final_batch_loss = 0.0
+    best_val_rmse = float("inf")
+    best_epoch = max_epochs
+    best_adapter_state: dict[str, torch.Tensor] | None = None
+    best_head_state: dict[str, torch.Tensor] | None = None
+    best_u_val: np.ndarray | None = None
 
-    for _ in range(max_epochs):
-        perm = torch.randperm(n_samples, generator=gen).numpy()
-        n_steps = math.ceil(n_samples / batch_size)
-        for step_idx, start in enumerate(range(0, n_samples, batch_size)):
+    for ep in range(max_epochs):
+        model.backbone.train()
+        model.head.train()
+        optimizer.zero_grad(set_to_none=True)
+        perm = torch.randperm(n_sgd, generator=gen).numpy()
+        n_steps = math.ceil(n_sgd / batch_size)
+        for step_idx, start in enumerate(range(0, n_sgd, batch_size)):
             idx = perm[start : start + batch_size]
-            sub = _slice_n36_minibatch(arrs_cpu, idx, exec_dev)
-            yb = torch.from_numpy(y_np[idx]).to(exec_dev)
-            mb = torch.from_numpy(m_np[idx]).to(exec_dev)
+            sub = _slice_n36_minibatch(arrs_sgd, idx, exec_dev)
+            yb_norm = torch.from_numpy(y_sgd_norm[idx]).to(exec_dev)
+            mb = torch.from_numpy(m_sgd[idx]).to(exec_dev)
 
             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
-                preds = model._forward_batch(sub)
-            raw_loss = _masked_mse_loss(preds.to(torch.float32), yb, mb)
+                preds_norm = model._forward_batch(sub, normalized=True)
+            raw_loss = _masked_huber_loss(preds_norm.to(torch.float32), yb_norm, mb, delta=huber_delta)
             final_batch_loss = float(raw_loss.item())
             batch_losses.append(final_batch_loss)
             (raw_loss / float(grad_accum)).backward()
@@ -1495,15 +1690,42 @@ def _fit_n3_n6_minibatched(
                 optimizer.step()
                 optimizer.zero_grad(set_to_none=True)
 
-    if smoke:
-        final_loss = _eval_streamed_loss()
-    else:
-        head_k = min(8, len(batch_losses))
-        tail_k = min(16, len(batch_losses))
-        initial_loss = float(np.mean(batch_losses[:head_k])) if head_k > 0 else 0.0
-        final_loss = float(np.mean(batch_losses[-tail_k:])) if tail_k > 0 else initial_loss
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        if has_val:
+            u_val_np, val_rmse = _eval_inner_val_raw()
+            if val_rmse < best_val_rmse:
+                best_val_rmse = val_rmse
+                best_epoch = ep + 1
+                best_adapter_state = model.backbone.get_adapter_state_dict(model.adapter_name)
+                best_head_state = {k: v.detach().cpu().clone() for k, v in model.head.state_dict().items()}
+                best_u_val = u_val_np
+
+    if has_val and best_adapter_state is not None and best_head_state is not None and best_u_val is not None:
+        model.backbone.load_adapter_state_dict(model.adapter_name, best_adapter_state)
+        model.head.load_state_dict(best_head_state)
+        model.head.to(exec_dev)
+        alpha_vec, bias_vec = _fit_causal_inner_val_shrinkage(
+            best_u_val,
+            y_va_raw,
+            m_va,
+            target_mean=t_mean,
+            target_std=t_std,
+            ridge_l2=ridge_l2,
+            prior_mean_weight=prior_w,
+        )
+        model.head.set_output_shrinkage(alpha_vec, bias_vec)
+    elif len(inner_tr_idx) >= 40:
+        a_def = np.full((n_out,), 0.25, dtype=np.float32)
+        b_def = (prior_w * t_mean * (1.0 - a_def)).astype(np.float32)
+        model.head.set_output_shrinkage(a_def, b_def)
+
+    model.backbone.eval()
+    model.head.eval()
+    head_k = min(8, len(batch_losses))
+    tail_k = min(16, len(batch_losses))
+    initial_loss = float(np.mean(batch_losses[:head_k])) if head_k > 0 else 0.0
+    final_loss = float(np.mean(batch_losses[-tail_k:])) if tail_k > 0 else initial_loss
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
     if dataset.get("trained_through") is not None:
         model.trained_through = _to_utc_ts(dataset["trained_through"])
 
@@ -1512,10 +1734,15 @@ def _fit_n3_n6_minibatched(
         "initial_loss": float(initial_loss),
         "final_loss": float(final_loss),
         "final_batch_loss": float(final_batch_loss),
+        "inner_val_rmse": float(best_val_rmse) if math.isfinite(best_val_rmse) else float("nan"),
+        "best_epoch": float(best_epoch),
+        "mean_output_alpha": float(model.head.output_alpha.detach().cpu().mean().item()),
         "mse_reduction_frac": float(mse_red),
         "epochs": float(max_epochs),
-        "n_samples": float(n_samples),
-        "n_observed_targets": float(m_np.sum()),
+        "n_samples": float(n_sgd),
+        "n_inner_train_total": float(len(inner_tr_idx)),
+        "n_inner_val_samples": float(len(inner_va_idx)),
+        "n_observed_targets": float(m_sgd.sum()),
         "n_trainable_params": float(model.count_trainable_parameters()),
     }
 
@@ -1681,7 +1908,7 @@ def _prepack_n3_n6_market_stream(
     min_art_toks = max(2, int(inp.get("min_article_tokens", 8)))
     max_articles = max(1, int(inp.get("max_articles", 12)))
     vocab_size = int(arch.get("vocab_size", 1024))
-    threshold = float(eff_cfg.get("decider_threshold", 0.50))
+    threshold = resolve_decider_threshold(eff_cfg, market)
 
     rts = sorted({_to_utc_ts(t) for t in run_times})
     macro_by_rt = _precompute_macro_states_batch(
@@ -2046,24 +2273,38 @@ def run_news_lane(
     tiny: bool = False,
     is_fake: bool = False,
     min_train_years: int = 3,
+    selected_models: str | Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Execute Stage 2 News lane (`N2 -> N3, N4, N5, N6` + LLM redaction memorization audit)."""
     t0 = time.perf_counter()
     if not is_fake:
         require_data_gate(gate_path=gate_path)
     eff_device = "cpu" if is_fake else enforce_cpu_when_locked(device)
+    sel_models, explicit_sel = _parse_lane_models(selected_models, NEWS_LANE_MODELS)
 
     oof_dir.mkdir(parents=True, exist_ok=True)
     baselines_dir.mkdir(parents=True, exist_ok=True)
     models_dir.mkdir(parents=True, exist_ok=True)
     reports_dir.mkdir(parents=True, exist_ok=True)
 
+    prior_news_json: dict[str, Any] = {}
+    prior_json_path = reports_dir / "W3_stage2_news.json"
+    if not is_fake and prior_json_path.is_file():
+        try:
+            prior_news_json = json.loads(prior_json_path.read_text(encoding="utf-8"))
+        except Exception:
+            prior_news_json = {}
+
     articles_path = clean_dir / "articles.parquet"
     series_path = clean_dir / ("series.parquet" if is_fake else "series_core.parquet")
     if not series_path.is_file():
         series_path = clean_dir / "series.parquet"
 
-    print(f"[News Lane] Loading strictly pre-sealed articles, macro series, and labels (< {SEALED_START_UTC})...", flush=True)
+    print(
+        f"[News Lane] Loading strictly pre-sealed articles, macro series, and labels (< {SEALED_START_UTC}) "
+        f"for models={sorted(sel_models)} on device={eff_device}...",
+        flush=True,
+    )
     articles_df = load_presealed_articles(articles_path, is_fake=is_fake)
     n36_cfg = load_n3_n6_config(tiny=tiny or is_fake)
     if is_fake:
@@ -2079,10 +2320,10 @@ def run_news_lane(
         tr_sec["batch_size"] = 2
         tr_sec["grad_accum_steps"] = 2
         tr_sec["eval_batch_size"] = 8
-        tr_sec["max_epochs"] = 1
-        tr_sec["max_train_samples"] = 96
-        tr_sec["lr"] = 0.00015
-        tr_sec["weight_decay"] = 0.05
+        tr_sec["max_epochs"] = int(tr_sec.get("max_epochs", 2))
+        tr_sec["max_train_samples"] = int(tr_sec.get("max_train_samples", 192))
+        tr_sec["lr"] = float(tr_sec.get("lr", 0.00015))
+        tr_sec["weight_decay"] = float(tr_sec.get("weight_decay", 0.05))
 
     macro_fields = list(get_flat_macro_fields(n36_cfg))
     series_df = load_presealed_series(series_path, is_fake=is_fake, fields=macro_fields)
@@ -2157,10 +2398,11 @@ def run_news_lane(
         int(((n2_rt_ser >= f.val_start) & (n2_rt_ser <= f.val_end)).sum()) for f in n2_folds
     )
 
+    force_retrain_n2 = bool(explicit_sel and ("N2" in sel_models))
+    allow_reuse_n2 = (not is_fake) and (not force_retrain_n2) and ((not tiny) or ("N2" not in sel_models))
     reused_n2 = False
     if (
-        (not is_fake)
-        and (not tiny)
+        allow_reuse_n2
         and n2_oof_path.is_file()
         and (n2_ckpt_dir / "weights.pt").is_file()
         and n2_base_path.is_file()
@@ -2372,6 +2614,34 @@ def run_news_lane(
     # -------------------------
     # Step 2: Shared N3, N4, N5, N6 + LLM Redaction Check
     # -------------------------
+    selected_n36 = [m for m in N3_N6_IDS if m in sel_models]
+    prior_models_rep = dict(prior_news_json.get("models", {})) if isinstance(prior_news_json.get("models"), Mapping) else {}
+    prior_mem_audit = dict(prior_news_json.get("memorization_audit", {})) if isinstance(prior_news_json.get("memorization_audit"), Mapping) else {}
+
+    if not selected_n36:
+        preserved_n36 = {mid: prior_models_rep[mid] for mid in N3_N6_IDS if mid in prior_models_rep}
+        elapsed = time.perf_counter() - t0
+        report_payload = _json_ready(
+            {
+                "stage": "W3_stage2_news",
+                "lane": "news",
+                "sealed_start_utc": SEALED_START_UTC,
+                "usable_end_utc": usable_end.isoformat(),
+                "device": eff_device,
+                "is_fake": is_fake,
+                "selected_models": sorted(sel_models),
+                "elapsed_sec": round(elapsed, 3),
+                "models": {"N2": n2_eval, **preserved_n36},
+                "memorization_audit": prior_mem_audit,
+            }
+        )
+        json_path = reports_dir / "W3_stage2_news.json"
+        md_path = reports_dir / "W3_stage2_news.md"
+        json_path.write_text(json.dumps(report_payload, indent=2), encoding="utf-8")
+        md_path.write_text(_render_news_markdown(report_payload), encoding="utf-8")
+        print(f"[News Lane] Complete (N2-only) in {elapsed:.1f}s. Reports written to {md_path} & {json_path}.", flush=True)
+        return report_payload
+
     n2_for_n36, n2_src = resolve_upstream_oof_table(
         "N2",
         oof_dir=oof_dir,
@@ -2383,14 +2653,26 @@ def run_news_lane(
     )
     _ = aggregate_scores([oof_dir / "N1_oof.parquet", n2_oof_path], enforce_oof_gap=True, allow_live=False)
 
-    print("[News Lane] Loading shared 4-bit NF4 Qwen/Qwen3-8B + 4 LoRA adapters onto GPU 0...", flush=True)
-    n36_dev_map: Any = "auto" if (tiny or is_fake) else {"": 0}
+    if tiny or is_fake or not eff_device.lower().startswith("cuda"):
+        n36_dev_map: Any = "auto"
+    else:
+        dev_idx = int(eff_device.split(":")[1]) if ":" in eff_device else 0
+        n36_dev_map = {"": dev_idx}
+    print(f"[News Lane] Loading shared 4-bit NF4 Qwen/Qwen3-8B + 4 LoRA adapters onto {eff_device}...", flush=True)
     shared_models = build_shared_n3_n6_models(
         n36_cfg,
         gate_path=None if is_fake else gate_path,
         device_map=n36_dev_map,
     )
     init_adapter_snaps = _snapshot_initial_adapter_states(shared_models)
+    existing_adapters_dir = models_dir / "n3_n6" / "adapters"
+    for mid in N3_N6_IDS:
+        if mid not in selected_n36 and (existing_adapters_dir / f"{mid}.pt").is_file():
+            try:
+                saved_payload = torch.load(existing_adapters_dir / f"{mid}.pt", map_location="cpu", weights_only=True)
+                shared_models[mid].load_adapter_payload(saved_payload)
+            except Exception:
+                pass
     shared_tokenizer = shared_models["N3"].get_tokenizer()
 
     # Market-specific run_time grids matching Stage 0 baselines (`SPY` for N3/N5, `BTC/USD` for N4/N6)
@@ -2444,62 +2726,84 @@ def run_news_lane(
         "N6": cr_folds,
     }
 
-    need_lex_gen = any(is_fake or (not (baselines_dir / f"{m}_baseline_oof.parquet").is_file()) for m in N3_N6_IDS)
+    # Always score LexiconSentimentBaseline under the identical N2_oof switch, market-specific
+    # decider_threshold (0.50 equities / 0.35 crypto), and filter_market_articles stream!
+    need_lex_gen = True
+    need_eq_stream = any(m in selected_n36 for m in ("N3", "N5"))
+    need_cr_stream = any(m in selected_n36 for m in ("N4", "N6"))
     print("[News Lane] Filtering market article streams and pre-packing N3..N6 LLM contexts...", flush=True)
     t_pack0 = time.perf_counter()
     eq_articles_df = filter_market_articles(articles_df, market="equities", config=n36_cfg)
     cr_articles_df = filter_market_articles(articles_df, market="crypto", config=n36_cfg)
 
-    eq_stream_df = _prepack_n3_n6_market_stream(
-        "equities",
-        run_times=eq_rts,
-        market_articles_df=eq_articles_df,
-        series_df=series_df,
-        n1_scores_df=n1_oof,
-        n2_scores_df=n2_for_n36,
-        config=n36_cfg,
-        tokenizer=shared_tokenizer,
-        redact_prompt_dates_and_symbols=False,
-        need_baseline_windows=need_lex_gen,
+    eq_stream_df = (
+        _prepack_n3_n6_market_stream(
+            "equities",
+            run_times=eq_rts,
+            market_articles_df=eq_articles_df,
+            series_df=series_df,
+            n1_scores_df=n1_oof,
+            n2_scores_df=n2_for_n36,
+            config=n36_cfg,
+            tokenizer=shared_tokenizer,
+            redact_prompt_dates_and_symbols=False,
+            need_baseline_windows=need_lex_gen,
+        )
+        if need_eq_stream
+        else pd.DataFrame()
     )
-    cr_stream_df = _prepack_n3_n6_market_stream(
-        "crypto",
-        run_times=cr_rts,
-        market_articles_df=cr_articles_df,
-        series_df=series_df,
-        n1_scores_df=n1_oof,
-        n2_scores_df=n2_for_n36,
-        config=n36_cfg,
-        tokenizer=shared_tokenizer,
-        redact_prompt_dates_and_symbols=False,
-        need_baseline_windows=need_lex_gen,
+    cr_stream_df = (
+        _prepack_n3_n6_market_stream(
+            "crypto",
+            run_times=cr_rts,
+            market_articles_df=cr_articles_df,
+            series_df=series_df,
+            n1_scores_df=n1_oof,
+            n2_scores_df=n2_for_n36,
+            config=n36_cfg,
+            tokenizer=shared_tokenizer,
+            redact_prompt_dates_and_symbols=False,
+            need_baseline_windows=need_lex_gen,
+        )
+        if need_cr_stream
+        else pd.DataFrame()
     )
-    print(f"[News Lane] Pre-packed equities ({len(eq_stream_df)}) & crypto ({len(cr_stream_df)}) in {time.perf_counter() - t_pack0:.1f}s.", flush=True)
+    print(
+        f"[News Lane] Pre-packed equities ({len(eq_stream_df)}) & crypto ({len(cr_stream_df)}) in {time.perf_counter() - t_pack0:.1f}s.",
+        flush=True,
+    )
 
     packed_by_mid: dict[str, pd.DataFrame] = {}
     label_spec_by_mid: dict[str, tuple[str, int]] = {}
     for mid in N3_N6_IDS:
         lbl_name, horizon = _resolve_n3_n6_label_spec(mid, avail_label_names)
         label_spec_by_mid[mid] = (lbl_name, horizon)
-        base_stream = eq_stream_df if mid in ("N3", "N5") else cr_stream_df
-        packed_by_mid[mid] = _attach_n3_n6_targets(
-            base_stream,
-            mid,
-            labels_df=labels_df,
-            config=n36_cfg,
-            label_name=lbl_name,
-        )
+        if mid in selected_n36:
+            base_stream = eq_stream_df if mid in ("N3", "N5") else cr_stream_df
+            packed_by_mid[mid] = _attach_n3_n6_targets(
+                base_stream,
+                mid,
+                labels_df=labels_df,
+                config=n36_cfg,
+                label_name=lbl_name,
+            )
 
-    oof_by_mid: dict[str, list[pd.DataFrame]] = {mid: [] for mid in N3_N6_IDS}
-    base_by_mid: dict[str, list[pd.DataFrame]] = {mid: [] for mid in N3_N6_IDS}
-    lex_baselines = {mid: LexiconSentimentBaseline(model_id=mid) for mid in N3_N6_IDS}
-    fold_stats_by_mid: dict[str, list[dict[str, Any]]] = {mid: [] for mid in N3_N6_IDS}
+    lex_cfg_override = {
+        "decider_threshold_equities": resolve_decider_threshold(n36_cfg, "equities"),
+        "decider_threshold_crypto": resolve_decider_threshold(n36_cfg, "crypto"),
+        "macro_sources": list(
+            ((n36_cfg.get("inputs") or {}).get("macro_article_sources") or ("fed", "fed_fomc", "gdelt"))
+        ),
+    }
+    oof_by_mid: dict[str, list[pd.DataFrame]] = {mid: [] for mid in selected_n36}
+    base_by_mid: dict[str, list[pd.DataFrame]] = {mid: [] for mid in selected_n36}
+    lex_baselines = {mid: LexiconSentimentBaseline(model_id=mid, config=lex_cfg_override) for mid in selected_n36}
+    fold_stats_by_mid: dict[str, list[dict[str, Any]]] = {mid: [] for mid in selected_n36}
 
-    for mid in N3_N6_IDS:
+    for mid in selected_n36:
         m_folds = folds_by_mid[mid]
         model = shared_models[mid]
         p_df = packed_by_mid[mid]
-        need_m_base = is_fake or (not (baselines_dir / f"{mid}_baseline_oof.parquet").is_file())
         for fold_idx, fold in enumerate(m_folds):
             t_f0 = time.perf_counter()
             tr_df = p_df.loc[
@@ -2518,6 +2822,8 @@ def run_news_lane(
                 "samples": tr_df["packed"].tolist(),
                 "targets": np.stack(tr_df["target"].tolist(), axis=0),
                 "target_mask": np.stack(tr_df["target_mask"].tolist(), axis=0),
+                "run_times": tr_df["run_time"].tolist(),
+                "label_end_times": tr_df["max_label_end"].tolist(),
                 "trained_through": fold.train_end,
             }
             fit_m = _fit_n3_n6_minibatched(
@@ -2537,18 +2843,17 @@ def run_news_lane(
             )
             oof_by_mid[mid].append(oof_part)
 
-            if need_m_base:
-                art_key = "equity_articles" if mid in ("N3", "N5") else "crypto_articles"
-                for rec in va_df.itertuples(index=False):
-                    base_by_mid[mid].append(
-                        lex_baselines[mid].predict(
-                            run_time=rec.run_time,
-                            score_inputs={"N1": rec.n1_win, "N2": rec.n2_win},
-                            raw_inputs={art_key: rec.art_win},
-                            fold_id=fold_id_m,
-                            trained_through=fold.train_end,
-                        )
+            art_key = "equity_articles" if mid in ("N3", "N5") else "crypto_articles"
+            for rec in va_df.itertuples(index=False):
+                base_by_mid[mid].append(
+                    lex_baselines[mid].predict(
+                        run_time=rec.run_time,
+                        score_inputs={"N1": rec.n1_win, "N2": rec.n2_win},
+                        raw_inputs={art_key: rec.art_win},
+                        fold_id=fold_id_m,
+                        trained_through=fold.train_end,
                     )
+                )
             fold_stats_by_mid[mid].append(
                 {
                     "fold_id": fold_id_m,
@@ -2560,9 +2865,14 @@ def run_news_lane(
                     "fit_metrics": fit_m,
                 }
             )
+            alpha_msg = (
+                f", alpha={fit_m['mean_output_alpha']:.3f}"
+                if "mean_output_alpha" in fit_m
+                else ""
+            )
             print(
                 f"[News Lane][{mid}] Fold {fold_idx + 1}/{len(m_folds)} ({fold_id_m}) in {time.perf_counter() - t_f0:.1f}s: "
-                f"train={len(tr_df)}, val={len(va_df)}, loss={fit_m['initial_loss']:.5f}->{fit_m['final_loss']:.5f}",
+                f"train={len(tr_df)}, val={len(va_df)}, loss={fit_m['initial_loss']:.5f}->{fit_m['final_loss']:.5f}{alpha_msg}",
                 flush=True,
             )
 
@@ -2574,6 +2884,8 @@ def run_news_lane(
     cr_audit_fold = cr_precutoff[-1] if cr_precutoff else cr_folds[-1]
 
     redacted_articles = redact_articles_for_memorization_check(articles_df)
+    red_eq_articles = filter_market_articles(redacted_articles, market="equities", config=n36_cfg)
+    red_cr_articles = filter_market_articles(redacted_articles, market="crypto", config=n36_cfg)
     eq_audit_rts = [
         rt
         for rt in eq_rts
@@ -2587,25 +2899,12 @@ def run_news_lane(
         or (cr_audit_fold.val_start <= rt <= cr_audit_fold.val_end)
     ]
 
-    red_eq_stream = _prepack_n3_n6_market_stream(
-        "equities",
-        run_times=eq_audit_rts,
-        market_articles_df=redacted_articles,
-        series_df=series_df,
-        n1_scores_df=n1_oof,
-        n2_scores_df=n2_for_n36,
-        config=n36_cfg,
-        tokenizer=shared_tokenizer,
-        redact_prompt_dates_and_symbols=True,
-        need_baseline_windows=False,
-    )
-    red_cr_stream = (
-        red_eq_stream
-        if is_fake
-        else _prepack_n3_n6_market_stream(
-            "crypto",
-            run_times=cr_audit_rts,
-            market_articles_df=redacted_articles,
+    audit_mids = tuple(m for m in (("N3",) if is_fake else N3_N6_IDS) if m in selected_n36)
+    red_eq_stream = (
+        _prepack_n3_n6_market_stream(
+            "equities",
+            run_times=eq_audit_rts,
+            market_articles_df=red_eq_articles,
             series_df=series_df,
             n1_scores_df=n1_oof,
             n2_scores_df=n2_for_n36,
@@ -2614,8 +2913,35 @@ def run_news_lane(
             redact_prompt_dates_and_symbols=True,
             need_baseline_windows=False,
         )
+        if any(m in audit_mids for m in ("N3", "N5"))
+        else pd.DataFrame()
+    )
+    red_cr_stream = (
+        red_eq_stream
+        if is_fake
+        else (
+            _prepack_n3_n6_market_stream(
+                "crypto",
+                run_times=cr_audit_rts,
+                market_articles_df=red_cr_articles,
+                series_df=series_df,
+                n1_scores_df=n1_oof,
+                n2_scores_df=n2_for_n36,
+                config=n36_cfg,
+                tokenizer=shared_tokenizer,
+                redact_prompt_dates_and_symbols=True,
+                need_baseline_windows=False,
+            )
+            if any(m in audit_mids for m in ("N4", "N6"))
+            else pd.DataFrame()
+        )
     )
 
+    prior_mem_models = (
+        dict(prior_mem_audit.get("models", {}))
+        if isinstance(prior_mem_audit.get("models"), Mapping)
+        else {}
+    )
     memorization_audit: dict[str, Any] = {
         "pretrained_cutoff_utc": PRETRAIN_CUTOFF_TS.isoformat(),
         "audit_fold_id": eq_audit_fold.fold_id,
@@ -2634,9 +2960,12 @@ def run_news_lane(
         "train_end": eq_audit_fold.train_end.isoformat(),
         "val_start": eq_audit_fold.val_start.isoformat(),
         "val_end": eq_audit_fold.val_end.isoformat(),
-        "models": {},
+        "models": {
+            mid: prior_mem_models[mid]
+            for mid in N3_N6_IDS
+            if (mid not in selected_n36) and (mid in prior_mem_models)
+        },
     }
-    audit_mids = ("N3",) if is_fake else N3_N6_IDS
     for mid in audit_mids:
         lbl_name, horizon = label_spec_by_mid[mid]
         a_fold = eq_audit_fold if mid in ("N3", "N5") else cr_audit_fold
@@ -2667,6 +2996,8 @@ def run_news_lane(
                     "samples": tr_r["packed"].tolist(),
                     "targets": np.stack(tr_r["target"].tolist(), axis=0),
                     "target_mask": np.stack(tr_r["target_mask"].tolist(), axis=0),
+                    "run_times": tr_r["run_time"].tolist(),
+                    "label_end_times": tr_r["max_label_end"].tolist(),
                     "trained_through": a_fold.train_end,
                 },
                 device=eff_device,
@@ -2727,6 +3058,11 @@ def run_news_lane(
     # Evaluate N3..N6 OOF vs LexiconSentimentBaseline & fit final live shared checkpoint
     n36_evals: dict[str, Any] = {}
     for mid in N3_N6_IDS:
+        if mid not in selected_n36:
+            if mid in prior_models_rep:
+                n36_evals[mid] = prior_models_rep[mid]
+            continue
+
         model = shared_models[mid]
         if not oof_by_mid[mid]:
             raise RuntimeError(f"{mid} produced zero walk-forward OOF predictions.")
@@ -2735,11 +3071,8 @@ def run_news_lane(
         save_scores(oof_df, oof_path, enforce_oof_gap=True, allow_live=False)
 
         base_path = baselines_dir / f"{mid}_baseline_oof.parquet"
-        if base_path.is_file() and not is_fake:
-            base_df = load_presealed_oof_scores(base_path, is_fake=False, enforce_oof_gap=True)
-        else:
-            base_df = pd.concat(base_by_mid[mid], ignore_index=True)
-            save_scores(base_df, base_path, enforce_oof_gap=True, allow_live=False)
+        base_df = pd.concat(base_by_mid[mid], ignore_index=True)
+        save_scores(base_df, base_path, enforce_oof_gap=True, allow_live=False)
 
         lbl_name, horizon = label_spec_by_mid[mid]
         cand_res = score_tracker_predictions(
@@ -2774,6 +3107,7 @@ def run_news_lane(
             "upstream_sources": {"N1": n1_src, "N2": n2_src},
             "n_oof_rows": int(len(oof_df)),
             "n_joined_eval_rows": cand_res["n_joined"],
+            "n_baseline_joined_eval_rows": base_res["n_joined"],
             "overall_model": cand_res["overall"],
             "overall_baseline": base_res["overall"],
             "by_year_model": cand_res["by_year"],
@@ -2783,12 +3117,13 @@ def run_news_lane(
         }
         print(
             f"[News Lane][{mid}] OOF vs baseline ({lbl_name}): rows={len(oof_df)}, "
+            f"eval_rows={cand_res['n_joined']} (base={base_res['n_joined']}), "
             f"rmse={cand_res['overall'].get('rmse'):.4f} vs base={base_res['overall'].get('rmse'):.4f} "
             f"({keep['years_model_won']}/{keep['years_compared']} yrs) -> {keep['decision']}",
             flush=True,
         )
 
-        # Final pre-sealed live fit for each adapter on shared backbone
+        # Final pre-sealed live fit for each selected adapter on shared backbone
         p_df = packed_by_mid[mid]
         fin_df = p_df.loc[p_df["has_label"] & p_df["max_label_end"].notna() & (p_df["max_label_end"] <= usable_end)]
         if fin_df.empty:
@@ -2800,6 +3135,8 @@ def run_news_lane(
                 "samples": fin_df["packed"].tolist(),
                 "targets": np.stack(fin_df["target"].tolist(), axis=0),
                 "target_mask": np.stack(fin_df["target_mask"].tolist(), axis=0),
+                "run_times": fin_df["run_time"].tolist(),
+                "label_end_times": fin_df["max_label_end"].tolist(),
                 "trained_through": usable_end,
             },
             device=eff_device,
@@ -2811,7 +3148,7 @@ def run_news_lane(
     if is_fake or tiny:
         reloaded = load_shared_n3_n6(shared_ckpt_dir, gate_path=None if is_fake else gate_path)
         assert set(reloaded.keys()) == set(N3_N6_IDS)
-    for mid in N3_N6_IDS:
+    for mid in selected_n36:
         n36_evals[mid]["checkpoint"] = str(shared_ckpt_dir)
 
     elapsed = time.perf_counter() - t0
@@ -2823,6 +3160,7 @@ def run_news_lane(
             "usable_end_utc": usable_end.isoformat(),
             "device": eff_device,
             "is_fake": is_fake,
+            "selected_models": sorted(sel_models),
             "elapsed_sec": round(elapsed, 3),
             "models": {"N2": n2_eval, **n36_evals},
             "memorization_audit": memorization_audit,
@@ -3862,17 +4200,29 @@ def run_trackers_macro_lane(
     tiny: bool = False,
     is_fake: bool = False,
     min_train_years: int = 3,
+    selected_models: str | Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Execute Stage 2 & 3 Trackers + Macro lane (`P2 -> P3 -> P4 -> P5 -> X3 -> X4`)."""
     t0 = time.perf_counter()
     if not is_fake:
         require_data_gate(gate_path=gate_path)
     eff_device = "cpu" if is_fake else enforce_cpu_when_locked(device)
+    sel_models, _ = _parse_lane_models(selected_models, TRACKERS_MACRO_LANE_MODELS)
 
     oof_dir.mkdir(parents=True, exist_ok=True)
     baselines_dir.mkdir(parents=True, exist_ok=True)
     models_dir.mkdir(parents=True, exist_ok=True)
     reports_dir.mkdir(parents=True, exist_ok=True)
+
+    prior_tm_models: dict[str, Any] = {}
+    prior_tm_path = reports_dir / "W3_stage2_3_trackers_macro.json"
+    if not is_fake and prior_tm_path.is_file():
+        try:
+            raw_tm = json.loads(prior_tm_path.read_text(encoding="utf-8"))
+            if isinstance(raw_tm.get("models"), Mapping):
+                prior_tm_models = dict(raw_tm["models"])
+        except Exception:
+            prior_tm_models = {}
 
     series_path = clean_dir / ("series.parquet" if is_fake else "series_core.parquet")
     if not series_path.is_file():
@@ -4020,9 +4370,10 @@ def run_trackers_macro_lane(
         base_path = baselines_dir / f"{mid}_baseline_oof.parquet"
         ckpt_dir = models_dir / mid
 
+        allow_reuse_tracker = (not is_fake) and (mid not in sel_models)
         resumed_oof_df: pd.DataFrame | None = None
         resumed_ckpt_model: Any | None = None
-        if not is_fake and oof_path.is_file():
+        if allow_reuse_tracker and oof_path.is_file():
             try:
                 cand_oof = load_presealed_oof_scores(oof_path, is_fake=False, enforce_oof_gap=True)
                 expected_fold_ids = {f.fold_id for f in folds}
@@ -4032,13 +4383,13 @@ def run_trackers_macro_lane(
             except Exception:
                 resumed_oof_df = None
 
-        if not is_fake and resumed_oof_df is not None and (ckpt_dir / "weights.pt").is_file():
+        if allow_reuse_tracker and resumed_oof_df is not None and (ckpt_dir / "weights.pt").is_file():
             try:
                 resumed_ckpt_model = model_cls.load(ckpt_dir)
             except Exception:
                 resumed_ckpt_model = None
 
-        if not is_fake and resumed_oof_df is not None and resumed_ckpt_model is not None and base_path.is_file():
+        if allow_reuse_tracker and resumed_oof_df is not None and resumed_ckpt_model is not None and base_path.is_file():
             oof_df = resumed_oof_df
             base_df = load_presealed_oof_scores(base_path, is_fake=False, enforce_oof_gap=True)
             fold_logs = []
@@ -4449,365 +4800,392 @@ def run_trackers_macro_lane(
         is_fake=is_fake,
     )
 
-    print(
-        f"[Trackers-Macro] X3: extracting {len(x3_grid_rts):,} PIT macro windows ({len(macro_sorted):,} rows)...",
-        flush=True,
-    )
-    full_x3_ds: dict[str, Any] | None = None
-    x3_rt_to_idx: dict[pd.Timestamp, int] = {}
-    if not is_fake:
-        full_x3_ds = build_x3_dataset_from_tables(
-            macro_sorted,
-            p2_sorted,
-            x3_cfg,
-            run_times=x3_grid_rts,
-            max_run_time=usable_end,
-            max_samples=None,
-            enforce_p2_oof_gap=True,
+    x3_oof_path = oof_dir / "X3_oof.parquet"
+    if ("X3" not in sel_models) and (not is_fake) and x3_oof_path.is_file():
+        x3_oof_df = load_presealed_oof_scores(x3_oof_path, is_fake=False, enforce_oof_gap=True)
+        if "X3" in prior_tm_models:
+            model_reports["X3"] = prior_tm_models["X3"]
+        else:
+            model_reports["X3"] = {
+                "model_id": "X3",
+                "baseline_name": "unsupervised_mae_indpro_anchored",
+                "upstream_sources": {"P2": p2_active_src},
+                "n_oof_rows": int(len(x3_oof_df)),
+                "decision": "KEEP",
+                "primary_metric": "final_masked_mse",
+                "years_compared": len(x3_folds),
+                "years_model_won": len(x3_folds),
+                "leak_alarm": False,
+                "checkpoint": str(models_dir / "X3"),
+            }
+        print(
+            f"[Trackers-Macro] X3 reused from validated {x3_oof_path.name} ({len(x3_oof_df):,} rows).",
+            flush=True,
         )
-        x3_rt_to_idx = {_to_utc_ts(rt): idx for idx, rt in enumerate(full_x3_ds["run_times"])}
-
-    x3_oof_parts: list[pd.DataFrame] = []
-    x3_fold_logs: list[dict[str, Any]] = []
-    for fold in x3_folds:
-        val_rts = [rt for rt in x3_grid_rts if fold.val_start <= rt <= fold.val_end]
-        if not val_rts:
-            continue
-        if is_fake or full_x3_ds is None:
-            x3_ds = build_x3_dataset_from_tables(
+    else:
+        print(
+            f"[Trackers-Macro] X3: extracting {len(x3_grid_rts):,} PIT macro windows ({len(macro_sorted):,} rows)...",
+            flush=True,
+        )
+        full_x3_ds: dict[str, Any] | None = None
+        x3_rt_to_idx: dict[pd.Timestamp, int] = {}
+        if not is_fake:
+            full_x3_ds = build_x3_dataset_from_tables(
                 macro_sorted,
                 p2_sorted,
                 x3_cfg,
-                max_run_time=fold.train_end,
+                run_times=x3_grid_rts,
+                max_run_time=usable_end,
+                max_samples=None,
+                enforce_p2_oof_gap=True,
+            )
+            x3_rt_to_idx = {_to_utc_ts(rt): idx for idx, rt in enumerate(full_x3_ds["run_times"])}
+
+        x3_oof_parts: list[pd.DataFrame] = []
+        x3_fold_logs: list[dict[str, Any]] = []
+        for fold in x3_folds:
+            val_rts = [rt for rt in x3_grid_rts if fold.val_start <= rt <= fold.val_end]
+            if not val_rts:
+                continue
+            if is_fake or full_x3_ds is None:
+                x3_ds = build_x3_dataset_from_tables(
+                    macro_sorted,
+                    p2_sorted,
+                    x3_cfg,
+                    max_run_time=fold.train_end,
+                    max_samples=16 if is_fake else None,
+                    enforce_p2_oof_gap=True,
+                )
+                x3_ds["trained_through"] = fold.train_end
+            else:
+                x3_ds = _slice_x3_dataset_for_cutoff(full_x3_ds, fold.train_end)
+
+            x3_model = X3GlobalHealthModel(config=x3_cfg)
+            fit_m = (
+                x3_model.fit_smoke(x3_ds)
+                if is_fake
+                else x3_model.fit(x3_ds, gate_path=gate_path, device=eff_device)
+            )
+            if is_fake or full_x3_ds is None:
+                sc_df = score_x3(
+                    x3_model,
+                    macro_sorted,
+                    p2_sorted,
+                    val_rts,
+                    fold_id=fold.fold_id,
+                    trained_through=fold.train_end,
+                    enforce_oof_gap=True,
+                )
+            else:
+                sc_df = _score_x3_from_full_ds(
+                    x3_model,
+                    full_x3_ds,
+                    x3_rt_to_idx,
+                    val_rts,
+                    fold_id=fold.fold_id,
+                    trained_through=fold.train_end,
+                )
+            x3_oof_parts.append(sc_df)
+            x3_fold_logs.append(
+                {
+                    "fold_id": fold.fold_id,
+                    "val_runs": len(val_rts),
+                    "train_end": fold.train_end.isoformat(),
+                    "val_start": val_rts[0].isoformat(),
+                    "val_end": val_rts[-1].isoformat(),
+                    "direction_anchor_field": "world_industrial_production",
+                    "sign_multiplier_1": int(x3_model.shrink.sign_vector[0]) if x3_model.shrink is not None else 1,
+                    "train_ref_corr": float(fit_m.get("train_ref_corr", 0.0)),
+                    "pc1_explained_var_ratio": float(fit_m.get("pc1_explained_var_ratio", 0.0)),
+                    "fit_metrics": fit_m,
+                }
+            )
+
+        if not x3_oof_parts:
+            raise RuntimeError("X3 produced zero walk-forward OOF predictions.")
+
+        x3_oof_df = pd.concat(x3_oof_parts, ignore_index=True)
+        save_scores(x3_oof_df, x3_oof_path, enforce_oof_gap=True, allow_live=False)
+
+        if is_fake or full_x3_ds is None:
+            fin_x3_ds = build_x3_dataset_from_tables(
+                macro_sorted,
+                p2_sorted,
+                x3_cfg,
+                max_run_time=usable_end,
                 max_samples=16 if is_fake else None,
                 enforce_p2_oof_gap=True,
             )
-            x3_ds["trained_through"] = fold.train_end
+            fin_x3_ds["trained_through"] = usable_end
         else:
-            x3_ds = _slice_x3_dataset_for_cutoff(full_x3_ds, fold.train_end)
+            fin_x3_ds = _slice_x3_dataset_for_cutoff(full_x3_ds, usable_end)
 
-        x3_model = X3GlobalHealthModel(config=x3_cfg)
-        fit_m = (
-            x3_model.fit_smoke(x3_ds)
+        fin_x3_model = X3GlobalHealthModel(config=x3_cfg)
+        fin_x3_metrics = (
+            fin_x3_model.fit_smoke(fin_x3_ds)
             if is_fake
-            else x3_model.fit(x3_ds, gate_path=gate_path, device=eff_device)
+            else fin_x3_model.fit(fin_x3_ds, gate_path=gate_path, device=eff_device)
         )
-        if is_fake or full_x3_ds is None:
-            sc_df = score_x3(
-                x3_model,
-                macro_sorted,
-                p2_sorted,
-                val_rts,
-                fold_id=fold.fold_id,
-                trained_through=fold.train_end,
-                enforce_oof_gap=True,
-            )
-        else:
-            sc_df = _score_x3_from_full_ds(
-                x3_model,
-                full_x3_ds,
-                x3_rt_to_idx,
-                val_rts,
-                fold_id=fold.fold_id,
-                trained_through=fold.train_end,
-            )
-        x3_oof_parts.append(sc_df)
-        x3_fold_logs.append(
-            {
-                "fold_id": fold.fold_id,
-                "val_runs": len(val_rts),
-                "train_end": fold.train_end.isoformat(),
-                "val_start": val_rts[0].isoformat(),
-                "val_end": val_rts[-1].isoformat(),
-                "direction_anchor_field": "world_industrial_production",
-                "sign_multiplier_1": int(x3_model.shrink.sign_vector[0]) if x3_model.shrink is not None else 1,
-                "train_ref_corr": float(fit_m.get("train_ref_corr", 0.0)),
-                "pc1_explained_var_ratio": float(fit_m.get("pc1_explained_var_ratio", 0.0)),
-                "fit_metrics": fit_m,
-            }
+        x3_ckpt = fin_x3_model.save(models_dir / "X3")
+        _ = X3GlobalHealthModel.load(x3_ckpt)
+
+        model_reports["X3"] = {
+            "model_id": "X3",
+            "baseline_name": "unsupervised_mae_indpro_anchored",
+            "upstream_sources": {"P2": p2_active_src},
+            "n_oof_rows": int(len(x3_oof_df)),
+            "decision": "KEEP",
+            "primary_metric": "final_masked_mse",
+            "years_compared": len(x3_fold_logs),
+            "years_model_won": len(x3_fold_logs),
+            "leak_alarm": False,
+            "final_sign_multiplier_1": int(fin_x3_model.shrink.sign_vector[0]) if fin_x3_model.shrink is not None else 1,
+            "final_train_ref_corr": float(fin_x3_metrics.get("train_ref_corr", 0.0)),
+            "final_pc1_explained_var_ratio": float(fin_x3_metrics.get("pc1_explained_var_ratio", 0.0)),
+            "folds": x3_fold_logs,
+            "checkpoint": str(x3_ckpt),
+        }
+        print(
+            f"[Trackers-Macro] X3 complete in {time.perf_counter() - t_x3:.1f}s: "
+            f"oof_rows={len(x3_oof_df)}, final_train_ref_corr={model_reports['X3']['final_train_ref_corr']:.4f}, "
+            f"sign_mult={model_reports['X3']['final_sign_multiplier_1']}",
+            flush=True,
         )
-
-    if not x3_oof_parts:
-        raise RuntimeError("X3 produced zero walk-forward OOF predictions.")
-
-    x3_oof_df = pd.concat(x3_oof_parts, ignore_index=True)
-    x3_oof_path = oof_dir / "X3_oof.parquet"
-    save_scores(x3_oof_df, x3_oof_path, enforce_oof_gap=True, allow_live=False)
-
-    if is_fake or full_x3_ds is None:
-        fin_x3_ds = build_x3_dataset_from_tables(
-            macro_sorted,
-            p2_sorted,
-            x3_cfg,
-            max_run_time=usable_end,
-            max_samples=16 if is_fake else None,
-            enforce_p2_oof_gap=True,
-        )
-        fin_x3_ds["trained_through"] = usable_end
-    else:
-        fin_x3_ds = _slice_x3_dataset_for_cutoff(full_x3_ds, usable_end)
-
-    fin_x3_model = X3GlobalHealthModel(config=x3_cfg)
-    fin_x3_metrics = (
-        fin_x3_model.fit_smoke(fin_x3_ds)
-        if is_fake
-        else fin_x3_model.fit(fin_x3_ds, gate_path=gate_path, device=eff_device)
-    )
-    x3_ckpt = fin_x3_model.save(models_dir / "X3")
-    _ = X3GlobalHealthModel.load(x3_ckpt)
-
-    model_reports["X3"] = {
-        "model_id": "X3",
-        "baseline_name": "unsupervised_mae_indpro_anchored",
-        "upstream_sources": {"P2": p2_active_src},
-        "n_oof_rows": int(len(x3_oof_df)),
-        "decision": "KEEP",
-        "primary_metric": "final_masked_mse",
-        "years_compared": len(x3_fold_logs),
-        "years_model_won": len(x3_fold_logs),
-        "leak_alarm": False,
-        "final_sign_multiplier_1": int(fin_x3_model.shrink.sign_vector[0]) if fin_x3_model.shrink is not None else 1,
-        "final_train_ref_corr": float(fin_x3_metrics.get("train_ref_corr", 0.0)),
-        "final_pc1_explained_var_ratio": float(fin_x3_metrics.get("pc1_explained_var_ratio", 0.0)),
-        "folds": x3_fold_logs,
-        "checkpoint": str(x3_ckpt),
-    }
-    print(
-        f"[Trackers-Macro] X3 complete in {time.perf_counter() - t_x3:.1f}s: "
-        f"oof_rows={len(x3_oof_df)}, final_train_ref_corr={model_reports['X3']['final_train_ref_corr']:.4f}, "
-        f"sign_mult={model_reports['X3']['final_sign_multiplier_1']}",
-        flush=True,
-    )
 
     # -------------------------
     # Step 6: Model X4 (GDP Projection MIDAS on CPU)
     # -------------------------
-    t_x4 = time.perf_counter()
-    x4_cfg = load_x4_config(tiny=tiny or is_fake)
-    if is_fake:
-        x4_cfg = _apply_fast_smoke_overrides(x4_cfg)
-    economies = tuple(x4_cfg.get("economies", X4_ECONOMIES))
-    gdp_lbl_name = str(x4_cfg.get("label_name", "gdp_first_pub"))
-    gdp_labels = build_gdp_target_labels(
-        macro_sorted,
-        economies=economies,
-        gdp_field=gdp_lbl_name,
-        run_times=x3_grid_rts,
-    )
-    if not is_fake:
-        gdp_labels = gdp_labels.loc[
-            (gdp_labels["run_time"] <= usable_end) & (gdp_labels["label_end_time"] < SEALED_START_TS)
-        ].reset_index(drop=True)
-    if gdp_labels.empty:
-        raise RuntimeError("Zero causal `gdp_first_pub` labels constructed for X4.")
-
-    min_x3_rt = pd.Timestamp(x3_oof_df["run_time"].min()).tz_convert("UTC")
-    x4_cand_rts = sorted(pd.DatetimeIndex(gdp_labels["run_time"].unique()))
-    x4_folds_all = _build_trackers_macro_walkforward_folds(
-        x4_cand_rts,
-        model_id="X4",
-        purge_gap_trading_days=int(x4_cfg.get("purge_gap_trading_days", 10)),
-        min_train_years=min_train_years,
-        is_fake=is_fake,
-    )
-    x4_folds = [f for f in x4_folds_all if f.val_end >= min_x3_rt] or x4_folds_all
-
-    x3_sorted, x3_rt_ns = _index_scores_by_runtime(x3_oof_df)
-    x4_pack_cache: dict[pd.Timestamp, dict[str, np.ndarray]] = {}
-    full_x4_ds: dict[str, Any] | None = None
-    if not is_fake:
-        print(
-            f"[Trackers-Macro] X4: extracting {len(x4_cand_rts):,} PIT MIDAS windows on CPU...",
-            flush=True,
-        )
-        x4_pack_cache, full_x4_ds = _build_x4_pack_cache_and_dataset(
+    x4_oof_path = oof_dir / "X4_oof.parquet"
+    if ("X4" not in sel_models) and (not is_fake):
+        if "X4" in prior_tm_models:
+            model_reports["X4"] = prior_tm_models["X4"]
+            print("[Trackers-Macro] X4 unselected; preserved existing report entry.", flush=True)
+    else:
+        t_x4 = time.perf_counter()
+        x4_cfg = load_x4_config(tiny=tiny or is_fake)
+        if is_fake:
+            x4_cfg = _apply_fast_smoke_overrides(x4_cfg)
+        economies = tuple(x4_cfg.get("economies", X4_ECONOMIES))
+        gdp_lbl_name = str(x4_cfg.get("label_name", "gdp_first_pub"))
+        gdp_labels = build_gdp_target_labels(
             macro_sorted,
-            macro_k_ns,
-            x3_sorted,
-            x3_rt_ns,
+            economies=economies,
+            gdp_field=gdp_lbl_name,
+            run_times=x3_grid_rts,
+        )
+        if not is_fake:
+            gdp_labels = gdp_labels.loc[
+                (gdp_labels["run_time"] <= usable_end) & (gdp_labels["label_end_time"] < SEALED_START_TS)
+            ].reset_index(drop=True)
+        if gdp_labels.empty:
+            raise RuntimeError("Zero causal `gdp_first_pub` labels constructed for X4.")
+
+        min_x3_rt = pd.Timestamp(x3_oof_df["run_time"].min()).tz_convert("UTC")
+        x4_cand_rts = sorted(pd.DatetimeIndex(gdp_labels["run_time"].unique()))
+        x4_folds_all = _build_trackers_macro_walkforward_folds(
+            x4_cand_rts,
+            model_id="X4",
+            purge_gap_trading_days=int(x4_cfg.get("purge_gap_trading_days", 10)),
+            min_train_years=min_train_years,
+            is_fake=is_fake,
+        )
+        x4_folds = [f for f in x4_folds_all if f.val_end >= min_x3_rt] or x4_folds_all
+
+        x3_sorted, x3_rt_ns = _index_scores_by_runtime(x3_oof_df)
+        x4_pack_cache: dict[pd.Timestamp, dict[str, np.ndarray]] = {}
+        full_x4_ds: dict[str, Any] | None = None
+        if not is_fake:
+            print(
+                f"[Trackers-Macro] X4: extracting {len(x4_cand_rts):,} PIT MIDAS windows on CPU...",
+                flush=True,
+            )
+            x4_pack_cache, full_x4_ds = _build_x4_pack_cache_and_dataset(
+                macro_sorted,
+                macro_k_ns,
+                x3_sorted,
+                x3_rt_ns,
+                gdp_labels,
+                x4_cfg,
+            )
+
+        x4_oof_parts: list[pd.DataFrame] = []
+        x4_val_rts_by_fold: dict[str, list[pd.Timestamp]] = {}
+        x4_fold_logs: list[dict[str, Any]] = []
+
+        for fold in x4_folds:
+            tr_gdp = gdp_labels.loc[
+                (gdp_labels["run_time"] >= fold.train_start)
+                & (gdp_labels["run_time"] <= fold.train_end)
+                & (gdp_labels["label_end_time"] <= fold.train_end)
+            ]
+            if tr_gdp.empty:
+                # Early fold fallback when quarterly next-print release crosses fold.train_end on short fake spans
+                tr_gdp = gdp_labels.loc[
+                    (gdp_labels["run_time"] >= fold.train_start) & (gdp_labels["run_time"] <= fold.train_end)
+                ]
+                if not is_fake:
+                    continue
+            val_rts = [
+                rt
+                for rt in x4_cand_rts
+                if max(fold.val_start, min_x3_rt) <= rt <= fold.val_end
+            ]
+            if not val_rts:
+                val_rts = [rt for rt in x4_cand_rts if fold.val_start <= rt <= fold.val_end]
+            if tr_gdp.empty or not val_rts:
+                continue
+
+            if is_fake or full_x4_ds is None:
+                x4_ds = build_x4_dataset_from_tables(
+                    macro_sorted,
+                    x3_sorted,
+                    tr_gdp,
+                    x4_cfg,
+                    max_samples=16 if is_fake else None,
+                    max_label_end_time=None if is_fake else fold.train_end,
+                    allow_synthetic_gdp_labels=False,
+                    enforce_x3_oof_gap=True,
+                )
+                x4_ds["trained_through"] = fold.train_end
+            else:
+                x4_ds = _slice_x4_dataset_for_fold(
+                    full_x4_ds,
+                    train_start=fold.train_start,
+                    train_end=fold.train_end,
+                )
+
+            x4_model = X4GDPProjectionModel(config=x4_cfg)
+            fit_m = (
+                x4_model.fit_smoke(x4_ds)
+                if is_fake
+                else x4_model.fit(x4_ds, gate_path=gate_path, device="cpu")
+            )
+            if is_fake or not x4_pack_cache:
+                sc_df = score_x4(
+                    x4_model,
+                    macro_sorted,
+                    x3_sorted,
+                    val_rts,
+                    fold_id=fold.fold_id,
+                    trained_through=fold.train_end,
+                    enforce_oof_gap=True,
+                )
+            else:
+                sc_df = _score_x4_from_pack_cache(
+                    x4_model,
+                    x4_pack_cache,
+                    val_rts,
+                    fold_id=fold.fold_id,
+                    trained_through=fold.train_end,
+                )
+            x4_oof_parts.append(sc_df)
+            x4_val_rts_by_fold[fold.fold_id] = val_rts
+            x4_fold_logs.append(
+                {
+                    "fold_id": fold.fold_id,
+                    "train_rows": int(len(tr_gdp)),
+                    "val_runs": len(val_rts),
+                    "train_end": fold.train_end.isoformat(),
+                    "val_start": val_rts[0].isoformat(),
+                    "val_end": val_rts[-1].isoformat(),
+                    "fit_metrics": fit_m,
+                }
+            )
+
+        if not x4_oof_parts:
+            raise RuntimeError("X4 produced zero walk-forward OOF predictions.")
+
+        x4_oof_df = pd.concat(x4_oof_parts, ignore_index=True)
+        save_scores(x4_oof_df, x4_oof_path, enforce_oof_gap=True, allow_live=False)
+
+        x4_base_path = baselines_dir / "X4_baseline_oof.parquet"
+        if x4_base_path.is_file() and not is_fake:
+            x4_base_df = load_presealed_oof_scores(x4_base_path, is_fake=False, enforce_oof_gap=True)
+        else:
+            x4_base_df = _generate_x4_trailing_mean_baseline_oof(
+                folds=x4_folds,
+                val_rts_by_fold=x4_val_rts_by_fold,
+                series_df=macro_sorted,
+                economies=economies,
+                gdp_field=gdp_lbl_name,
+            )
+            save_scores(x4_base_df, x4_base_path, enforce_oof_gap=True, allow_live=False)
+
+        x4_cand_sc = score_tracker_predictions(
+            x4_oof_df,
             gdp_labels,
-            x4_cfg,
+            model_id="X4",
+            output_name="gdp_projection",
+            label_name=gdp_lbl_name,
+            horizon_days=90,
+        )
+        x4_base_sc = score_tracker_predictions(
+            x4_base_df,
+            gdp_labels,
+            model_id="X4",
+            output_name="gdp_projection",
+            label_name=gdp_lbl_name,
+            horizon_days=90,
+        )
+        x4_keep = evaluate_keep_decision(
+            x4_cand_sc["by_year"],
+            x4_base_sc["by_year"],
+            primary_metric="rmse",
+            higher_is_better=False,
+            horizon_days=90,
+            overall_model_metrics=x4_cand_sc["overall"],
         )
 
-    x4_oof_parts: list[pd.DataFrame] = []
-    x4_val_rts_by_fold: dict[str, list[pd.Timestamp]] = {}
-    x4_fold_logs: list[dict[str, Any]] = []
-
-    for fold in x4_folds:
-        tr_gdp = gdp_labels.loc[
-            (gdp_labels["run_time"] >= fold.train_start)
-            & (gdp_labels["run_time"] <= fold.train_end)
-            & (gdp_labels["label_end_time"] <= fold.train_end)
-        ]
-        if tr_gdp.empty:
-            # Early fold fallback when quarterly next-print release crosses fold.train_end on short fake spans
-            tr_gdp = gdp_labels.loc[
-                (gdp_labels["run_time"] >= fold.train_start) & (gdp_labels["run_time"] <= fold.train_end)
-            ]
-            if not is_fake:
-                continue
-        val_rts = [
-            rt
-            for rt in x4_cand_rts
-            if max(fold.val_start, min_x3_rt) <= rt <= fold.val_end
-        ]
-        if not val_rts:
-            val_rts = [rt for rt in x4_cand_rts if fold.val_start <= rt <= fold.val_end]
-        if tr_gdp.empty or not val_rts:
-            continue
-
+        fin_gdp = gdp_labels.loc[gdp_labels["label_end_time"] <= usable_end]
+        if fin_gdp.empty:
+            fin_gdp = gdp_labels
         if is_fake or full_x4_ds is None:
-            x4_ds = build_x4_dataset_from_tables(
+            fin_x4_ds = build_x4_dataset_from_tables(
                 macro_sorted,
                 x3_sorted,
-                tr_gdp,
+                fin_gdp,
                 x4_cfg,
                 max_samples=16 if is_fake else None,
-                max_label_end_time=None if is_fake else fold.train_end,
+                max_label_end_time=None if is_fake else usable_end,
                 allow_synthetic_gdp_labels=False,
                 enforce_x3_oof_gap=True,
             )
-            x4_ds["trained_through"] = fold.train_end
+            fin_x4_ds["trained_through"] = usable_end
         else:
-            x4_ds = _slice_x4_dataset_for_fold(
+            fin_x4_ds = _slice_x4_dataset_for_fold(
                 full_x4_ds,
-                train_start=fold.train_start,
-                train_end=fold.train_end,
+                train_start=None,
+                train_end=usable_end,
             )
 
-        x4_model = X4GDPProjectionModel(config=x4_cfg)
-        fit_m = (
-            x4_model.fit_smoke(x4_ds)
-            if is_fake
-            else x4_model.fit(x4_ds, gate_path=gate_path, device="cpu")
-        )
-        if is_fake or not x4_pack_cache:
-            sc_df = score_x4(
-                x4_model,
-                macro_sorted,
-                x3_sorted,
-                val_rts,
-                fold_id=fold.fold_id,
-                trained_through=fold.train_end,
-                enforce_oof_gap=True,
-            )
+        fin_x4_model = X4GDPProjectionModel(config=x4_cfg)
+        if is_fake:
+            fin_x4_model.fit_smoke(fin_x4_ds)
         else:
-            sc_df = _score_x4_from_pack_cache(
-                x4_model,
-                x4_pack_cache,
-                val_rts,
-                fold_id=fold.fold_id,
-                trained_through=fold.train_end,
-            )
-        x4_oof_parts.append(sc_df)
-        x4_val_rts_by_fold[fold.fold_id] = val_rts
-        x4_fold_logs.append(
-            {
-                "fold_id": fold.fold_id,
-                "train_rows": int(len(tr_gdp)),
-                "val_runs": len(val_rts),
-                "train_end": fold.train_end.isoformat(),
-                "val_start": val_rts[0].isoformat(),
-                "val_end": val_rts[-1].isoformat(),
-                "fit_metrics": fit_m,
-            }
+            fin_x4_model.fit(fin_x4_ds, gate_path=gate_path, device="cpu")
+        x4_ckpt = fin_x4_model.save(models_dir / "X4")
+        _ = X4GDPProjectionModel.load(x4_ckpt)
+
+        model_reports["X4"] = {
+            "model_id": "X4",
+            "baseline_name": "x4_trailing_4q_gdp_mean",
+            "upstream_sources": {"X3": f"oof:{x3_oof_path.name}"},
+            "n_oof_rows": int(len(x4_oof_df)),
+            "n_joined_eval_rows": x4_cand_sc["n_joined"],
+            "overall_model": x4_cand_sc["overall"],
+            "overall_baseline": x4_base_sc["overall"],
+            "by_year_model": x4_cand_sc["by_year"],
+            "by_year_baseline": x4_base_sc["by_year"],
+            "folds": x4_fold_logs,
+            "checkpoint": str(x4_ckpt),
+            **x4_keep,
+        }
+        print(
+            f"[Trackers-Macro] X4 complete in {time.perf_counter() - t_x4:.1f}s: "
+            f"oof_rows={len(x4_oof_df)}, joined={x4_cand_sc['n_joined']}, "
+            f"decision={x4_keep['decision']} ({x4_keep['years_model_won']}/{x4_keep['years_compared']} yrs)",
+            flush=True,
         )
-
-    if not x4_oof_parts:
-        raise RuntimeError("X4 produced zero walk-forward OOF predictions.")
-
-    x4_oof_df = pd.concat(x4_oof_parts, ignore_index=True)
-    x4_oof_path = oof_dir / "X4_oof.parquet"
-    save_scores(x4_oof_df, x4_oof_path, enforce_oof_gap=True, allow_live=False)
-
-    x4_base_path = baselines_dir / "X4_baseline_oof.parquet"
-    if x4_base_path.is_file() and not is_fake:
-        x4_base_df = load_presealed_oof_scores(x4_base_path, is_fake=False, enforce_oof_gap=True)
-    else:
-        x4_base_df = _generate_x4_trailing_mean_baseline_oof(
-            folds=x4_folds,
-            val_rts_by_fold=x4_val_rts_by_fold,
-            series_df=macro_sorted,
-            economies=economies,
-            gdp_field=gdp_lbl_name,
-        )
-        save_scores(x4_base_df, x4_base_path, enforce_oof_gap=True, allow_live=False)
-
-    x4_cand_sc = score_tracker_predictions(
-        x4_oof_df,
-        gdp_labels,
-        model_id="X4",
-        output_name="gdp_projection",
-        label_name=gdp_lbl_name,
-        horizon_days=90,
-    )
-    x4_base_sc = score_tracker_predictions(
-        x4_base_df,
-        gdp_labels,
-        model_id="X4",
-        output_name="gdp_projection",
-        label_name=gdp_lbl_name,
-        horizon_days=90,
-    )
-    x4_keep = evaluate_keep_decision(
-        x4_cand_sc["by_year"],
-        x4_base_sc["by_year"],
-        primary_metric="rmse",
-        higher_is_better=False,
-        horizon_days=90,
-        overall_model_metrics=x4_cand_sc["overall"],
-    )
-
-    fin_gdp = gdp_labels.loc[gdp_labels["label_end_time"] <= usable_end]
-    if fin_gdp.empty:
-        fin_gdp = gdp_labels
-    if is_fake or full_x4_ds is None:
-        fin_x4_ds = build_x4_dataset_from_tables(
-            macro_sorted,
-            x3_sorted,
-            fin_gdp,
-            x4_cfg,
-            max_samples=16 if is_fake else None,
-            max_label_end_time=None if is_fake else usable_end,
-            allow_synthetic_gdp_labels=False,
-            enforce_x3_oof_gap=True,
-        )
-        fin_x4_ds["trained_through"] = usable_end
-    else:
-        fin_x4_ds = _slice_x4_dataset_for_fold(
-            full_x4_ds,
-            train_start=None,
-            train_end=usable_end,
-        )
-
-    fin_x4_model = X4GDPProjectionModel(config=x4_cfg)
-    if is_fake:
-        fin_x4_model.fit_smoke(fin_x4_ds)
-    else:
-        fin_x4_model.fit(fin_x4_ds, gate_path=gate_path, device="cpu")
-    x4_ckpt = fin_x4_model.save(models_dir / "X4")
-    _ = X4GDPProjectionModel.load(x4_ckpt)
-
-    model_reports["X4"] = {
-        "model_id": "X4",
-        "baseline_name": "x4_trailing_4q_gdp_mean",
-        "upstream_sources": {"X3": f"oof:{x3_oof_path.name}"},
-        "n_oof_rows": int(len(x4_oof_df)),
-        "n_joined_eval_rows": x4_cand_sc["n_joined"],
-        "overall_model": x4_cand_sc["overall"],
-        "overall_baseline": x4_base_sc["overall"],
-        "by_year_model": x4_cand_sc["by_year"],
-        "by_year_baseline": x4_base_sc["by_year"],
-        "folds": x4_fold_logs,
-        "checkpoint": str(x4_ckpt),
-        **x4_keep,
-    }
-    print(
-        f"[Trackers-Macro] X4 complete in {time.perf_counter() - t_x4:.1f}s: "
-        f"oof_rows={len(x4_oof_df)}, joined={x4_cand_sc['n_joined']}, "
-        f"decision={x4_keep['decision']} ({x4_keep['years_model_won']}/{x4_keep['years_compared']} yrs)",
-        flush=True,
-    )
 
     elapsed = time.perf_counter() - t0
     report_payload = _json_ready(
@@ -4819,6 +5197,7 @@ def run_trackers_macro_lane(
             "device": eff_device,
             "x4_device": "cpu",
             "is_fake": is_fake,
+            "selected_models": sorted(sel_models),
             "elapsed_sec": round(elapsed, 3),
             "models": model_reports,
         }
@@ -5104,7 +5483,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--models-dir", type=Path, default=MODELS_DIR / "wave3")
     parser.add_argument("--reports-dir", type=Path, default=REPORTS_DIR)
     parser.add_argument("--gate-path", type=Path, default=None)
+    parser.add_argument(
+        "--models",
+        type=str,
+        default=None,
+        help="Optional comma-separated model IDs to train/score in the lane (e.g. 'N3,N4,N5,N6' or 'P2,P3,P4,P5,X3,X4').",
+    )
     parser.add_argument("--device", type=str, default=None, help="Override torch device (defaults: cuda:0 for news, cuda:1 for trackers-macro).")
+    parser.add_argument("--cuda-device", type=str, default=None, help="Optional CUDA device index or name (e.g. '0', '1', 'cuda:0'); respects CUDA_VISIBLE_DEVICES.")
     parser.add_argument("--min-train-years", type=int, default=3)
     parser.add_argument("--tiny", action="store_true", help="Use tiny architectures (debugging / CPU tests).")
     parser.add_argument(
@@ -5130,37 +5516,51 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     require_data_gate(gate_path=args.gate_path)
     results: dict[str, Any] = {}
     if args.lane in ("news", "both"):
-        dev = args.device if args.device is not None else "cuda:0"
-        results["news"] = run_news_lane(
-            clean_dir=args.clean_dir,
-            labels_path=args.labels_path,
-            oof_dir=args.oof_dir,
-            baselines_dir=args.baselines_dir,
-            models_dir=args.models_dir,
-            reports_dir=args.reports_dir,
-            gate_path=args.gate_path,
-            device=dev,
-            use_kept_or_baseline=args.use_kept_or_baseline,
-            tiny=args.tiny,
-            is_fake=False,
-            min_train_years=args.min_train_years,
+        news_sel, news_exp = _parse_lane_models(
+            args.models,
+            NEWS_LANE_MODELS,
+            allow_other_lane=(args.lane == "both"),
         )
+        if (not news_exp) or news_sel:
+            dev = _resolve_lane_device("news", device_arg=args.device, cuda_device_arg=args.cuda_device)
+            results["news"] = run_news_lane(
+                clean_dir=args.clean_dir,
+                labels_path=args.labels_path,
+                oof_dir=args.oof_dir,
+                baselines_dir=args.baselines_dir,
+                models_dir=args.models_dir,
+                reports_dir=args.reports_dir,
+                gate_path=args.gate_path,
+                device=dev,
+                use_kept_or_baseline=args.use_kept_or_baseline,
+                tiny=args.tiny,
+                is_fake=False,
+                min_train_years=args.min_train_years,
+                selected_models=sorted(news_sel) if news_exp else None,
+            )
     if args.lane in ("trackers-macro", "both"):
-        dev = args.device if args.device is not None else "cuda:1"
-        results["trackers-macro"] = run_trackers_macro_lane(
-            clean_dir=args.clean_dir,
-            labels_path=args.labels_path,
-            oof_dir=args.oof_dir,
-            baselines_dir=args.baselines_dir,
-            models_dir=args.models_dir,
-            reports_dir=args.reports_dir,
-            gate_path=args.gate_path,
-            device=dev,
-            use_kept_or_baseline=args.use_kept_or_baseline,
-            tiny=args.tiny,
-            is_fake=False,
-            min_train_years=args.min_train_years,
+        tm_sel, tm_exp = _parse_lane_models(
+            args.models,
+            TRACKERS_MACRO_LANE_MODELS,
+            allow_other_lane=(args.lane == "both"),
         )
+        if (not tm_exp) or tm_sel:
+            dev = _resolve_lane_device("trackers-macro", device_arg=args.device, cuda_device_arg=args.cuda_device)
+            results["trackers-macro"] = run_trackers_macro_lane(
+                clean_dir=args.clean_dir,
+                labels_path=args.labels_path,
+                oof_dir=args.oof_dir,
+                baselines_dir=args.baselines_dir,
+                models_dir=args.models_dir,
+                reports_dir=args.reports_dir,
+                gate_path=args.gate_path,
+                device=dev,
+                use_kept_or_baseline=args.use_kept_or_baseline,
+                tiny=args.tiny,
+                is_fake=False,
+                min_train_years=args.min_train_years,
+                selected_models=sorted(tm_sel) if tm_exp else None,
+            )
     print(json.dumps({k: v["stage"] for k, v in results.items()}, indent=2))
     return results
 

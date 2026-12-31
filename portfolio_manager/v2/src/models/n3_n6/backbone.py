@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import math
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -408,6 +409,9 @@ class HF4BitLoRABackbone(nn.Module):
                 "Install it in the conda 'ai' environment after Dom signs reports/data_gate.json."
             ) from exc
 
+        os.environ.setdefault("USE_HUB_KERNELS", "0")
+        os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+
         from peft import LoraConfig, TaskType, get_peft_model, prepare_model_for_kbit_training
         from transformers import AutoModel, AutoTokenizer, BitsAndBytesConfig
 
@@ -418,15 +422,30 @@ class HF4BitLoRABackbone(nn.Module):
             bnb_4bit_use_double_quant=cfg.bnb_double_quant,
             bnb_4bit_compute_dtype=compute_dtype,
         )
-        self.tokenizer = AutoTokenizer.from_pretrained(cfg.hf_backbone)
+        try:
+            self.tokenizer = AutoTokenizer.from_pretrained(cfg.hf_backbone, local_files_only=True)
+        except OSError:
+            self.tokenizer = AutoTokenizer.from_pretrained(cfg.hf_backbone)
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
 
-        base = AutoModel.from_pretrained(
-            cfg.hf_backbone,
-            quantization_config=bnb_cfg,
-            device_map=device_map,
-        )
+        try:
+            base = AutoModel.from_pretrained(
+                cfg.hf_backbone,
+                quantization_config=bnb_cfg,
+                device_map=device_map,
+                use_kernels=False,
+                local_files_only=True,
+            )
+        except OSError:
+            base = AutoModel.from_pretrained(
+                cfg.hf_backbone,
+                quantization_config=bnb_cfg,
+                device_map=device_map,
+                use_kernels=False,
+            )
+        if hasattr(base, "set_use_kernels"):
+            base.set_use_kernels(False)
         base = prepare_model_for_kbit_training(base)
 
         lora_cfg = LoraConfig(

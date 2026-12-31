@@ -1,8 +1,9 @@
 {
   "verdict": "PASS",
-  "stage": "Wave 3 Stage 2-3",
+  "experiment": "EXP-034",
+  "stage": "Wave 3 Stage 2-3 (EXP-034 Retrain)",
   "lane": "trackers-macro",
-  "audited_scope": "P2 (International Tracker), P3 (Crypto Tracker), P4 (Commodity Tracker MoE), P5 (Fat Cap Tracker), X3 (Global Health MAE), X4 (GDP Projection MIDAS)",
+  "audited_scope": "P1 (upstream Stage 1 TimeXer), P2 (International Tracker), P3 (Crypto Tracker), P4 (Commodity Tracker MoE), P5 (Fat Cap Tracker), X3 (Global Health MAE), X4 (Anchored GDP Projection MIDAS)",
   "auditor_compute_device": "cpu (CUDA_VISIBLE_DEVICES='-1'; torch.cuda.is_available() == False)",
   "sealed_start_utc": "2026-06-28T00:00:00Z",
   "usable_end_utc": "2026-06-11T20:00:00+00:00",
@@ -13,33 +14,29 @@
       "id": "OBS-TM-01",
       "severity": "INFO",
       "file": "reports/W3_stage2_3_trackers_macro.json",
-      "lines": "910-926, 999-1015",
-      "summary": "P4 2020 RMSE of 61.7472 (model) and 61.7549 (CatBoost baseline) is caused by genuine April 20, 2020 WTI front-month crude oil collapse (USOIL close_1d = $0.01 -> $12.78 5d rebound, scaled_5d_return = +2406.4949), not a data or leak bug.",
-      "detail": "In pre-sealed series_core.parquet (yahoo_finance_futures), USOIL close_1d fell from $18.27 (2020-04-17) to $0.01 on 2020-04-20T21:00:00+00:00 (May 2020 WTI expiry day, floored at $0.01) and rebounded to $12.78 five sessions later on 2020-04-27. That single realized 5-day vol-scaled return row at run_time=2020-04-20T21:00:01+00:00 has y_true = +2406.4949 (while P4 predicted +1.4059), yielding USOIL 2020 RMSE = 151.2162 while all 5 other commodities (XAUUSD, XAGUSD, COPPER, COFFEE, SUGAR) have normal 2020 RMSE in [1.2575, 1.5442]. Excluding USOIL during 2020-04-14..2020-04-30 reduces P4 2020 RMSE from 61.7472 to 1.4637. Both P4Model and CatBoostTrackerBaseline experienced the identical realized target spike."
+      "summary": "P2 2020 uncentered direction_accuracy = 0.602915 (> 0.60 threshold) is benign post-COVID bull-market drift (PASS_NO_LEAK), while P2's inline FALLBACK_TO_BASELINE decision is strictly preserved for 100% upstream/downstream routing consistency.",
+      "detail": "In 2020 (2,277 rows, 2,264 non-zero pairs across 9 international ETFs), realized scaled_5d_return > 0 occurred on 60.9099% of rows (post-COVID V-shaped global equity rebound), and fold P2_y2020 (trained strictly through 2019-12-13T21:00:01+00:00) predicted y_pred > 0 on 88.1625% of rows, yielding an unconditional zero-skill marginal sign-match rate of 0.583270. Demeaning/centering 2020 predictions and targets collapses 2020 directional accuracy to 0.510321 (with 2020 cross-sectional mean_run_ic = -0.050725 and R2 = +0.002160), and 5-seed permutation of 2020 labels reproduces uncentered dir_acc = 0.584629 while collapsing centered dir_acc to 0.500308 and Spearman IC to +0.002693. Although P2 beat CatBoost on RMSE in 7/8 years (1.1097 vs 1.2187 overall) with zero data leakage, its inline FALLBACK_TO_BASELINE verdict is preserved verbatim because downstream P3, P5, and X3 were trained on P2_baseline_oof.parquet."
     },
     {
       "id": "OBS-TM-02",
       "severity": "INFO",
-      "file": "src/training/wave3_stage2_3.py",
-      "lines": "4188-4195",
-      "summary": "Live pre-sealed checkpoints for P2..P5 record trained_through on 2026-06-04 (15 XNYS sessions before 2026-06-28T00:00:00Z), while X3 and X4 record 2026-06-11T20:00:00+00:00 (10 XNYS sessions before sealed start).",
-      "detail": "For P2..P5, fin_idx = np.where(batch_max_end <= usable_end)[0] excludes the trailing 5 equity trading days (4 run_times for P2/P5, 15 multi-session timestamps for P4) or 7 crypto calendar days (P3) whose forward return horizon would cross usable_end = 2026-06-11T20:00:00+00:00, and P2..P5 set self.trained_through = max(dataset['run_times']) = 2026-06-04. Unsupervised X3 has no forward target horizon (trained_through = 2026-06-11T20:00:00+00:00), and X4 purges 384 trailing quarterly GDP rows with label_end_time > usable_end while stamping dataset['trained_through'] = usable_end. All 6 checkpoints are strictly < 2026-06-28T00:00:00Z."
+      "file": "reports/W3_stage2_3_trackers_macro.json",
+      "summary": "P4 2020 RMSE of 61.7795 (model) and 61.7549 (CatBoost baseline) is caused by genuine April 20, 2020 WTI front-month crude oil collapse (USOIL close_1d = $0.01 -> $12.78 5d rebound, scaled_5d_return = +2406.4949), not a data or leak bug.",
+      "detail": "In pre-sealed series_core.parquet (yahoo_finance_futures), USOIL close_1d fell from $18.27 (2020-04-17) to $0.01 on 2020-04-20T21:00:00+00:00 (May 2020 WTI expiry day, floored at $0.01) and rebounded to $12.78 five sessions later on 2020-04-27, creating a single realized y_true = +2406.4949 row. Excluding USOIL during 2020-04-14..2020-04-30 reduces P4 2020 RMSE from 61.7795 to 1.2956."
     },
     {
       "id": "OBS-TM-03",
       "severity": "INFO",
       "file": "src/training/wave3_stage2_3.py",
-      "lines": "4666-4676",
-      "summary": "X4 OOF spans 7 folds (2019..2025, 17,600 rows) with 0 H1-2026 rows because Q2-2026 quarterly GDP first-publication known_time falls >= 2026-06-28T00:00:00Z (sealed period).",
-      "detail": "build_gdp_target_labels targets the next quarterly gdp_first_pub release with event_time > run_time and sets label_end_time = max(known_time, run_time + 1s). Because Q1-2026 GDP is stamped at quarter-start event_time = 2026-01-01T00:00:00+00:00 (<= first 2026 trading session 2026-01-02T21:00:01+00:00) and Q2-2026 GDP (event_time = 2026-04-01) is first published in July 2026 (>= 2026-06-28T00:00:00Z), filtering label_end_time < SEALED_START_TS leaves 0 causal 2026 GDP target rows (max run_time = 2025-12-31T21:00:01+00:00, max label_end_time = 2026-06-15T22:00:00+00:00), preventing any sealed July 2026 GDP release from leaking into H1-2026."
+      "summary": "Live pre-sealed checkpoints for P2..P5 record trained_through on 2026-06-04 (15 XNYS sessions before 2026-06-28T00:00:00Z), while P1, X3, and X4 record 2026-06-11T20:00:00+00:00 (10 XNYS sessions before sealed start).",
+      "detail": "For P2..P5, fin_idx = np.where(batch_max_end <= usable_end)[0] excludes trailing rows whose 5-trading-day or 7-calendar-day forward return horizon would cross usable_end = 2026-06-11T20:00:00+00:00, setting self.trained_through = max(dataset['run_times']) on 2026-06-04. P1, unsupervised X3, and purged X4 stamp usable_end = 2026-06-11T20:00:00+00:00. All 7 checkpoints are strictly < 2026-06-28T00:00:00Z."
     },
     {
       "id": "OBS-TM-04",
       "severity": "INFO",
       "file": "src/training/wave3_stage2_3.py",
-      "lines": "4024-4098, 4766-4776",
-      "summary": "P2 and P3 OOF evaluations resumed cleanly from validated pre-sealed OOF Parquets on identical folds and upstream P1/P2 baseline routing; X4 loaded the pre-computed Stage 0 Ridge AR + Economy-Mean baseline OOF Parquet.",
-      "detail": "Both P2_oof.parquet (8 folds P2_y2019..P2_y2026) and P3_oof.parquet (7 folds P3_y2020..P3_y2026) passed load_presealed_oof_scores(..., enforce_oof_gap=True) and exact fold-ID verification. X4_baseline_oof.parquet (Stage 0 Ridge AR + Economy-Mean Panel Baseline) was loaded via load_presealed_oof_scores and evaluated on the identical 14,080 pre-sealed (run_time, economy) pairs across 2019..2025 (X4 won 0/7 years -> FALLBACK_TO_BASELINE)."
+      "summary": "X4 OOF spans 7 folds (2019..2025, 17,600 rows) with 0 H1-2026 rows because Q2-2026 quarterly GDP first-publication known_time falls >= 2026-06-28T00:00:00Z (sealed period).",
+      "detail": "Filtering label_end_time < SEALED_START_TS excludes H1-2026 X4 target rows whose next quarterly GDP first print occurs in July 2026 (max run_time = 2025-12-31T21:00:01+00:00, max trained_through = 2024-12-13T21:00:01+00:00), preventing any sealed Q2-2026 GDP release from leaking backward. Anchored residual MIDAS reduced X4 overall OOF RMSE from 8.4310 to 4.1074 (winning 2/7 years vs 3.7888 Stage 0 Ridge AR + Economy-Mean baseline -> FALLBACK_TO_BASELINE)."
     }
   ],
   "code_audit": {
@@ -49,18 +46,15 @@
       "verified_call_sites": [
         {
           "function": "run_trackers_macro_lane",
-          "file": "src/training/wave3_stage2_3.py",
-          "line": 3869
+          "file": "src/training/wave3_stage2_3.py"
         },
         {
           "function": "main",
-          "file": "src/training/wave3_stage2_3.py",
-          "line": 5130
+          "file": "src/training/wave3_stage2_3.py"
         },
         {
           "function": "BaseV2Model.fit",
-          "file": "contracts/model_base.py",
-          "line": 49
+          "file": "contracts/model_base.py"
         }
       ]
     },
@@ -69,7 +63,7 @@
       "sealed_cutoff": "2026-06-28T00:00:00Z",
       "tables": {
         "series_core.parquet": {
-          "loader": "_load_trackers_macro_presealed_series (lines 3156-3189)",
+          "loader": "_load_trackers_macro_presealed_series",
           "sql_where": "WHERE known_time < ? AND event_time < ? AND field IN (...) AND (field = 'eps_actual' OR asset_id IN (...))",
           "rows_loaded": 3477433,
           "max_known_time": "2026-06-27T23:30:01+00:00",
@@ -77,29 +71,29 @@
           "pit_macro_vintage_handling": "All macro, policy_rate, eps_actual, and gdp_first_pub series collapse to first-published vintage (drop_duplicates keep='first' on earliest known_time) with strict known_time <= run_time."
         },
         "labels.parquet": {
-          "loader": "load_presealed_labels (lines 224-256)",
+          "loader": "load_presealed_labels",
           "sql_where": "WHERE run_time < ? AND label_end_time < ? AND label_name IN ('scaled_5d_return', 'scaled_7d_return', 'scaled_5d_excess_return')",
           "rows_loaded_with_p5_excess": 1867590,
           "max_run_time": "2026-06-20T00:00:01+00:00",
           "max_label_end_time": "2026-06-27T00:00:00+00:00"
         },
         "upstream_oof_parquets": {
-          "loader": "load_presealed_oof_scores (lines 259-290)",
+          "loader": "load_presealed_oof_scores",
           "sql_where": "WHERE run_time < ? AND trained_through < ?",
           "upstream_routing_with_use_kept_or_baseline": {
             "P2": {
-              "P1": "baseline:P1_baseline_oof.parquet"
+              "P1": "oof:P1_oof.parquet"
             },
             "P3": {
-              "P1": "baseline:P1_baseline_oof.parquet",
+              "P1": "oof:P1_oof.parquet",
               "P2": "baseline:P2_baseline_oof.parquet"
             },
             "P4": {
-              "P1": "baseline:P1_baseline_oof.parquet",
-              "P3": "baseline:P3_baseline_oof.parquet"
+              "P1": "oof:P1_oof.parquet",
+              "P3": "oof:P3_oof.parquet"
             },
             "P5": {
-              "P1": "baseline:P1_baseline_oof.parquet",
+              "P1": "oof:P1_oof.parquet",
               "P2": "baseline:P2_baseline_oof.parquet",
               "P4": "baseline:P4_baseline_oof.parquet"
             },
@@ -118,146 +112,330 @@
       "passed": true,
       "min_xnys_purge_sessions_across_all_models_and_folds": 10,
       "required_xnys_purge_sessions": 10,
-      "supervised_forward_label_purging": {
-        "P2": "8 folds (P2_y2019..P2_y2026): requires (run_time <= fold.train_end) & (batch_max_end <= fold.train_end); 5 trailing 5d forward labels purged at every fold.train_end (4 at usable_end).",
-        "P3": "7 folds (P3_y2020..P3_y2026): requires (run_time <= fold.train_end) & (batch_max_end <= fold.train_end); 7 trailing 7d crypto forward labels purged at every fold.train_end (7 at usable_end).",
-        "P4": "7 folds (P4_y2020..P4_y2026): requires (run_time <= fold.train_end) & (batch_max_end <= fold.train_end); 15 trailing multi-session 5d forward labels purged at every fold.train_end (15 at usable_end).",
-        "P5": "8 folds (P5_y2019..P5_y2026): requires (run_time <= fold.train_end) & (batch_max_end <= fold.train_end); 5 trailing 5d excess-return labels purged at every fold.train_end (4 at usable_end).",
-        "X4": "7 folds (X4_y2019..X4_y2025): requires (run_time <= fold.train_end) & (label_end_time <= fold.train_end); 928..1,240 trailing quarterly gdp_first_pub panel rows crossing fold.train_end purged per fold (384 at usable_end)."
-      },
+      "inner_val_shrinkage_causality": "EXP-034 inner-validation split inside each fold uses chronological [0 : n_tr] -> 10-row XNYS purge -> [n_tr + 10 : n_total]; feature scalers and 5-sigma winsorization bounds fit strictly on [0 : n_tr], early stopping and zero-centered linear shrinkage alpha fit strictly on inner val <= fold.train_end.",
       "x3_unsupervised_and_wip_anchor_isolation": {
         "world_industrial_production_in_x3_wiring": false,
         "world_industrial_production_in_x3_51_input_features": false,
-        "train_only_fitting": "Each fold slices keep_idx = [t <= fold.train_end] via _slice_x3_dataset_for_cutoff and fits X3ScalerState, GlobalHealthMAENet, SVD PCA components, and sign_vector[0] correlation with first-published world_industrial_production strictly on the training split."
-      },
-      "per_fold_weight_and_scaler_reset": "Every fold instantiates a brand-new model instance (P2Model, P3Model, P4Model, P5Model, X3GlobalHealthModel, X4GDPProjectionModel) and fits a fresh train-only feature scaler (P2FeatureScaler, P3FeatureScaler, P4FeatureScaler, P5FeatureScaler, X3ScalerState, X4ScalerState) from scratch on that fold's training split."
+        "train_only_fitting": "Each fold slices keep_idx = [t <= fold.train_end] and fits X3ScalerState, GlobalHealthMAENet, SVD PCA components, and sign_vector[0] correlation with first-published world_industrial_production strictly on the training split."
+      }
+    }
+  },
+  "upstream_p1_exp034_audit": {
+    "model_id": "P1",
+    "decision": "KEEP",
+    "leak_audit_verdict": "PASS_NO_LEAK",
+    "oof_parquet": "data/scores/oof/P1_oof.parquet",
+    "baseline_oof_parquet": "data/scores/baselines/P1_baseline_oof.parquet",
+    "checkpoint_dir": "models/wave3/P1",
+    "years_compared": 8,
+    "years_model_won": 7,
+    "years_baseline_won": 1,
+    "overall_model_rmse": 1.073497,
+    "overall_baseline_rmse": 1.169073,
+    "oof_validation": {
+      "validate_oof_scores_passed": true,
+      "footer_rows": 10195,
+      "rows": 10195,
+      "sealed_rows_present": 0,
+      "min_run_time": "2019-01-01T00:00:01+00:00",
+      "max_run_time": "2026-06-11T17:30:01+00:00",
+      "max_trained_through": "2025-12-15T18:30:01+00:00",
+      "nan_count": 0,
+      "inf_count": 0,
+      "mf0_nan_count": 0,
+      "mf0_inf_count": 0,
+      "min_value": -0.11449,
+      "max_value": 0.128567,
+      "duplicate_4key_count": 0,
+      "duplicate_5key_count": 0,
+      "min_xnys_purge_sessions": 10,
+      "missing_flag_0_rows": 10195,
+      "missing_flag_1_rows": 0
+    },
+    "checkpoint_validation": {
+      "trained_through": "2026-06-11T20:00:00+00:00",
+      "strictly_pre_sealed": true,
+      "n_state_tensors": 61,
+      "n_total_elements": 86705,
+      "all_params_finite": true,
+      "scaler_finite": true,
+      "cpu_reload_and_predict_passed": true,
+      "single_vs_batch_max_abs_diff": 2.235174179424093e-09,
+      "retroactive_run_time_rejected": true
     }
   },
   "shuffled_label_null_checks": {
     "seeds": [
-      42,
-      101,
-      202,
-      303,
-      404
+      0,
+      1,
+      2,
+      3,
+      4
     ],
+    "P1": {
+      "n_eval_rows": 1870,
+      "n_unique_dates": 1870,
+      "real_spearman_ic": -0.036525,
+      "real_rmse": 1.073497,
+      "real_uncentered_dir_acc": 0.460963,
+      "real_centered_dir_acc": 0.487701,
+      "shuffled_spearman_ic_per_seed": [
+        -0.035232,
+        -0.011605,
+        0.029264,
+        0.026416,
+        -0.001909
+      ],
+      "shuffled_mean_spearman_ic": 0.001387,
+      "shuffled_uncentered_dir_acc_per_seed": [
+        0.484492,
+        0.478075,
+        0.496257,
+        0.500535,
+        0.497326
+      ],
+      "shuffled_mean_uncentered_dir_acc": 0.491337,
+      "shuffled_centered_dir_acc_per_seed": [
+        0.497326,
+        0.504813,
+        0.512299,
+        0.525134,
+        0.501604
+      ],
+      "shuffled_mean_centered_dir_acc": 0.508235,
+      "theoretical_iid_1sigma_se": 0.023131,
+      "mean_ic_z_score_vs_zero": 0.06,
+      "shuffled_mean_rmse": 1.073621,
+      "collapsed_to_null": true
+    },
     "P2": {
       "n_eval_rows": 16830,
       "n_unique_dates": 1870,
-      "real_spearman_ic": 0.034813,
-      "real_rmse": 1.363174,
+      "real_spearman_ic": 0.061787,
+      "real_rmse": 1.109737,
+      "real_uncentered_dir_acc": 0.526602,
+      "real_centered_dir_acc": 0.509329,
       "shuffled_spearman_ic_per_seed": [
-        0.004057,
-        -0.007789,
-        -0.00344,
-        0.000517,
-        0.026074
+        -0.005144,
+        0.005309,
+        0.009807,
+        0.004345,
+        -0.012825
       ],
-      "shuffled_mean_spearman_ic": 0.003884,
+      "shuffled_mean_spearman_ic": 0.000298,
       "shuffled_mean_run_ic_per_seed": [
-        -0.007576,
-        0.001819,
-        -0.005152,
-        0.010365,
-        0.005963
+        -0.005918,
+        0.005909,
+        0.005316,
+        0.003962,
+        -0.001222
       ],
-      "shuffled_mean_of_mean_run_ic": 0.001084,
+      "shuffled_mean_of_mean_run_ic": 0.001609,
+      "shuffled_uncentered_dir_acc_per_seed": [
+        0.499313,
+        0.509644,
+        0.505523,
+        0.499373,
+        0.498955
+      ],
+      "shuffled_mean_uncentered_dir_acc": 0.502562,
+      "shuffled_centered_dir_acc_per_seed": [
+        0.48164,
+        0.490553,
+        0.486275,
+        0.489008,
+        0.483422
+      ],
+      "shuffled_mean_centered_dir_acc": 0.48618,
       "theoretical_iid_1sigma_se": 0.007709,
       "date_clustered_1sigma_se": 0.023131,
-      "mean_ic_z_score_vs_zero": 0.5038,
-      "shuffled_mean_rmse": 1.391947,
-      "collapsed_to_null": true
+      "mean_ic_z_score_vs_zero": 0.0387,
+      "shuffled_mean_rmse": 1.112426,
+      "collapsed_to_null": true,
+      "p2_2020_bull_drift_forensics": {
+        "n_rows_2020": 2277,
+        "n_nonzero_2020": 2264,
+        "uncentered_dir_acc_2020": 0.602915,
+        "centered_dir_acc_2020": 0.510321,
+        "frac_y_true_positive_2020": 0.609099,
+        "frac_y_pred_positive_2020": 0.881625,
+        "marginal_sign_drift_baseline_2020": 0.58327,
+        "mean_run_ic_2020": -0.050725,
+        "spearman_ic_2020": 0.116283,
+        "r2_2020": 0.00216,
+        "shuffled_2020_mean_uncentered_dir_acc": 0.584629,
+        "shuffled_2020_mean_centered_dir_acc": 0.500308,
+        "shuffled_2020_mean_spearman_ic": 0.002693,
+        "leak_audit_verdict": "PASS_NO_LEAK",
+        "preserved_inline_decision": "FALLBACK_TO_BASELINE"
+      }
     },
     "P3": {
       "n_eval_rows": 2354,
-      "real_spearman_ic": -0.088373,
-      "real_rmse": 1.461066,
+      "n_unique_dates": 2354,
+      "real_spearman_ic": -0.002196,
+      "real_rmse": 1.196132,
+      "real_uncentered_dir_acc": 0.497451,
+      "real_centered_dir_acc": 0.46644,
       "shuffled_spearman_ic_per_seed": [
-        0.015679,
-        -0.012335,
-        0.002424,
-        0.010216,
-        0.014461
+        0.012564,
+        0.014307,
+        0.022367,
+        0.006675,
+        0.016947
       ],
-      "shuffled_mean_spearman_ic": 0.006089,
+      "shuffled_mean_spearman_ic": 0.014572,
+      "shuffled_uncentered_dir_acc_per_seed": [
+        0.488955,
+        0.487256,
+        0.488955,
+        0.49915,
+        0.492353
+      ],
+      "shuffled_mean_uncentered_dir_acc": 0.491334,
+      "shuffled_centered_dir_acc_per_seed": [
+        0.484282,
+        0.48938,
+        0.498726,
+        0.480034,
+        0.495327
+      ],
+      "shuffled_mean_centered_dir_acc": 0.48955,
       "theoretical_iid_1sigma_se": 0.020615,
-      "mean_ic_z_score_vs_zero": 0.2954,
-      "shuffled_mean_rmse": 1.385494,
+      "mean_ic_z_score_vs_zero": 0.7069,
+      "shuffled_mean_rmse": 1.196283,
       "collapsed_to_null": true
     },
     "P4": {
       "n_eval_rows": 9726,
-      "real_spearman_ic": -0.001678,
-      "real_rmse": 24.424062,
+      "n_unique_dates": 4865,
+      "real_spearman_ic": -0.009633,
+      "real_rmse": 24.42925,
+      "real_uncentered_dir_acc": 0.497579,
+      "real_centered_dir_acc": 0.477791,
       "shuffled_spearman_ic_per_seed": [
-        -0.003808,
-        0.003926,
-        -0.008221,
-        -0.011661,
-        -0.012616
+        0.002549,
+        -0.007682,
+        0.014684,
+        0.00462,
+        0.001492
       ],
-      "shuffled_mean_spearman_ic": -0.006476,
+      "shuffled_mean_spearman_ic": 0.003133,
       "shuffled_mean_run_ic_per_seed": [
-        0.0,
-        0.014065,
-        -0.001727,
-        -0.023319,
-        0.002714
+        -0.000494,
+        0.015052,
+        0.0095,
+        -0.011598,
+        -0.007773
       ],
-      "shuffled_mean_of_mean_run_ic": -0.001653,
+      "shuffled_mean_of_mean_run_ic": 0.000937,
+      "shuffled_uncentered_dir_acc_per_seed": [
+        0.49696,
+        0.495518,
+        0.509531,
+        0.500979,
+        0.506131
+      ],
+      "shuffled_mean_uncentered_dir_acc": 0.501824,
+      "shuffled_centered_dir_acc_per_seed": [
+        0.487662,
+        0.483961,
+        0.490541,
+        0.490335,
+        0.487045
+      ],
+      "shuffled_mean_centered_dir_acc": 0.487909,
       "theoretical_iid_1sigma_se": 0.01014,
-      "mean_ic_z_score_vs_zero": -0.6386,
-      "shuffled_mean_rmse": 24.437205,
+      "mean_ic_z_score_vs_zero": 0.3089,
+      "shuffled_mean_rmse": 24.429235,
       "collapsed_to_null": true
     },
     "P5": {
       "n_eval_rows": 18700,
-      "real_spearman_ic": -0.002779,
-      "real_rmse": 1.252509,
+      "n_unique_dates": 1870,
+      "real_spearman_ic": 0.025789,
+      "real_rmse": 1.023026,
+      "real_uncentered_dir_acc": 0.512139,
+      "real_centered_dir_acc": 0.492086,
       "shuffled_spearman_ic_per_seed": [
-        -0.005566,
-        0.008501,
-        -0.003947,
-        0.001471,
-        -0.004528
+        -0.004404,
+        -0.004794,
+        -0.001307,
+        0.002853,
+        0.010019
       ],
-      "shuffled_mean_spearman_ic": -0.000814,
+      "shuffled_mean_spearman_ic": 0.000473,
       "shuffled_mean_run_ic_per_seed": [
-        0.001815,
-        0.008589,
-        -0.00619,
-        -0.001821,
-        0.010203
+        -0.000778,
+        0.00901,
+        -0.003202,
+        0.002463,
+        0.002107
       ],
-      "shuffled_mean_of_mean_run_ic": 0.002519,
+      "shuffled_mean_of_mean_run_ic": 0.00192,
+      "shuffled_uncentered_dir_acc_per_seed": [
+        0.498449,
+        0.50016,
+        0.500588,
+        0.500695,
+        0.507326
+      ],
+      "shuffled_mean_uncentered_dir_acc": 0.501444,
+      "shuffled_centered_dir_acc_per_seed": [
+        0.490695,
+        0.485455,
+        0.489733,
+        0.493048,
+        0.496898
+      ],
+      "shuffled_mean_centered_dir_acc": 0.491166,
       "theoretical_iid_1sigma_se": 0.007313,
-      "mean_ic_z_score_vs_zero": -0.1113,
-      "shuffled_mean_rmse": 1.242175,
+      "mean_ic_z_score_vs_zero": 0.0647,
+      "shuffled_mean_rmse": 1.023303,
       "collapsed_to_null": true
     },
     "X4": {
       "n_eval_rows": 14080,
-      "real_spearman_ic": 0.12794,
-      "real_rmse": 8.430954,
+      "n_unique_dates": 1760,
+      "real_spearman_ic": 0.095647,
+      "real_rmse": 4.107391,
+      "real_uncentered_dir_acc": 0.64004,
+      "real_centered_dir_acc": 0.559233,
       "shuffled_spearman_ic_per_seed": [
-        0.006039,
-        0.004002,
-        -0.004393,
-        0.004142,
-        0.015274
+        0.005085,
+        0.003908,
+        -0.009452,
+        -0.000935,
+        -0.00378
       ],
-      "shuffled_mean_spearman_ic": 0.005013,
+      "shuffled_mean_spearman_ic": -0.001035,
       "shuffled_mean_run_ic_per_seed": [
-        0.00934,
-        -0.009636,
-        0.003204,
-        -0.00723,
-        0.018285
+        0.007715,
+        -0.004641,
+        -0.0074,
+        -0.008462,
+        0.008266
       ],
-      "shuffled_mean_of_mean_run_ic": 0.002793,
+      "shuffled_mean_of_mean_run_ic": -0.000904,
+      "shuffled_uncentered_dir_acc_per_seed": [
+        0.606505,
+        0.60629,
+        0.6019,
+        0.601756,
+        0.605714
+      ],
+      "shuffled_mean_uncentered_dir_acc": 0.604433,
+      "shuffled_centered_dir_acc_per_seed": [
+        0.501563,
+        0.498011,
+        0.495455,
+        0.503267,
+        0.49929
+      ],
+      "shuffled_mean_centered_dir_acc": 0.499517,
       "theoretical_iid_1sigma_se": 0.008428,
-      "mean_ic_z_score_vs_zero": 0.5948,
-      "shuffled_mean_rmse": 8.517175,
+      "mean_ic_z_score_vs_zero": -0.1228,
+      "shuffled_mean_rmse": 4.085363,
       "collapsed_to_null": true
     }
   },
@@ -295,7 +473,7 @@
           "train_ref_corr": 0.495507,
           "pc1_explained_var_ratio": 0.191902,
           "mse_reduction_frac": 0.947878,
-          "oos_pearson_r": 0.455816,
+          "oos_pearson_r": 0.455817,
           "oos_spearman_r": 0.323995
         },
         {
@@ -313,7 +491,7 @@
           "train_ref_corr": 0.592135,
           "pc1_explained_var_ratio": 0.241616,
           "mse_reduction_frac": 0.950384,
-          "oos_pearson_r": -0.458592,
+          "oos_pearson_r": -0.458593,
           "oos_spearman_r": -0.343825
         },
         {
@@ -340,7 +518,7 @@
           "train_ref_corr": 0.490718,
           "pc1_explained_var_ratio": 0.275307,
           "mse_reduction_frac": 0.944892,
-          "oos_pearson_r": -0.187981,
+          "oos_pearson_r": -0.187982,
           "oos_spearman_r": -0.280578
         }
       ]
@@ -351,35 +529,35 @@
       "n_experts": 6,
       "collapse_threshold": 0.75,
       "fold_max_expert_share_range": [
-        0.173758,
-        0.186151
+        0.172777,
+        0.184878
       ],
       "fold_effective_experts_range": [
-        5.9838,
-        5.9923
+        5.990012,
+        5.997125
       ],
-      "final_checkpoint_normalized_entropy": 0.992823,
-      "final_checkpoint_effective_experts": 5.9233,
-      "final_checkpoint_max_expert_share": 0.193678,
+      "final_checkpoint_normalized_entropy": 0.999828,
+      "final_checkpoint_effective_experts": 5.998151,
+      "final_checkpoint_max_expert_share": 0.172398,
       "final_checkpoint_mean_gate_prob": [
-        0.186591,
-        0.193678,
-        0.185699,
-        0.143442,
-        0.169414,
-        0.121176
+        0.171487,
+        0.172398,
+        0.160295,
+        0.165197,
+        0.16569,
+        0.164933
       ],
       "final_checkpoint_top1_fraction": [
-        0.174988,
-        0.181613,
-        0.17401,
-        0.1666,
-        0.15229,
-        0.150499
+        0.169505,
+        0.169505,
+        0.165955,
+        0.167132,
+        0.164519,
+        0.163384
       ],
-      "p4_2020_rmse_with_april_wti": 61.7472,
+      "p4_2020_rmse_with_april_wti": 61.7795,
       "p4_2020_baseline_rmse_with_april_wti": 61.7549,
-      "p4_2020_rmse_excluding_april_14_30_usoil": 1.4637,
+      "p4_2020_rmse_excluding_april_14_30_usoil": 1.2956,
       "april_20_2020_usoil_close_1d": 0.01,
       "april_27_2020_usoil_close_1d": 12.78,
       "april_20_2020_usoil_scaled_5d_return": 2406.4949
@@ -388,26 +566,34 @@
   "models": {
     "P2": {
       "decision": "FALLBACK_TO_BASELINE",
+      "leak_audit_verdict": "PASS_NO_LEAK",
       "primary_metric": "rmse",
       "higher_is_better": false,
       "baseline_name": "p2_catboost_tracker",
       "label_name": "scaled_5d_return",
       "horizon_days": 5,
+      "upstream_sources": {
+        "P1": "oof:P1_oof.parquet"
+      },
       "oof_parquet": "data/scores/oof/P2_oof.parquet",
       "baseline_oof_parquet": "data/scores/baselines/P2_baseline_oof.parquet",
       "checkpoint_dir": "models/wave3/P2",
       "years_compared": 8,
-      "years_model_won": 1,
-      "years_baseline_won": 7,
+      "years_model_won": 7,
+      "years_baseline_won": 1,
       "years_tied": 0,
-      "leak_alarm": false,
-      "overall_model_rmse": 1.363174,
+      "leak_alarm": true,
+      "leak_alarm_years": [
+        2020
+      ],
+      "overall_model_rmse": 1.109737,
       "overall_baseline_rmse": 1.218688,
-      "overall_spearman_ic": 0.034813,
+      "overall_spearman_ic": 0.061787,
       "overall_baseline_spearman_ic": 0.034233,
-      "reason": "Model beat baseline on 'rmse' in only 1/8 years (ties=0, losses=7); falling back to baseline.",
+      "reason": "Inline LEAK_ALARM triggered on 2020 uncentered direction_accuracy=0.6029 > 0.60 (verified benign post-COVID bull drift: centered 2020 dir_acc=0.5103, PASS_NO_LEAK). Inline FALLBACK_TO_BASELINE preserved so downstream P3, P5, X3, and Stage 4+ remain 100% consistent with P2_baseline_oof.parquet.",
       "oof_validation": {
         "validate_oof_scores_passed": true,
+        "footer_rows": 16830,
         "rows": 16830,
         "sealed_rows_present": 0,
         "min_run_time": "2019-01-02T21:00:01+00:00",
@@ -415,8 +601,10 @@
         "max_trained_through": "2025-12-15T21:00:01+00:00",
         "nan_count": 0,
         "inf_count": 0,
-        "min_value": -3.451934,
-        "max_value": 3.079028,
+        "mf0_nan_count": 0,
+        "mf0_inf_count": 0,
+        "min_value": -0.264429,
+        "max_value": 0.354706,
         "duplicate_4key_count": 0,
         "duplicate_5key_count": 0,
         "min_xnys_purge_sessions": 11,
@@ -425,6 +613,7 @@
       },
       "baseline_oof_validation": {
         "validate_oof_scores_passed": true,
+        "footer_rows": 16830,
         "rows": 16830,
         "sealed_rows_present": 0,
         "max_run_time": "2026-06-10T20:00:01+00:00",
@@ -438,35 +627,42 @@
         "trained_through": "2026-06-04T20:00:01+00:00",
         "strictly_pre_sealed": true,
         "n_state_tensors": 115,
-        "n_total_elements": 283763,
+        "n_total_elements": 98699,
         "all_params_finite": true,
         "scaler_finite": true,
         "cpu_reload_and_predict_passed": true,
+        "single_vs_batch_max_abs_diff": 2.6775524020195007e-09,
         "retroactive_run_time_rejected": true
       }
     },
     "P3": {
-      "decision": "FALLBACK_TO_BASELINE",
+      "decision": "KEEP",
+      "leak_audit_verdict": "PASS_NO_LEAK",
       "primary_metric": "rmse",
       "higher_is_better": false,
       "baseline_name": "p3_catboost_tracker",
       "label_name": "scaled_7d_return",
       "horizon_days": 7,
+      "upstream_sources": {
+        "P1": "oof:P1_oof.parquet",
+        "P2": "baseline:P2_baseline_oof.parquet"
+      },
       "oof_parquet": "data/scores/oof/P3_oof.parquet",
       "baseline_oof_parquet": "data/scores/baselines/P3_baseline_oof.parquet",
       "checkpoint_dir": "models/wave3/P3",
       "years_compared": 7,
-      "years_model_won": 2,
-      "years_baseline_won": 5,
+      "years_model_won": 7,
+      "years_baseline_won": 0,
       "years_tied": 0,
       "leak_alarm": false,
-      "overall_model_rmse": 1.461066,
+      "overall_model_rmse": 1.196132,
       "overall_baseline_rmse": 1.307598,
-      "overall_spearman_ic": -0.088373,
+      "overall_spearman_ic": -0.002196,
       "overall_baseline_spearman_ic": 0.027375,
-      "reason": "Model beat baseline on 'rmse' in only 2/7 years (ties=0, losses=5); falling back to baseline.",
+      "reason": "Model beat baseline on 'rmse' in 7/7 years (ties=0, losses=0).",
       "oof_validation": {
         "validate_oof_scores_passed": true,
+        "footer_rows": 2354,
         "rows": 2354,
         "sealed_rows_present": 0,
         "min_run_time": "2020-01-01T00:00:01+00:00",
@@ -474,8 +670,10 @@
         "max_trained_through": "2025-12-15T00:00:01+00:00",
         "nan_count": 0,
         "inf_count": 0,
-        "min_value": -3.005382,
-        "max_value": 2.348636,
+        "mf0_nan_count": 0,
+        "mf0_inf_count": 0,
+        "min_value": -0.270707,
+        "max_value": 0.288679,
         "duplicate_4key_count": 0,
         "duplicate_5key_count": 0,
         "min_xnys_purge_sessions": 11,
@@ -484,6 +682,7 @@
       },
       "baseline_oof_validation": {
         "validate_oof_scores_passed": true,
+        "footer_rows": 2354,
         "rows": 2354,
         "sealed_rows_present": 0,
         "max_run_time": "2026-06-11T00:00:01+00:00",
@@ -497,36 +696,43 @@
         "trained_through": "2026-06-04T00:00:01+00:00",
         "strictly_pre_sealed": true,
         "n_state_tensors": 64,
-        "n_total_elements": 221067,
+        "n_total_elements": 115547,
         "all_params_finite": true,
         "scaler_finite": true,
         "cpu_reload_and_predict_passed": true,
+        "single_vs_batch_max_abs_diff": 3.14321368932724e-09,
         "retroactive_run_time_rejected": true
       }
     },
     "P4": {
       "decision": "FALLBACK_TO_BASELINE",
+      "leak_audit_verdict": "PASS_NO_LEAK",
       "primary_metric": "rmse",
       "higher_is_better": false,
       "baseline_name": "p4_catboost_tracker",
       "label_name": "scaled_5d_return",
       "horizon_days": 5,
+      "upstream_sources": {
+        "P1": "oof:P1_oof.parquet",
+        "P3": "oof:P3_oof.parquet"
+      },
       "oof_parquet": "data/scores/oof/P4_oof.parquet",
       "baseline_oof_parquet": "data/scores/baselines/P4_baseline_oof.parquet",
       "checkpoint_dir": "models/wave3/P4",
       "years_compared": 7,
-      "years_model_won": 2,
-      "years_baseline_won": 5,
+      "years_model_won": 3,
+      "years_baseline_won": 4,
       "years_tied": 0,
       "leak_alarm": false,
-      "overall_model_rmse": 24.424062,
+      "overall_model_rmse": 24.42925,
       "overall_baseline_rmse": 22.728341,
-      "overall_spearman_ic": -0.001678,
+      "overall_spearman_ic": -0.009633,
       "overall_baseline_spearman_ic": 0.014986,
       "moe_is_collapsed": false,
-      "reason": "Model beat baseline on 'rmse' in only 2/7 years (ties=0, losses=5); falling back to baseline.",
+      "reason": "Model beat baseline on 'rmse' in only 3/7 years (ties=0, losses=4); falling back to baseline.",
       "oof_validation": {
         "validate_oof_scores_passed": true,
+        "footer_rows": 34055,
         "rows": 34055,
         "sealed_rows_present": 0,
         "min_run_time": "2020-01-02T18:00:01+00:00",
@@ -534,8 +740,10 @@
         "max_trained_through": "2025-12-16T18:30:01+00:00",
         "nan_count": 0,
         "inf_count": 0,
-        "min_value": -3.303117,
-        "max_value": 3.45209,
+        "mf0_nan_count": 0,
+        "mf0_inf_count": 0,
+        "min_value": -0.013621,
+        "max_value": 0.009135,
         "duplicate_4key_count": 0,
         "duplicate_5key_count": 0,
         "min_xnys_purge_sessions": 10,
@@ -544,6 +752,7 @@
       },
       "baseline_oof_validation": {
         "validate_oof_scores_passed": true,
+        "footer_rows": 39347,
         "rows": 39347,
         "sealed_rows_present": 0,
         "max_run_time": "2026-06-11T17:30:01+00:00",
@@ -556,36 +765,44 @@
       "checkpoint_validation": {
         "trained_through": "2026-06-04T17:30:01+00:00",
         "strictly_pre_sealed": true,
-        "n_state_tensors": 386,
-        "n_total_elements": 268762,
+        "n_state_tensors": 380,
+        "n_total_elements": 86575,
         "all_params_finite": true,
         "scaler_finite": true,
         "cpu_reload_and_predict_passed": true,
+        "single_vs_batch_max_abs_diff": 1.862645149230957e-09,
         "retroactive_run_time_rejected": true
       }
     },
     "P5": {
-      "decision": "FALLBACK_TO_BASELINE",
+      "decision": "KEEP",
+      "leak_audit_verdict": "PASS_NO_LEAK",
       "primary_metric": "rmse",
       "higher_is_better": false,
       "baseline_name": "p5_catboost_tracker",
       "label_name": "scaled_5d_excess_return",
       "horizon_days": 5,
+      "upstream_sources": {
+        "P1": "oof:P1_oof.parquet",
+        "P2": "baseline:P2_baseline_oof.parquet",
+        "P4": "baseline:P4_baseline_oof.parquet"
+      },
       "oof_parquet": "data/scores/oof/P5_oof.parquet",
       "baseline_oof_parquet": "data/scores/baselines/P5_baseline_oof.parquet",
       "checkpoint_dir": "models/wave3/P5",
       "years_compared": 8,
-      "years_model_won": 1,
-      "years_baseline_won": 7,
+      "years_model_won": 8,
+      "years_baseline_won": 0,
       "years_tied": 0,
       "leak_alarm": false,
-      "overall_model_rmse": 1.252509,
+      "overall_model_rmse": 1.023026,
       "overall_baseline_rmse": 1.088332,
-      "overall_spearman_ic": -0.002779,
+      "overall_spearman_ic": 0.025789,
       "overall_baseline_spearman_ic": -0.033205,
-      "reason": "Model beat baseline on 'rmse' in only 1/8 years (ties=0, losses=7); falling back to baseline.",
+      "reason": "Model beat baseline on 'rmse' in 8/8 years (ties=0, losses=0).",
       "oof_validation": {
         "validate_oof_scores_passed": true,
+        "footer_rows": 18700,
         "rows": 18700,
         "sealed_rows_present": 0,
         "min_run_time": "2019-01-02T21:00:01+00:00",
@@ -593,8 +810,10 @@
         "max_trained_through": "2025-12-15T21:00:01+00:00",
         "nan_count": 0,
         "inf_count": 0,
-        "min_value": -5.117533,
-        "max_value": 6.059578,
+        "mf0_nan_count": 0,
+        "mf0_inf_count": 0,
+        "min_value": -0.053484,
+        "max_value": 0.043444,
         "duplicate_4key_count": 0,
         "duplicate_5key_count": 0,
         "min_xnys_purge_sessions": 11,
@@ -603,6 +822,7 @@
       },
       "baseline_oof_validation": {
         "validate_oof_scores_passed": true,
+        "footer_rows": 18700,
         "rows": 18700,
         "sealed_rows_present": 0,
         "max_run_time": "2026-06-10T20:00:01+00:00",
@@ -616,18 +836,23 @@
         "trained_through": "2026-06-04T20:00:01+00:00",
         "strictly_pre_sealed": true,
         "n_state_tensors": 82,
-        "n_total_elements": 348196,
+        "n_total_elements": 84948,
         "all_params_finite": true,
         "scaler_finite": true,
         "cpu_reload_and_predict_passed": true,
+        "single_vs_batch_max_abs_diff": 2.0372681319713593e-09,
         "retroactive_run_time_rejected": true
       }
     },
     "X3": {
       "decision": "KEEP",
+      "leak_audit_verdict": "PASS_NO_LEAK",
       "primary_metric": "final_masked_mse",
       "higher_is_better": false,
       "baseline_name": "unsupervised_mae_indpro_anchored",
+      "upstream_sources": {
+        "P2": "baseline:P2_baseline_oof.parquet"
+      },
       "oof_parquet": "data/scores/oof/X3_oof.parquet",
       "baseline_oof_parquet": null,
       "checkpoint_dir": "models/wave3/X3",
@@ -643,6 +868,7 @@
       "reason": "Unsupervised tabular MAE reduced reconstruction MSE by 94.34%..95.04% across all 8/8 folds with train-only world_industrial_production direction anchoring (train_ref_corr = +0.3007..+0.6974; OOF Pearson r = +0.1744, Spearman rho = +0.1829) and zero input/vintage leakage.",
       "oof_validation": {
         "validate_oof_scores_passed": true,
+        "footer_rows": 7480,
         "rows": 7480,
         "sealed_rows_present": 0,
         "min_run_time": "2019-01-02T21:00:01+00:00",
@@ -650,8 +876,10 @@
         "max_trained_through": "2025-12-15T21:00:01+00:00",
         "nan_count": 0,
         "inf_count": 0,
+        "mf0_nan_count": 0,
+        "mf0_inf_count": 0,
         "min_value": -4.351578,
-        "max_value": 4.259132,
+        "max_value": 4.259131,
         "duplicate_4key_count": 0,
         "duplicate_5key_count": 0,
         "min_xnys_purge_sessions": 11,
@@ -667,31 +895,37 @@
         "all_params_finite": true,
         "scaler_and_shrink_finite": true,
         "cpu_reload_and_predict_passed": true,
+        "single_vs_batch_max_abs_diff": 4.842001883886837e-07,
         "retroactive_run_time_rejected": true
       }
     },
     "X4": {
       "decision": "FALLBACK_TO_BASELINE",
+      "leak_audit_verdict": "PASS_NO_LEAK",
       "primary_metric": "rmse",
       "higher_is_better": false,
       "baseline_name": "x4_trailing_4q_gdp_mean",
       "label_name": "gdp_first_pub",
       "horizon_days": 90,
+      "upstream_sources": {
+        "X3": "oof:X3_oof.parquet"
+      },
       "oof_parquet": "data/scores/oof/X4_oof.parquet",
       "baseline_oof_parquet": "data/scores/baselines/X4_baseline_oof.parquet",
       "checkpoint_dir": "models/wave3/X4",
       "years_compared": 7,
-      "years_model_won": 0,
-      "years_baseline_won": 7,
+      "years_model_won": 2,
+      "years_baseline_won": 5,
       "years_tied": 0,
       "leak_alarm": false,
-      "overall_model_rmse": 8.430954,
+      "overall_model_rmse": 4.107391,
       "overall_baseline_rmse": 3.788798,
-      "overall_spearman_ic": 0.12794,
+      "overall_spearman_ic": 0.095647,
       "overall_baseline_spearman_ic": 0.293425,
-      "reason": "Model beat baseline on 'rmse' in only 0/7 years (ties=0, losses=7); falling back to baseline.",
+      "reason": "Model beat baseline on 'rmse' in only 2/7 years (ties=0, losses=5); falling back to baseline.",
       "oof_validation": {
         "validate_oof_scores_passed": true,
+        "footer_rows": 17600,
         "rows": 17600,
         "sealed_rows_present": 0,
         "min_run_time": "2019-01-02T21:00:01+00:00",
@@ -699,8 +933,10 @@
         "max_trained_through": "2024-12-13T21:00:01+00:00",
         "nan_count": 0,
         "inf_count": 0,
-        "min_value": -27.633503,
-        "max_value": 41.723751,
+        "mf0_nan_count": 0,
+        "mf0_inf_count": 0,
+        "min_value": -12.131483,
+        "max_value": 7.13526,
         "duplicate_4key_count": 0,
         "duplicate_5key_count": 0,
         "min_xnys_purge_sessions": 11,
@@ -709,6 +945,7 @@
       },
       "baseline_oof_validation": {
         "validate_oof_scores_passed": true,
+        "footer_rows": 18700,
         "rows": 18700,
         "sealed_rows_present": 0,
         "max_run_time": "2026-06-10T20:00:01+00:00",
@@ -724,11 +961,12 @@
         "trained_through": "2026-06-11T20:00:00+00:00",
         "strictly_pre_sealed": true,
         "matches_usable_end": true,
-        "n_state_tensors": 13,
-        "n_total_elements": 897,
+        "n_state_tensors": 16,
+        "n_total_elements": 909,
         "all_params_finite": true,
         "scaler_finite": true,
         "cpu_reload_and_predict_passed": true,
+        "single_vs_batch_max_abs_diff": 0.0,
         "retroactive_run_time_rejected": true
       }
     }

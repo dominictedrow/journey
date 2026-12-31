@@ -208,10 +208,13 @@ benchmarks:
     return_scale_n5: 0.02
     return_scale_n6: 0.04
     decider_threshold: 0.50
+    decider_threshold_equities: 0.50
+    decider_threshold_crypto: 0.35
     equity_benchmark: SPY
     crypto_benchmark: BTC/USD
     macro_sources:
       - fed
+      - fed_fomc
       - gdelt
     positive_words:
       - beat

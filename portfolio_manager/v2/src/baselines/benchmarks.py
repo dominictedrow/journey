@@ -18,6 +18,7 @@ import yaml
 from contracts.asof import filter_pit
 from contracts.validators import _to_utc_ts, validate_scores
 from contracts.wiring import WIRING_TABLE, validate_wiring_inputs
+from src.models.n3_n6.dataset import resolve_decider_threshold
 from src.paths import CONFIGS_DIR
 
 
@@ -135,7 +136,10 @@ def _extract_n2_probs(
         sub = n2.loc[n2["model_id"] == "N2"].copy()
         if sub.empty:
             return None, None
-        sub = sub.loc[pd.to_datetime(sub["run_time"], utc=True) <= run_time].sort_values("run_time")
+        sub = sub.loc[pd.to_datetime(sub["run_time"], utc=True) <= run_time]
+        if "trained_through" in sub.columns and not sub.empty:
+            sub = sub.loc[pd.to_datetime(sub["trained_through"], utc=True) <= run_time]
+        sub = sub.sort_values("run_time")
         if sub.empty:
             return None, None
         eq_p = None
@@ -171,7 +175,10 @@ def _extract_n1_weights(
         sub = n1.loc[(n1["model_id"] == "N1") & (n1["output_name"] == "relevance")].copy()
         if sub.empty:
             return {}
-        sub = sub.loc[pd.to_datetime(sub["run_time"], utc=True) <= run_time].sort_values("run_time")
+        sub = sub.loc[pd.to_datetime(sub["run_time"], utc=True) <= run_time]
+        if "trained_through" in sub.columns and not sub.empty:
+            sub = sub.loc[pd.to_datetime(sub["trained_through"], utc=True) <= run_time]
+        sub = sub.sort_values("run_time")
         sub = sub.loc[sub["missing_flag"] == 0]
         if sub.empty:
             return {}
@@ -346,7 +353,8 @@ class LexiconSentimentBaseline:
         self.model_id = model_id
         self.spec = WIRING_TABLE[model_id]
         base_cfg = load_baselines_config()["benchmarks"]["n3_n6_lexicon_sentiment"]
-        self.config: dict[str, Any] = {**base_cfg, **dict(config or {})}
+        user_cfg = dict(config or {})
+        self.config: dict[str, Any] = {**base_cfg, **user_cfg}
         assets_cfg = _load_assets_yaml()
         self.sector_etfs: list[str] = list(
             self.config.get("sector_etfs") or list(assets_cfg.get("sector_etfs", {}).values())
@@ -356,10 +364,17 @@ class LexiconSentimentBaseline:
             or list(assets_cfg.get("crypto_core", [])) + list(assets_cfg.get("crypto_alts_candidates", []))
         )
         self.smoothing = max(float(self.config.get("smoothing", 1.0)), 1e-6)
-        self.decider_threshold = float(self.config.get("decider_threshold", 0.50))
+        market = "equities" if model_id in ("N3", "N5") else "crypto"
+        mkt_thresh_key = f"decider_threshold_{market}"
+        if "decider_threshold" in user_cfg and mkt_thresh_key not in user_cfg:
+            self.decider_threshold = float(user_cfg["decider_threshold"])
+        else:
+            self.decider_threshold = resolve_decider_threshold(self.config, market)
         self.equity_benchmark = str(self.config.get("equity_benchmark", "SPY"))
         self.crypto_benchmark = str(self.config.get("crypto_benchmark", "BTC/USD"))
-        self.macro_sources = {str(s).lower() for s in self.config.get("macro_sources", ["fed", "gdelt"])}
+        self.macro_sources = {
+            str(s).lower() for s in self.config.get("macro_sources", ["fed", "fed_fomc", "gdelt"])
+        } | {"fed", "fed_fomc"}
         self._pos_pat = _compile_phrase_pattern(self.config.get("positive_words", []))
         self._neg_pat = _compile_phrase_pattern(self.config.get("negative_words", []))
 
@@ -383,18 +398,23 @@ class LexiconSentimentBaseline:
             return 0.0, 1
         num = 0.0
         den = 0.0
+        unweighted_scores: list[float] = []
         for rec in records:
             text = _article_text(rec)
             if not text:
                 continue
+            sc = self.score_text(text)
+            unweighted_scores.append(sc)
             art_id = str(rec["article_id"])
             w = float(weights.get(art_id, 1.0)) if weights else 1.0
             if w <= 0.0 or not np.isfinite(w):
                 continue
-            num += w * self.score_text(text)
+            num += w * sc
             den += w
-        if den <= 0.0:
+        if not unweighted_scores:
             return 0.0, 1
+        if den <= 0.0:
+            return float(np.clip(float(np.mean(unweighted_scores)), -1.0, 1.0)), 0
         return float(np.clip(num / den, -1.0, 1.0)), 0
 
     def predict(
@@ -417,9 +437,11 @@ class LexiconSentimentBaseline:
         art_key = "equity_articles" if is_equity else "crypto_articles"
         out_name = self.spec.output_names[0]
 
+        n2_provided = bool(score_inputs and "N2" in score_inputs and score_inputs["N2"] is not None)
         eq_prob, cr_prob = _extract_n2_probs(score_inputs, rt)
         market_prob = eq_prob if is_equity else cr_prob
-        market_disabled = market_prob is not None and market_prob < self.decider_threshold
+        n2_missing = n2_provided and (market_prob is None)
+        market_disabled = (market_prob is not None and market_prob < self.decider_threshold) or n2_missing
 
         if market_disabled:
             targets = (

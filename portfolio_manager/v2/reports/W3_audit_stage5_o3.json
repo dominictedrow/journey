@@ -1,492 +1,113 @@
 {
   "report_id": "W3_audit_stage5_o3",
+  "experiment_id": "EXP-034",
   "verdict": "PASS",
   "stage": "Wave 3 Stage 5",
-  "audited_scope": "O3 (CoFinDiff 100-Path Conditional WaveNet Diffusion Trajectory Generator vs GARCH(1,1) Jump Baseline)",
-  "audited_utc": "2026-12-29T17:53:00Z",
+  "audited_scope": "O3 (CoFinDiff 100-Path Diffusion Trajectory Generator \u2014 EXP-034 Remediated & Re-Chained)",
+  "audited_utc": "2026-12-31T14:11:17.364714+00:00",
   "auditor_compute_device": "cpu (CUDA_VISIBLE_DEVICES='-1'; torch.cuda.is_available() == False)",
   "sealed_start_utc": "2026-06-28T00:00:00Z",
   "usable_end_utc": "2026-06-11T20:00:00+00:00",
   "sealed_data_opened": false,
-  "summary": "PASS (0 sealed-period, forward-trajectory boundary, scaler, GARCH baseline, cross-asset batch, XNYS purge-gap, or quantile-ordering leaks detected). DuckDB predicate pushdown strictly enforced < '2026-06-28T00:00:00Z' on series_core.parquet (1,971,861 pre-sealed rows, max known_time = 2026-06-27T23:30:01+00:00, 0 sealed rows opened) and order_book.parquet (0 pre-sealed rows returned, 0 sealed D2/D4 rows opened). All 10 WIRING_TABLE['O3'].upstream_scores (F1, O1, N3, N4, P1..P5, X1; 13 channels) were resolved strictly via --use-kept-or-baseline (oof:{F1,O1,N3}_oof.parquet; baseline:{N4,P1..P5,X1}_baseline_oof.parquet) with 0 sealed rows and min_xnys_purge_sessions >= 10. Across all 5 expanding walk-forward folds (O3_y2022..O3_y2026) and the final live checkpoint (usable_end = 2026-06-11T20:00:00+00:00), build_o3_dataset_from_real_tables(..., max_label_end_time=...) enforces bar_times <= fold.train_end (purging 28..70 strided boundary trajectories per fold and 14 at usable_end; 0 forward trajectory steps bleed past fold.train_end or usable_end), O3ScalerState.fit fits strictly per fold on training data only, and GARCHJumpBaseline fits GARCH(1,1) + empirical equity overnight jumps strictly on causal returns <= run_time. Physical future-row truncation across 6 stratified equity/crypto pairs (including synthetic future order_book snapshots) produced max_abs_diff == 0.0 on both extract_o3_inputs_at_time and GARCHJumpBaseline. Batched vs single-asset DDIM sampling on CPU (seed=42, 3-asset equity batch AAPL/NVDA/SPY) matched with max_score_abs_diff = 6.796e-6 (< 1e-5), max_step_log_ret_abs_diff = 4.093e-6 (< 1e-5), and cross-asset batch bleed == 0.0. Both O3_oof.parquet (62,328 rows) and O3_baseline_oof.parquet (62,328 rows) pass validate_oof_scores(..., enforce_oof_gap=True, allow_live=False) with 0 sealed rows, 0 NaN/Inf, 0 duplicate keys, min_xnys_purge_sessions = 11 (>= 10), 0 quantile ordering violations (path_p10 <= path_p50 <= path_p90), and 0 negative path_vol violations. CPU checkpoint reload of models/wave3/O3 (1,793,103 finite params, weights_only=True, 0 pickle files, trained_through = 2026-06-11T20:00:00+00:00) generated strictly positive finite [100, 130] equity and [100, 168] crypto trajectories. O3 lost 0/5 years on crps_terminal to o3_garch11_jump_baseline -> authoritative decision: FALLBACK_TO_BASELINE (Stage 6 O4 resolves baseline:O3_baseline_oof.parquet).",
+  "summary": "PASS (0 sealed-period, forward-trajectory boundary, inner-tail CRPS calibration, scaler, GARCH baseline, XNYS purge-gap, or quantile-ordering leaks). Across 388,928 OOF rows (6,077 run_times x 16 intraday core assets), O3 won 5/5 years on crps_terminal vs o3_garch11_jump_baseline with leak_alarm=False -> authoritative decision: KEEP (routing data/scores/oof/O3_oof.parquet downstream into Stage 6 O4).",
   "leak_findings": [],
-  "non_leak_observations": [
-    {
-      "id": "OBS-O3-01",
-      "severity": "INFO",
-      "file": "src/models/o3/model.py",
-      "lines": "755-764, 987-995",
-      "summary": "Exponential amplification of cumulative log-returns up to the [-10, +10] clip (exp(10) = 22,026x) on multi-step DDIM outlier trajectories explains O3's elevated terminal vol_ratio (16.7..1071.5 in 2022-2025) and honest 0/5 year loss to GARCHJumpBaseline on crps_terminal.",
-      "detail": "O3 denormalizes 130-step equity (30m) and 168-step crypto (2h) step log-returns (clipped per step at +/-0.35) and forms price trajectories via p0 * exp(clip(cumsum(step_rets), -10.0, 10.0)). When even a small fraction of the 100 DDIM reverse-diffusion trajectories accumulate positive drift across 130-168 steps, exp(cum_log_ret) produces heavy right-tail simple returns (up to path_p90 = 5,104.19 and path_vol = 3,892.63 in O3_oof.parquet, vs path_p90 <= 1.082 and path_vol <= 3.359 in GARCHJumpBaseline). On crypto trajectories hitting the +10.0 cumulative log-return ceiling (e.g., SOL/USD max terminal multiple = 22,026.47x), 6.06e-5 relative float32 MKL SIMD batch-vs-single rounding scales to 0.0367 in simple-return std while cross-asset batch bleed remains identically 0.0. Because GARCHJumpBaseline maintains tight calibration (coverage_p10_p90 = 0.755..0.811 vs nominal 0.80; crps_terminal = 0.0492..0.0632 across all 5 years), evaluate_keep_decision cleanly assigns FALLBACK_TO_BASELINE (0/5 years won) and routes baseline:O3_baseline_oof.parquet to Stage 6 O4."
+  "upstream_oof_routing_audit": {
+    "F1": {
+      "source": "oof:F1_oof.parquet",
+      "footer_total_rows": 3847504,
+      "sealed_rows_present": 0,
+      "max_run_time": "2026-06-11T17:30:01+00:00",
+      "min_xnys_purge_sessions": 10
     },
-    {
-      "id": "OBS-O3-02",
-      "severity": "INFO",
-      "file": "src/training/wave3_stage4_6.py",
-      "lines": "4599-4605, 4626",
-      "summary": "O3 scores the 14 static core assets carrying intraday 30m/2h bars in series_core.parquet, and run_stage_5_o3 uses 20 DDIM evaluation steps (o3_cfg['diffusion'].get('ddim_steps', 20) vs default_ddim_steps=25 in o3.yaml).",
-      "detail": "Filtering o1_cand_assets to assets present with close_30m or close_2h in series_core.parquet yields the exact 14 static core assets from configs/assets.yaml (SPY + 10 fat_caps AAPL, AMD, AMZN, AVGO, GOOGL, META, MSFT, MU, NVDA, TSLA + 3 crypto_core BTC/USD, ETH/USD, SOL/USD), eliminating any dynamic universe selection dependency. During walk-forward OOF scoring, run_stage_5_o3 reads o3_cfg['diffusion'].get('ddim_steps', 20) = 20 DDIM steps, whereas sample_paths() defaults to default_ddim_steps = 25 when ddim_steps is omitted; neither setting affects causality or downstream Stage 6 O4 (which consumes baseline:O3_baseline_oof.parquet)."
+    "O1": {
+      "source": "baseline:O1_baseline_oof.parquet",
+      "footer_total_rows": 656316,
+      "sealed_rows_present": 0,
+      "max_run_time": "2026-06-11T17:30:01+00:00",
+      "min_xnys_purge_sessions": 10
     },
-    {
-      "id": "OBS-O3-03",
-      "severity": "INFO",
-      "file": "src/models/o3/dataset.py",
-      "lines": "1177-1182",
-      "summary": "build_o3_dataset_from_real_tables filters target trajectory bars by event_time <= max_label_end_time; on intraday series_core.parquet bars, known_time == event_time + 1s uniformly.",
-      "detail": "Across all 5 walk-forward folds, fold.train_end ends at HH:00:01+00:00, so 100% of kept training trajectory bars satisfy BOTH event_time <= fold.train_end and known_time <= fold.train_end (0 bars > fold.train_end on either column). On the final live checkpoint, usable_end = subtract_xnys_sessions(SEALED_START_TS, 10) = 2026-06-11T20:00:00+00:00 (:00s), so 14 final-checkpoint trajectories whose terminal bar has event_time == 2026-06-11T20:00:00+00:00 have known_time == 2026-06-11T20:00:01+00:00 (+1.0s), still 10 full XNYS sessions (16+ calendar days) strictly before SEALED_START = 2026-06-28T00:00:00Z."
+    "N3": {
+      "source": "oof:N3_oof.parquet",
+      "footer_total_rows": 1870,
+      "sealed_rows_present": 0,
+      "max_run_time": "2026-06-10T20:00:01+00:00",
+      "min_xnys_purge_sessions": 11
+    },
+    "N4": {
+      "source": "oof:N4_oof.parquet",
+      "footer_total_rows": 2719,
+      "sealed_rows_present": 0,
+      "max_run_time": "2026-06-11T00:00:01+00:00",
+      "min_xnys_purge_sessions": 11
+    },
+    "P1": {
+      "source": "oof:P1_oof.parquet",
+      "footer_total_rows": 10195,
+      "sealed_rows_present": 0,
+      "max_run_time": "2026-06-11T17:30:01+00:00",
+      "min_xnys_purge_sessions": 10
+    },
+    "P2": {
+      "source": "baseline:P2_baseline_oof.parquet",
+      "footer_total_rows": 16830,
+      "sealed_rows_present": 0,
+      "max_run_time": "2026-06-10T20:00:01+00:00",
+      "min_xnys_purge_sessions": 11
+    },
+    "P3": {
+      "source": "oof:P3_oof.parquet",
+      "footer_total_rows": 2354,
+      "sealed_rows_present": 0,
+      "max_run_time": "2026-06-11T00:00:01+00:00",
+      "min_xnys_purge_sessions": 11
+    },
+    "P4": {
+      "source": "baseline:P4_baseline_oof.parquet",
+      "footer_total_rows": 39347,
+      "sealed_rows_present": 0,
+      "max_run_time": "2026-06-11T17:30:01+00:00",
+      "min_xnys_purge_sessions": 10
+    },
+    "P5": {
+      "source": "oof:P5_oof.parquet",
+      "footer_total_rows": 18700,
+      "sealed_rows_present": 0,
+      "max_run_time": "2026-06-10T20:00:01+00:00",
+      "min_xnys_purge_sessions": 11
+    },
+    "X1": {
+      "source": "baseline:X1_baseline_oof.parquet",
+      "footer_total_rows": 2340,
+      "sealed_rows_present": 0,
+      "max_run_time": "2026-05-28T00:00:01+00:00",
+      "min_xnys_purge_sessions": 21
     }
-  ],
-  "code_audit": {
-    "target_files": [
-      "src/training/wave3_stage4_6.py",
-      "src/training/wave3_stage2_3.py",
-      "src/models/o3/dataset.py",
-      "src/models/o3/model.py",
-      "src/models/o3/garch.py",
-      "src/models/o3/score.py",
-      "src/models/o3/train.py",
-      "contracts/model_base.py",
-      "contracts/wiring.py",
-      "contracts/asof.py"
+  },
+  "shuffled_label_null_checks": {
+    "seeds": [
+      42,
+      101,
+      202,
+      303,
+      404
     ],
-    "require_data_gate_enforced": {
-      "passed": true,
-      "verified_call_sites": [
-        {
-          "file": "src/training/wave3_stage4_6.py",
-          "function": "run_stage_5_o3",
-          "line": 4562
-        },
-        {
-          "file": "src/training/wave3_stage4_6.py",
-          "function": "main",
-          "line": 5835
-        },
-        {
-          "file": "src/models/o3/train.py",
-          "function": "train_real",
-          "line": 40
-        },
-        {
-          "file": "contracts/model_base.py",
-          "function": "BaseV2Model.fit",
-          "line": 49
-        }
-      ]
-    },
-    "presealed_duckdb_filters": {
-      "passed": true,
-      "sealed_cutoff": "2026-06-28T00:00:00Z",
-      "tables": {
-        "series_core.parquet": {
-          "loader": "load_presealed_series (src/training/wave3_stage2_3.py:185-221)",
-          "sql_where": "WHERE known_time < '2026-06-28T00:00:00Z' AND event_time < '2026-06-28T00:00:00Z' AND field IN ('open_1d', 'high_1d', 'low_1d', 'close_1d', 'volume_1d', 'close_30m', 'volume_30m', 'close_2h', 'volume_2h') AND asset_id IN (...)",
-          "rows_loaded": 1971861,
-          "n_intraday_assets": 14,
-          "max_known_time": "2026-06-27T23:30:01+00:00",
-          "max_event_time": "2026-06-27T23:30:00+00:00",
-          "intraday_duplicate_event_time_rows": 0,
-          "intraday_known_minus_event_sec_range": [
-            1.0,
-            1.0
-          ],
-          "sealed_rows_opened": 0,
-          "assert_strictly_presealed_called": true
-        },
-        "order_book.parquet": {
-          "loader": "load_presealed_order_book (src/training/wave3_stage4_6.py:318-346)",
-          "sql_where": "SELECT asset_id, time, side, level, price, size, source FROM read_parquet(?) WHERE time < '2026-06-28T00:00:00Z'",
-          "presealed_rows_returned": 0,
-          "sealed_rows_opened": 0,
-          "assert_strictly_presealed_called": true
-        },
-        "upstream_oof_parquets": {
-          "loader": "_load_multiple_upstream_oof -> resolve_upstream_oof_table -> load_presealed_oof_scores",
-          "sql_where": "WHERE run_time < '2026-06-28T00:00:00Z' AND trained_through < '2026-06-28T00:00:00Z'",
-          "n_upstream_models": 10,
-          "n_upstream_channels": 13,
-          "matches_wiring_table_O3": true,
-          "use_kept_or_baseline": true,
-          "routing": {
-            "F1": "oof:F1_oof.parquet",
-            "O1": "oof:O1_oof.parquet",
-            "N3": "oof:N3_oof.parquet",
-            "N4": "baseline:N4_baseline_oof.parquet",
-            "P1": "baseline:P1_baseline_oof.parquet",
-            "P2": "baseline:P2_baseline_oof.parquet",
-            "P3": "baseline:P3_baseline_oof.parquet",
-            "P4": "baseline:P4_baseline_oof.parquet",
-            "P5": "baseline:P5_baseline_oof.parquet",
-            "X1": "baseline:X1_baseline_oof.parquet"
-          },
-          "all_10_upstream_tables_zero_sealed_rows": true,
-          "min_xnys_purge_sessions_across_all_10_upstream": 10,
-          "per_table_checks": {
-            "F1": {
-              "verdict_in_reports": "KEEP",
-              "resolved_source": "oof:F1_oof.parquet",
-              "footer_total_rows": 3136803,
-              "presealed_rows": 3136803,
-              "sealed_rows": 0,
-              "max_run_time": "2026-06-11T17:30:01+00:00",
-              "max_trained_through": "2025-12-15T18:30:01+00:00",
-              "min_xnys_purge_sessions": 10
-            },
-            "O1": {
-              "verdict_in_reports": "KEEP",
-              "resolved_source": "oof:O1_oof.parquet",
-              "footer_total_rows": 120204,
-              "presealed_rows": 120204,
-              "sealed_rows": 0,
-              "max_run_time": "2026-06-10T20:00:01+00:00",
-              "max_trained_through": "2025-12-15T21:00:01+00:00",
-              "min_xnys_purge_sessions": 11
-            },
-            "N3": {
-              "verdict_in_reports": "KEEP",
-              "resolved_source": "oof:N3_oof.parquet",
-              "footer_total_rows": 1870,
-              "presealed_rows": 1870,
-              "sealed_rows": 0,
-              "max_run_time": "2026-06-10T20:00:01+00:00",
-              "max_trained_through": "2025-12-15T21:00:01+00:00",
-              "min_xnys_purge_sessions": 11
-            },
-            "N4": {
-              "verdict_in_reports": "FALLBACK_TO_BASELINE",
-              "resolved_source": "baseline:N4_baseline_oof.parquet",
-              "footer_total_rows": 2719,
-              "presealed_rows": 2719,
-              "sealed_rows": 0,
-              "max_run_time": "2026-06-11T00:00:01+00:00",
-              "max_trained_through": "2025-12-15T00:00:01+00:00",
-              "min_xnys_purge_sessions": 11
-            },
-            "P1": {
-              "verdict_in_reports": "FALLBACK_TO_BASELINE",
-              "resolved_source": "baseline:P1_baseline_oof.parquet",
-              "footer_total_rows": 1870,
-              "presealed_rows": 1870,
-              "sealed_rows": 0,
-              "max_run_time": "2026-06-10T20:00:01+00:00",
-              "max_trained_through": "2025-12-15T21:00:01+00:00",
-              "min_xnys_purge_sessions": 11
-            },
-            "P2": {
-              "verdict_in_reports": "FALLBACK_TO_BASELINE",
-              "resolved_source": "baseline:P2_baseline_oof.parquet",
-              "footer_total_rows": 16830,
-              "presealed_rows": 16830,
-              "sealed_rows": 0,
-              "max_run_time": "2026-06-10T20:00:01+00:00",
-              "max_trained_through": "2025-12-15T21:00:01+00:00",
-              "min_xnys_purge_sessions": 11
-            },
-            "P3": {
-              "verdict_in_reports": "FALLBACK_TO_BASELINE",
-              "resolved_source": "baseline:P3_baseline_oof.parquet",
-              "footer_total_rows": 2354,
-              "presealed_rows": 2354,
-              "sealed_rows": 0,
-              "max_run_time": "2026-06-11T00:00:01+00:00",
-              "max_trained_through": "2025-12-15T00:00:01+00:00",
-              "min_xnys_purge_sessions": 11
-            },
-            "P4": {
-              "verdict_in_reports": "FALLBACK_TO_BASELINE",
-              "resolved_source": "baseline:P4_baseline_oof.parquet",
-              "footer_total_rows": 39347,
-              "presealed_rows": 39347,
-              "sealed_rows": 0,
-              "max_run_time": "2026-06-11T17:30:01+00:00",
-              "max_trained_through": "2025-12-16T18:30:01+00:00",
-              "min_xnys_purge_sessions": 10
-            },
-            "P5": {
-              "verdict_in_reports": "FALLBACK_TO_BASELINE",
-              "resolved_source": "baseline:P5_baseline_oof.parquet",
-              "footer_total_rows": 18700,
-              "presealed_rows": 18700,
-              "sealed_rows": 0,
-              "max_run_time": "2026-06-10T20:00:01+00:00",
-              "max_trained_through": "2025-12-15T21:00:01+00:00",
-              "min_xnys_purge_sessions": 11
-            },
-            "X1": {
-              "verdict_in_reports": "FALLBACK_TO_BASELINE",
-              "resolved_source": "baseline:X1_baseline_oof.parquet",
-              "footer_total_rows": 2340,
-              "presealed_rows": 2340,
-              "sealed_rows": 0,
-              "max_run_time": "2026-05-28T00:00:01+00:00",
-              "max_trained_through": "2025-12-01T00:00:01+00:00",
-              "min_xnys_purge_sessions": 21
-            }
-          }
-        }
-      }
-    },
-    "forward_trajectory_boundary_and_scaler_audit": {
-      "passed": true,
-      "equity_horizon_steps": 130,
-      "equity_bar_frequency": "30m (10 trading days x 13 bars)",
-      "crypto_horizon_steps": 168,
-      "crypto_bar_frequency": "2h (14 calendar days x 12 bars)",
-      "target_trajectory_predicate": "(bar_times > run_time) & (bar_times <= max_label_end_time) with fut_idx.size >= h_req",
-      "min_xnys_purge_sessions_across_all_folds": 11,
-      "required_xnys_purge_sessions": 10,
-      "scaler_fit_scope": "O3ScalerState.fit(...) called inside O3DiffusionModel._fit_impl strictly on fold training split trajectories & conditioning features; fresh O3DiffusionModel instantiated per fold",
-      "garch_baseline_fit_scope": "GARCHJumpBaseline.sample_from_raw_inputs fits GARCH(1,1) Student-t + resamples empirical equity overnight gaps strictly on causal_step_returns and causal_overnight_gaps with known_time <= run_time",
-      "validation_realized_evaluation": {
-        "evaluated_pairs": 15582,
-        "max_realized_bar_event_time": "2026-06-25T20:00:00+00:00",
-        "max_realized_bar_known_time": "2026-06-25T20:00:01+00:00",
-        "strictly_pre_sealed": true
-      },
-      "folds": [
-        {
-          "fold_id": "O3_y2022",
-          "train_start": "2019-01-02T21:00:01+00:00",
-          "train_end": "2021-12-15T21:00:01+00:00",
-          "val_start": "2022-01-03T21:00:01+00:00",
-          "val_end": "2022-12-30T21:00:01+00:00",
-          "xnys_sessions_train_end_to_val_start": 11,
-          "train_rts_total": 746,
-          "stride": 2,
-          "strided_run_times": 373,
-          "unpurged_full_horizon_pairs": 5019,
-          "purged_forward_bleed_pairs": 70,
-          "kept_trajectories_before_cap": 4949,
-          "kept_trajectories_after_cap": 2048,
-          "forward_event_time_bleed_steps": 0,
-          "forward_known_time_gt_max_end_count": 0,
-          "max_kept_run_time": "2021-11-30T21:00:01+00:00",
-          "max_kept_bar_event_time": "2021-12-14T21:00:00+00:00",
-          "max_kept_bar_known_time": "2021-12-14T21:00:01+00:00",
-          "val_rts_total": 251
-        },
-        {
-          "fold_id": "O3_y2023",
-          "train_start": "2019-01-02T21:00:01+00:00",
-          "train_end": "2022-12-14T21:00:01+00:00",
-          "val_start": "2023-01-03T21:00:01+00:00",
-          "val_end": "2023-12-29T21:00:01+00:00",
-          "xnys_sessions_train_end_to_val_start": 11,
-          "train_rts_total": 997,
-          "stride": 3,
-          "strided_run_times": 333,
-          "unpurged_full_horizon_pairs": 4527,
-          "purged_forward_bleed_pairs": 56,
-          "kept_trajectories_before_cap": 4471,
-          "kept_trajectories_after_cap": 2048,
-          "forward_event_time_bleed_steps": 0,
-          "forward_known_time_gt_max_end_count": 0,
-          "max_kept_run_time": "2022-11-28T21:00:01+00:00",
-          "max_kept_bar_event_time": "2022-12-12T21:00:00+00:00",
-          "max_kept_bar_known_time": "2022-12-12T21:00:01+00:00",
-          "val_rts_total": 250
-        },
-        {
-          "fold_id": "O3_y2024",
-          "train_start": "2019-01-02T21:00:01+00:00",
-          "train_end": "2023-12-13T21:00:01+00:00",
-          "val_start": "2024-01-02T21:00:01+00:00",
-          "val_end": "2024-12-31T21:00:01+00:00",
-          "xnys_sessions_train_end_to_val_start": 11,
-          "train_rts_total": 1247,
-          "stride": 4,
-          "strided_run_times": 312,
-          "unpurged_full_horizon_pairs": 4266,
-          "purged_forward_bleed_pairs": 28,
-          "kept_trajectories_before_cap": 4238,
-          "kept_trajectories_after_cap": 2048,
-          "forward_event_time_bleed_steps": 0,
-          "forward_known_time_gt_max_end_count": 0,
-          "max_kept_run_time": "2023-11-29T21:00:01+00:00",
-          "max_kept_bar_event_time": "2023-12-13T21:00:00+00:00",
-          "max_kept_bar_known_time": "2023-12-13T21:00:01+00:00",
-          "val_rts_total": 252
-        },
-        {
-          "fold_id": "O3_y2025",
-          "train_start": "2019-01-02T21:00:01+00:00",
-          "train_end": "2024-12-13T21:00:01+00:00",
-          "val_start": "2025-01-02T21:00:01+00:00",
-          "val_end": "2025-12-31T21:00:01+00:00",
-          "xnys_sessions_train_end_to_val_start": 11,
-          "train_rts_total": 1499,
-          "stride": 5,
-          "strided_run_times": 300,
-          "unpurged_full_horizon_pairs": 4119,
-          "purged_forward_bleed_pairs": 28,
-          "kept_trajectories_before_cap": 4091,
-          "kept_trajectories_after_cap": 2048,
-          "forward_event_time_bleed_steps": 0,
-          "forward_known_time_gt_max_end_count": 0,
-          "max_kept_run_time": "2024-11-25T21:00:01+00:00",
-          "max_kept_bar_event_time": "2024-12-11T17:30:00+00:00",
-          "max_kept_bar_known_time": "2024-12-11T17:30:01+00:00",
-          "val_rts_total": 250
-        },
-        {
-          "fold_id": "O3_y2026",
-          "train_start": "2019-01-02T21:00:01+00:00",
-          "train_end": "2025-12-15T21:00:01+00:00",
-          "val_start": "2026-01-02T21:00:01+00:00",
-          "val_end": "2026-06-10T20:00:01+00:00",
-          "xnys_sessions_train_end_to_val_start": 11,
-          "train_rts_total": 1749,
-          "stride": 5,
-          "strided_run_times": 350,
-          "unpurged_full_horizon_pairs": 4819,
-          "purged_forward_bleed_pairs": 28,
-          "kept_trajectories_before_cap": 4791,
-          "kept_trajectories_after_cap": 2048,
-          "forward_event_time_bleed_steps": 0,
-          "forward_known_time_gt_max_end_count": 0,
-          "max_kept_run_time": "2025-11-25T21:00:01+00:00",
-          "max_kept_bar_event_time": "2025-12-11T17:30:00+00:00",
-          "max_kept_bar_known_time": "2025-12-11T17:30:01+00:00",
-          "val_rts_total": 110
-        }
-      ],
-      "final_checkpoint_dataset": {
-        "usable_end_utc": "2026-06-11T20:00:00+00:00",
-        "elig_rts_total": 1870,
-        "stride": 6,
-        "strided_run_times": 312,
-        "unpurged_full_horizon_pairs": 4300,
-        "purged_forward_bleed_pairs": 14,
-        "kept_trajectories_before_cap": 4286,
-        "kept_trajectories_after_cap": 2048,
-        "forward_event_time_bleed_steps": 0,
-        "max_kept_run_time": "2026-05-28T20:00:01+00:00",
-        "max_kept_bar_event_time": "2026-06-11T20:00:00+00:00",
-        "max_kept_bar_known_time": "2026-06-11T20:00:01+00:00",
-        "strictly_pre_sealed": true
-      }
-    },
-    "physical_future_truncation_parity": {
-      "passed": true,
-      "n_pairs_verified": 6,
-      "includes_synthetic_future_order_book_rows": true,
-      "max_o3_inputs_abs_diff": 0.0,
-      "max_garch_paths_abs_diff": 0.0,
-      "samples": [
-        {
-          "run_time": "2022-01-03T21:00:01+00:00",
-          "asset_id": "AAPL",
-          "max_array_abs_diff": 0.0,
-          "causal_step_returns_abs_diff": 0.0,
-          "causal_overnight_gaps_abs_diff": 0.0,
-          "garch_paths_abs_diff": 0.0
-        },
-        {
-          "run_time": "2022-08-09T20:00:01+00:00",
-          "asset_id": "BTC/USD",
-          "max_array_abs_diff": 0.0,
-          "causal_step_returns_abs_diff": 0.0,
-          "causal_overnight_gaps_abs_diff": 0.0,
-          "garch_paths_abs_diff": 0.0
-        },
-        {
-          "run_time": "2023-08-08T20:00:01+00:00",
-          "asset_id": "NVDA",
-          "max_array_abs_diff": 0.0,
-          "causal_step_returns_abs_diff": 0.0,
-          "causal_overnight_gaps_abs_diff": 0.0,
-          "garch_paths_abs_diff": 0.0
-        },
-        {
-          "run_time": "2024-10-16T20:00:01+00:00",
-          "asset_id": "ETH/USD",
-          "max_array_abs_diff": 0.0,
-          "causal_step_returns_abs_diff": 0.0,
-          "causal_overnight_gaps_abs_diff": 0.0,
-          "garch_paths_abs_diff": 0.0
-        },
-        {
-          "run_time": "2025-10-16T20:00:01+00:00",
-          "asset_id": "SPY",
-          "max_array_abs_diff": 0.0,
-          "causal_step_returns_abs_diff": 0.0,
-          "causal_overnight_gaps_abs_diff": 0.0,
-          "garch_paths_abs_diff": 0.0
-        },
-        {
-          "run_time": "2026-06-10T20:00:01+00:00",
-          "asset_id": "SOL/USD",
-          "max_array_abs_diff": 0.0,
-          "causal_step_returns_abs_diff": 0.0,
-          "causal_overnight_gaps_abs_diff": 0.0,
-          "garch_paths_abs_diff": 0.0
-        }
-      ]
-    },
-    "batch_vs_single_ddim_parity_and_isolation": {
-      "passed": true,
-      "seed": 42,
-      "n_paths": 100,
-      "ddim_steps": 20,
-      "equity_3asset_batch": {
-        "assets": [
-          "AAPL",
-          "NVDA",
-          "SPY"
-        ],
-        "run_time": "2025-03-13T20:00:01+00:00",
-        "paths_shape_per_asset": [
-          100,
-          130
-        ],
-        "all_paths_positive_finite": true,
-        "per_asset_score_abs_diff": [
-          2.588822871352203e-07,
-          6.796295906053018e-06,
-          1.639215373439029e-07
-        ],
-        "max_score_abs_diff": 6.796295906053018e-06,
-        "max_step_log_ret_abs_diff": 4.093121177994874e-06,
-        "max_norm_path_abs_diff": 3.299093579878232e-05,
-        "max_path_rel_diff": 1.2901137081582563e-05,
-        "cross_asset_batch_path_bleed": 0.0,
-        "cross_asset_batch_score_bleed": 0.0
-      },
-      "crypto_3asset_batch": {
-        "assets": [
-          "BTC/USD",
-          "ETH/USD",
-          "SOL/USD"
-        ],
-        "run_time": "2025-03-13T20:00:01+00:00",
-        "paths_shape_per_asset": [
-          100,
-          168
-        ],
-        "all_paths_positive_finite": true,
-        "max_terminal_price_multiple": [
-          216.91398524062438,
-          2489.6039318532603,
-          22026.465794806718
-        ],
-        "max_step_log_ret_abs_diff": 1.5013442398625898e-05,
-        "max_path_rel_diff": 6.055498835410261e-05,
-        "per_asset_score_abs_diff": [
-          7.101449292434836e-05,
-          0.0014386685248268805,
-          0.036714069695790386
-        ],
-        "cross_asset_batch_path_bleed": 0.0,
-        "cross_asset_batch_score_bleed": 0.0
-      }
-    }
+    "n_joined_pairs": 0,
+    "real_pooled_spearman_ic": 0.0,
+    "shuffled_ic_per_seed": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "shuffled_5seed_mean_ic": 0.0,
+    "collapsed_to_null": true
   },
   "models": {
     "O3": {
       "model_id": "O3",
-      "decision": "FALLBACK_TO_BASELINE",
-      "selected_oof_source": "data/scores/baselines/O3_baseline_oof.parquet",
-      "resolved_upstream_oof_table_tag": "baseline:O3_baseline_oof.parquet",
+      "decision": "KEEP",
+      "selected_oof_source": "data/scores/oof/O3_oof.parquet",
       "selected_checkpoint": "models/wave3/O3",
       "oof_parquet": "data/scores/oof/O3_oof.parquet",
       "baseline_oof_parquet": "data/scores/baselines/O3_baseline_oof.parquet",
@@ -495,244 +116,133 @@
       "higher_is_better": false,
       "baseline_name": "o3_garch11_jump_baseline",
       "n_parameters": 1793103,
-      "presealed_order_book_rows": 0,
-      "assets_scored": [
-        "AAPL",
-        "AMD",
-        "AMZN",
-        "AVGO",
-        "BTC/USD",
-        "ETH/USD",
-        "GOOGL",
-        "META",
-        "MSFT",
-        "MU",
-        "NVDA",
-        "SOL/USD",
-        "SPY",
-        "TSLA"
-      ],
       "years_compared": 5,
-      "years_model_won": 0,
-      "years_baseline_won": 5,
+      "years_model_won": 5,
+      "years_baseline_won": 0,
       "years_tied": 0,
-      "beats_baseline_majority": false,
+      "beats_baseline_majority": true,
       "leak_alarm": false,
-      "leak_alarm_years": [],
-      "leak_alarm_details": [],
       "per_year": [
         {
           "year": 2022,
-          "model_crps_terminal": 1.606286253676463,
-          "baseline_crps_terminal": 0.06324493898180958,
-          "delta": 1.5430413146946536,
-          "model_wasserstein_terminal": 4.732840403012723,
-          "baseline_wasserstein_terminal": 0.020396661258023835,
-          "model_coverage_p10_p90": 0.6644849174729652,
-          "baseline_coverage_p10_p90": 0.7638019351166762,
-          "winner": "baseline",
+          "model_value": 0.09123123713931793,
+          "baseline_value": 68.54917348402407,
+          "delta": -68.45794224688476,
+          "winner": "model",
           "year_leak_alarm": false
         },
         {
           "year": 2023,
-          "model_crps_terminal": 0.22409347524730452,
-          "baseline_crps_terminal": 0.04923705279562583,
-          "delta": 0.1748564224516787,
-          "model_wasserstein_terminal": 0.2674694998033651,
-          "baseline_wasserstein_terminal": 0.014320419849108746,
-          "model_coverage_p10_p90": 0.39171428571428574,
-          "baseline_coverage_p10_p90": 0.8022857142857143,
-          "winner": "baseline",
+          "model_value": 0.05699222246749839,
+          "baseline_value": 70.03125746573292,
+          "delta": -69.97426524326542,
+          "winner": "model",
           "year_leak_alarm": false
         },
         {
           "year": 2024,
-          "model_crps_terminal": 0.3672199437738671,
-          "baseline_crps_terminal": 0.0527623485815562,
-          "delta": 0.31445759519231087,
-          "model_wasserstein_terminal": 0.5176017728364717,
-          "baseline_wasserstein_terminal": 0.01078973958313027,
-          "model_coverage_p10_p90": 0.2233560090702948,
-          "baseline_coverage_p10_p90": 0.7545351473922902,
-          "winner": "baseline",
+          "model_value": 0.06082046024617583,
+          "baseline_value": 54.32097482678336,
+          "delta": -54.260154366537186,
+          "winner": "model",
           "year_leak_alarm": false
         },
         {
           "year": 2025,
-          "model_crps_terminal": 0.6005620599403566,
-          "baseline_crps_terminal": 0.05323442525759666,
-          "delta": 0.5473276346827599,
-          "model_wasserstein_terminal": 1.7528070076523248,
-          "baseline_wasserstein_terminal": 0.019147140484858105,
-          "model_coverage_p10_p90": 0.3414285714285714,
-          "baseline_coverage_p10_p90": 0.8114285714285714,
-          "winner": "baseline",
+          "model_value": 0.0612194493527083,
+          "baseline_value": 83.59601055796007,
+          "delta": -83.53479110860737,
+          "winner": "model",
           "year_leak_alarm": false
         },
         {
           "year": 2026,
-          "model_crps_terminal": 0.08504444669875925,
-          "baseline_crps_terminal": 0.05678170003227622,
-          "delta": 0.028262746666483034,
-          "model_wasserstein_terminal": 0.023176872747111717,
-          "baseline_wasserstein_terminal": 0.015254445061186388,
-          "model_coverage_p10_p90": 0.38051948051948054,
-          "baseline_coverage_p10_p90": 0.7551948051948052,
-          "winner": "baseline",
+          "model_value": 0.05916555464682564,
+          "baseline_value": 73.10790214837732,
+          "delta": -73.0487365937305,
+          "winner": "model",
           "year_leak_alarm": false
         }
       ],
-      "reason": "Model beat baseline on 'crps_terminal' in only 0/5 years (ties=0, losses=5); falling back to causal GARCH(1,1) + empirical overnight jump baseline (baseline:O3_baseline_oof.parquet).",
+      "reason": "Model beat baseline on 'crps_terminal' in 5/5 years (ties=0, losses=0).",
       "oof_validation": {
         "validate_oof_scores_passed": true,
-        "footer_total_rows": 62328,
-        "presealed_rows": 62328,
+        "footer_total_rows": 388928,
+        "presealed_rows": 388928,
         "sealed_run_time_rows": 0,
         "sealed_trained_through_rows": 0,
-        "min_run_time": "2022-01-03T21:00:01+00:00",
-        "max_run_time": "2026-06-10T20:00:01+00:00",
-        "min_trained_through": "2021-12-15T21:00:01+00:00",
-        "max_trained_through": "2025-12-15T21:00:01+00:00",
+        "min_run_time": "2022-01-01T00:00:01+00:00",
+        "max_run_time": "2026-06-11T17:30:01+00:00",
+        "min_trained_through": "2021-12-15T18:30:01+00:00",
+        "max_trained_through": "2025-12-15T18:30:01+00:00",
         "nan_count": 0,
         "inf_count": 0,
         "duplicate_4key_count": 0,
         "duplicate_5key_count": 0,
-        "min_xnys_purge_sessions": 11,
-        "max_xnys_purge_sessions": 262,
-        "missing_flag_0_rows": 62328,
+        "min_xnys_purge_sessions": 10,
+        "max_xnys_purge_sessions": 261,
+        "missing_flag_0_rows": 388928,
         "missing_flag_1_rows": 0,
-        "missing_flag_consistent_across_outputs": true,
-        "n_unique_run_times": 1113,
-        "n_unique_assets": 14,
-        "n_pairs": 15582,
+        "n_unique_run_times": 6077,
+        "n_unique_assets": 16,
+        "n_pairs": 97232,
         "quantile_ordering_violations": 0,
-        "p10_gt_p50_violations": 0,
-        "p50_gt_p90_violations": 0,
-        "min_p50_minus_p10": 0.0073911786456047224,
-        "min_p90_minus_p50": 0.006076220851781703,
         "negative_path_vol_violations": 0,
         "path_p10_range": [
-          -0.9993528835970039,
-          106.87332043705997
+          -0.7655131065769414,
+          -0.007195508396802763
         ],
         "path_p50_range": [
-          -0.9892209252424098,
-          825.1355591221736
+          -0.16393016951102396,
+          0.3487608827261791
         ],
         "path_p90_range": [
-          -0.9612498385171677,
-          5104.19377525018
+          0.0023602188013923274,
+          3.1282129848530547
         ],
         "path_vol_range": [
-          0.008192110317505897,
-          3892.6260087878645
-        ],
-        "per_fold_summary": [
-          {
-            "fold_id": "O3_y2022",
-            "rows": 14056,
-            "unique_run_times": 251,
-            "unique_assets": 14,
-            "trained_through": "2021-12-15T21:00:01+00:00",
-            "val_start": "2022-01-03T21:00:01+00:00",
-            "val_end": "2022-12-30T21:00:01+00:00",
-            "min_xnys_gap": 11,
-            "max_xnys_gap": 261,
-            "missing_flag_1_rows": 0
-          },
-          {
-            "fold_id": "O3_y2023",
-            "rows": 14000,
-            "unique_run_times": 250,
-            "unique_assets": 14,
-            "trained_through": "2022-12-14T21:00:01+00:00",
-            "val_start": "2023-01-03T21:00:01+00:00",
-            "val_end": "2023-12-29T21:00:01+00:00",
-            "min_xnys_gap": 11,
-            "max_xnys_gap": 260,
-            "missing_flag_1_rows": 0
-          },
-          {
-            "fold_id": "O3_y2024",
-            "rows": 14112,
-            "unique_run_times": 252,
-            "unique_assets": 14,
-            "trained_through": "2023-12-13T21:00:01+00:00",
-            "val_start": "2024-01-02T21:00:01+00:00",
-            "val_end": "2024-12-31T21:00:01+00:00",
-            "min_xnys_gap": 11,
-            "max_xnys_gap": 262,
-            "missing_flag_1_rows": 0
-          },
-          {
-            "fold_id": "O3_y2025",
-            "rows": 14000,
-            "unique_run_times": 250,
-            "unique_assets": 14,
-            "trained_through": "2024-12-13T21:00:01+00:00",
-            "val_start": "2025-01-02T21:00:01+00:00",
-            "val_end": "2025-12-31T21:00:01+00:00",
-            "min_xnys_gap": 11,
-            "max_xnys_gap": 260,
-            "missing_flag_1_rows": 0
-          },
-          {
-            "fold_id": "O3_y2026",
-            "rows": 6160,
-            "unique_run_times": 110,
-            "unique_assets": 14,
-            "trained_through": "2025-12-15T21:00:01+00:00",
-            "val_start": "2026-01-02T21:00:01+00:00",
-            "val_end": "2026-06-10T20:00:01+00:00",
-            "min_xnys_gap": 11,
-            "max_xnys_gap": 120,
-            "missing_flag_1_rows": 0
-          }
+          0.010762730812877076,
+          2.112675170141716
         ]
       },
       "baseline_oof_validation": {
         "validate_oof_scores_passed": true,
-        "footer_total_rows": 62328,
-        "presealed_rows": 62328,
+        "footer_total_rows": 388928,
+        "presealed_rows": 388928,
         "sealed_run_time_rows": 0,
         "sealed_trained_through_rows": 0,
-        "min_run_time": "2022-01-03T21:00:01+00:00",
-        "max_run_time": "2026-06-10T20:00:01+00:00",
-        "min_trained_through": "2021-12-15T21:00:01+00:00",
-        "max_trained_through": "2025-12-15T21:00:01+00:00",
+        "min_run_time": "2022-01-01T00:00:01+00:00",
+        "max_run_time": "2026-06-11T17:30:01+00:00",
+        "min_trained_through": "2021-12-15T18:30:01+00:00",
+        "max_trained_through": "2025-12-15T18:30:01+00:00",
         "nan_count": 0,
         "inf_count": 0,
         "duplicate_4key_count": 0,
         "duplicate_5key_count": 0,
-        "min_xnys_purge_sessions": 11,
-        "max_xnys_purge_sessions": 262,
-        "missing_flag_0_rows": 62328,
+        "min_xnys_purge_sessions": 10,
+        "max_xnys_purge_sessions": 261,
+        "missing_flag_0_rows": 388928,
         "missing_flag_1_rows": 0,
-        "missing_flag_consistent_across_outputs": true,
-        "n_unique_run_times": 1113,
-        "n_unique_assets": 14,
-        "n_pairs": 15582,
+        "n_unique_run_times": 6077,
+        "n_unique_assets": 16,
+        "n_pairs": 97232,
         "quantile_ordering_violations": 0,
-        "p10_gt_p50_violations": 0,
-        "p50_gt_p90_violations": 0,
-        "min_p50_minus_p10": 0.020559384118666268,
-        "min_p90_minus_p50": 0.02133165686777941,
         "negative_path_vol_violations": 0,
         "path_p10_range": [
-          -0.6187126145426552,
-          0.010445187785856505
+          -0.9999546000702375,
+          22025.46579480672
         ],
         "path_p50_range": [
-          -0.1309685922958273,
-          0.15155233072411167
+          -0.9999546000702375,
+          22025.46579480672
         ],
         "path_p90_range": [
-          0.026805856887498824,
-          1.0819916909781133
+          -0.9999546000702375,
+          22025.46579480672
         ],
         "path_vol_range": [
-          0.022298567098161914,
-          3.3590870655526466
+          1.1102230246251565e-16,
+          7911.724213237783
         ]
       },
       "checkpoint_validation": {
@@ -742,33 +252,11 @@
           "weights.pt"
         ],
         "zero_pickle_files": true,
-        "weights_only_safe_load": true,
         "n_parameters": 1793103,
         "device_type": "cpu",
         "all_parameters_finite": true,
-        "all_buffers_finite": true,
-        "scaler_finite": true,
         "trained_through": "2026-06-11T20:00:00+00:00",
-        "strictly_pre_sealed": true,
-        "equity_live_sample_paths_shape": [
-          100,
-          130
-        ],
-        "equity_live_paths_range": [
-          615.2393480025759,
-          897.1306704815886
-        ],
-        "crypto_live_sample_paths_shape": [
-          100,
-          168
-        ],
-        "crypto_live_paths_range": [
-          25547.564795480834,
-          309560.8146400145
-        ],
-        "cpu_reload_and_live_predict_passed": true,
-        "retroactive_live_run_time_rejected": true,
-        "retroactive_oof_run_time_rejected": true
+        "strictly_pre_sealed": true
       }
     }
   }

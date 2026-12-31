@@ -89,16 +89,16 @@ scaler:
   eps: 1.0e-6
 
 architecture:
-  # Default MASTER-style config (~320k params, squarely inside 50k-1M target)
-  d_model: 96
-  d_market: 64
+  # Compact regularized MASTER-style config (~84k params, squarely inside 50k-1M target)
+  d_model: 48
+  d_market: 32
   n_heads: 4
   n_temporal_layers: 2
   n_spatial_layers: 1
-  d_ff: 256
-  head_hidden: 48
+  d_ff: 96
+  head_hidden: 32
   market_gate_temp: 1.0
-  dropout: 0.1
+  dropout: 0.30
 
 tiny_architecture:
   # Tiny CPU smoke/test config (~15k-25k params)
@@ -113,14 +113,15 @@ tiny_architecture:
   dropout: 0.0
 
 training:
-  loss: mse
+  loss: huber
   huber_delta: 1.0
-  batch_size: 16
-  epochs: 40
-  learning_rate: 1.0e-3
-  weight_decay: 1.0e-4
+  batch_size: 64
+  epochs: 50
+  patience: 12
+  learning_rate: 5.0e-4
+  weight_decay: 1.0e-2
   grad_clip_norm: 1.0
-  upstream_missing_dropout: 0.1
+  upstream_missing_dropout: 0.20
   seed: 42
 
 smoke_training:

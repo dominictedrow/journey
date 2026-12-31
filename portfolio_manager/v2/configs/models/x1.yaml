@@ -50,11 +50,12 @@ backend: tabpfn
 tabpfn:
   # Default to "v2" (Prior Labs License: Apache 2.0 + attribution) instead of non-commercial v3.5.
   model_version: v2
-  n_estimators: 8
+  n_estimators: 16
   fit_mode: fit_preprocessors
   random_state: 42
   ignore_pretraining_limits: false
   append_missing_mask: true
+  predict_chunk_size: 128
 
 architecture:
   backend: context_attn

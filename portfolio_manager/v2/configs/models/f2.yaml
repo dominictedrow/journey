@@ -28,6 +28,8 @@ sizing:
   max_open_positions: 20
   bearish_crypto_threshold: 0.0
   decider_prob_threshold: 0.5
+  crypto_decider_threshold: 0.35
+  min_f1_populated_train_steps: 180
   alt_unlock_top_percentile: 0.40
   min_dollar_trade: 1.0
   close_open_at_end: true
@@ -69,6 +71,17 @@ sac:
   auto_alpha: true
   init_alpha: 0.2
   target_entropy_scale: 1.0
+  anchor_equal_size: true
+  anchor_slot_value: 0.25
+  anchor_cash_slot_value: -0.85
+  residual_scale: 0.45
+  min_scaled_env_steps: 6000
+  env_steps_per_train_snap: 28
+  inner_val_frac: 0.20
+  inner_val_min_snaps: 220
+  inner_val_purge_sessions: 14
+  checkpoint_fracs: [0.25, 0.50, 0.75, 1.0]
+  blend_alpha_grid: [1.0, 0.7, 0.4, 0.15]
   seed: 42
 
 ppo:
@@ -109,6 +122,7 @@ tiny:
     auto_alpha: true
     init_alpha: 0.2
     target_entropy_scale: 1.0
+    anchor_equal_size: false
     seed: 42
   ppo:
     hidden_dims: [64, 64]

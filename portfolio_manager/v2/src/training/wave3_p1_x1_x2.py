@@ -11,12 +11,37 @@ Strict invariants enforced:
   4. Exact XNYS walk-forward purge gaps: 10 sessions for P1 and X2; 20 sessions for X1.
 """
 
+# ruff: noqa: E402
 from __future__ import annotations
 
 import os
+import sys
+from pathlib import Path
+
+_V2_ROOT = str(Path(__file__).resolve().parents[2])
+if _V2_ROOT not in sys.path:
+    sys.path.insert(0, _V2_ROOT)
+
+
+def _resolve_pre_torch_cuda_device(argv: list[str] | None = None) -> str:
+    """Resolve physical GPU index BEFORE importing torch (--cuda-device / QT_WAVE3_CUDA_DEVICE / default '1')."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    for idx, tok in enumerate(args):
+        if tok == "--cuda-device" and idx + 1 < len(args):
+            return str(args[idx + 1]).strip()
+        if tok.startswith("--cuda-device="):
+            return tok.split("=", 1)[1].strip()
+    env_override = os.environ.get("QT_WAVE3_CUDA_DEVICE", "").strip()
+    if env_override:
+        return env_override
+    existing = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if existing is not None and existing.strip() in ("-1", ""):
+        return existing.strip()
+    return "1"
+
 
 # MANDATORY GPU PINNING: must execute BEFORE importing torch!
-os.environ["CUDA_VISIBLE_DEVICES"] = "1"
+os.environ["CUDA_VISIBLE_DEVICES"] = _resolve_pre_torch_cuda_device()
 
 import argparse
 import gc
@@ -74,6 +99,7 @@ from src.models.x1.dataset import (
 )
 from src.models.x1.model import (
     X1CryptoRiskModel,
+    _fit_x1_linear_shrinkage,
     _instantiate_tabpfn_regressor,
     load_x1_config,
 )
@@ -100,11 +126,30 @@ OOF_DIR = DATA_DIR / "scores" / "oof"
 WAVE3_LIVE_DIR = MODELS_DIR / "wave3"
 WAVE3_FOLDS_DIR = MODELS_DIR / "wave3_folds"
 
-# TabPFN v2 8GB RTX 5060 VRAM envelope (verified by Part A VRAM gate on full 88 dense columns:
-# unchunked 3200x88 + 1376x88 requires >13.19 GiB and 1024x88 self-predict requires ~7.90 GiB;
-# 640 strided context rows + 128-row query chunks runs well within 8.15 GB with >3.3 GB headroom).
-X1_TABPFN_MAX_CONTEXT_ROWS = 640
+# TabPFN v2 VRAM-aware context budgets:
+#   - 12 GB RTX 5070 (total_vram_mb >= 11000): 2,048 hybrid context rows + 128-row query chunks
+#   -  8 GB RTX 5060 (total_vram_mb <  11000):   768 hybrid context rows + 128-row query chunks
+X1_TABPFN_MAX_CONTEXT_ROWS_8GB = 768
+X1_TABPFN_MAX_CONTEXT_ROWS_12GB = 2048
+X1_TABPFN_MAX_CONTEXT_ROWS = X1_TABPFN_MAX_CONTEXT_ROWS_8GB
 X1_TABPFN_PREDICT_CHUNK = 128
+VALID_STAGE1_MODELS: tuple[str, ...] = ("P1", "X1", "X2")
+
+
+def resolve_x1_max_context_rows(total_vram_mb: float) -> int:
+    """Return 2048 context rows on >=12GB GPUs (RTX 5070) and 768 on 8GB GPUs (RTX 5060)."""
+    return X1_TABPFN_MAX_CONTEXT_ROWS_12GB if float(total_vram_mb) >= 11000.0 else X1_TABPFN_MAX_CONTEXT_ROWS_8GB
+
+
+def parse_stage1_models_arg(raw_models: str) -> tuple[str, ...]:
+    """Parse comma-separated subset of P1,X1,X2 (default 'P1,X1,X2')."""
+    tokens = [tok.strip().upper() for tok in str(raw_models).split(",") if tok.strip()]
+    if not tokens:
+        raise ValueError("--models must specify at least one of P1,X1,X2.")
+    invalid = [t for t in tokens if t not in VALID_STAGE1_MODELS]
+    if invalid:
+        raise ValueError(f"Invalid --models entry {invalid}; expected subset of {VALID_STAGE1_MODELS}.")
+    return tuple(dict.fromkeys(tokens))
 # X2 VSSM uses a 32-step sequential PyTorch GRU filtering loop; batch_size=256 on the 2-day
 # canonical schedule (matching x2.yaml step_days=2 and PLAN.md every-other-day cadence) reduces
 # tiny-kernel WDDM launch overhead ~32x while using <60 MB VRAM.
@@ -139,37 +184,46 @@ STAGE1_RELEVANT_ASSETS: tuple[str, ...] = (
 )
 
 
-def verify_rtx_5060_device() -> dict[str, Any]:
-    """Verify CUDA_VISIBLE_DEVICES=='1' and cuda:0 is NVIDIA GeForce RTX 5060 (8GB)."""
-    env_val = os.environ.get("CUDA_VISIBLE_DEVICES", "")
-    if env_val != "1":
+def verify_selected_cuda_device(expected_cuda_device: str | None = None) -> dict[str, Any]:
+    """Verify CUDA_VISIBLE_DEVICES pinning ('0' -> RTX 5070 12GB, '1' -> RTX 5060 8GB) and return GPU specs."""
+    env_val = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    if expected_cuda_device is not None and env_val != str(expected_cuda_device).strip():
         raise RuntimeError(
-            f"GPU pinning violation: expected CUDA_VISIBLE_DEVICES='1', got '{env_val}'."
+            f"GPU pinning violation: expected CUDA_VISIBLE_DEVICES='{expected_cuda_device}', got '{env_val}'. "
+            "Pass --cuda-device on the CLI or set QT_WAVE3_CUDA_DEVICE before importing torch."
+        )
+    if env_val not in ("0", "1"):
+        raise RuntimeError(
+            f"GPU pinning violation: expected CUDA_VISIBLE_DEVICES in ('0', '1'), got '{env_val}'."
         )
     if not torch.cuda.is_available():
-        raise RuntimeError("CUDA is not available under CUDA_VISIBLE_DEVICES='1'.")
+        raise RuntimeError(f"CUDA is not available under CUDA_VISIBLE_DEVICES='{env_val}'.")
     count = torch.cuda.device_count()
     if count != 1:
         raise RuntimeError(f"Expected exactly 1 visible CUDA device, got {count}.")
     name = torch.cuda.get_device_name(0)
-    if "5060" not in name:
-        raise RuntimeError(
-            f"Physical GPU mismatch: expected RTX 5060 on visible cuda:0, got '{name}'."
-        )
+    if env_val == "1" and "5060" not in name:
+        raise RuntimeError(f"Physical GPU mismatch: expected RTX 5060 on CUDA_VISIBLE_DEVICES='1', got '{name}'.")
+    if env_val == "0" and "5070" not in name:
+        raise RuntimeError(f"Physical GPU mismatch: expected RTX 5070 on CUDA_VISIBLE_DEVICES='0', got '{name}'.")
     torch.cuda.init()
-    # Cap per-process memory at 92% of physical 8GB VRAM so Windows WDDM never pages into slow PCIe RAM.
     torch.cuda.set_per_process_memory_fraction(0.92, torch.device("cuda:0"))
     props = torch.cuda.get_device_properties(0)
     total_mb = float(props.total_memory) / (1024.0 * 1024.0)
     return {
         "cuda_visible_devices": env_val,
         "logical_device": "cuda:0",
-        "physical_gpu_index": 1,
+        "physical_gpu_index": int(env_val),
         "device_name": name,
         "total_vram_mb": round(total_mb, 2),
         "compute_capability": f"{props.major}.{props.minor}",
         "torch_version": torch.__version__,
     }
+
+
+def verify_rtx_5060_device() -> dict[str, Any]:
+    """Verify CUDA_VISIBLE_DEVICES=='1' and cuda:0 is NVIDIA GeForce RTX 5060 (8GB)."""
+    return verify_selected_cuda_device("1")
 
 
 def _clear_cuda() -> None:
@@ -1498,18 +1552,28 @@ def _eval_p1_train_metrics(
     )
     dev_t = torch.device(device)
     model.net.to(dev_t).eval()
-    y_t = ds["y"].to(dev_t)
+    y_np = ds["y"].detach().cpu().numpy().astype(np.float64).reshape(-1)
     with torch.no_grad():
-        preds = model.net(
-            v30.to(dev_t), mk30.to(dev_t), v1d.to(dev_t), mk1d.to(dev_t), vex.to(dev_t), mkex.to(dev_t)
+        raw_preds = (
+            model.net(
+                v30.to(dev_t), mk30.to(dev_t), v1d.to(dev_t), mk1d.to(dev_t), vex.to(dev_t), mkex.to(dev_t)
+            )
+            .detach()
+            .cpu()
+            .numpy()
+            .astype(np.float64)
+            .reshape(-1)
         )
-        mse = float(F.mse_loss(preds, y_t).item())
-        y_var = float(((y_t - y_t.mean()) ** 2).mean().item())
-        r2 = 1.0 - (mse / y_var) if y_var > 1e-12 else 0.0
+    preds = model.calibrate_predictions(raw_preds)
+    mse = float(np.mean((preds - y_np) ** 2))
+    y_var = float(np.var(y_np))
+    r2 = 1.0 - (mse / y_var) if y_var > 1e-12 else 0.0
     return {
         "final_mse": mse,
         "r2": float(r2),
-        "n_samples": float(y_t.numel()),
+        "output_alpha": float(model.output_alpha),
+        "output_bias": float(model.output_bias),
+        "n_samples": float(y_np.size),
         "n_params": float(model.count_parameters()),
     }
 
@@ -1574,7 +1638,7 @@ def train_and_score_p1(
         fold_ckpt = WAVE3_FOLDS_DIR / "P1" / fold.fold_id
         if resume and (fold_ckpt / "metadata.json").is_file():
             loaded_fold = P1TimeXerModel.load(fold_ckpt)
-            if loaded_fold.trained_through == fold.train_end:
+            if loaded_fold.trained_through == fold.train_end and loaded_fold.config == p1_cfg:
                 model = loaded_fold
                 fit_metrics = _eval_p1_train_metrics(model, ds_fold, device)
             else:
@@ -1599,7 +1663,7 @@ def train_and_score_p1(
         dev_t = next(model.net.parameters()).device
         model.net.eval()
         with torch.no_grad():
-            preds = (
+            raw_preds = (
                 model.net(
                     v30.to(dev_t),
                     mk30.to(dev_t),
@@ -1614,6 +1678,7 @@ def train_and_score_p1(
                 .numpy()
                 .reshape(-1)
             )
+        preds = model.calibrate_predictions(raw_preds)
         if not np.isfinite(preds).all():
             raise RuntimeError(f"Non-finite P1 OOF prediction in {fold.fold_id}.")
 
@@ -1683,7 +1748,7 @@ def train_and_score_p1(
     live_dir = WAVE3_LIVE_DIR / "P1"
     if resume and (live_dir / "metadata.json").is_file():
         cand_live = P1TimeXerModel.load(live_dir)
-        if cand_live.trained_through == usable_end_10d:
+        if cand_live.trained_through == usable_end_10d and cand_live.config == p1_cfg:
             live_model = cand_live
             live_fit_metrics = _eval_p1_train_metrics(live_model, ds_live, device)
         else:
@@ -1759,12 +1824,29 @@ def train_and_score_p1(
     }
 
 
-def _subsample_causal_context(indices: np.ndarray, max_rows: int = X1_TABPFN_MAX_CONTEXT_ROWS) -> np.ndarray:
-    """Deterministically stride expanding training rows to fit 8GB TabPFN-v2 VRAM while keeping endpoints."""
+def _subsample_causal_context(
+    indices: np.ndarray,
+    max_rows: int = X1_TABPFN_MAX_CONTEXT_ROWS_8GB,
+    *,
+    recent_frac: float = 0.75,
+) -> np.ndarray:
+    """Recency-preserving hybrid causal context selector for TabPFN-v2.
+
+    Retains 100% of the most recent ``recent_frac`` (default 75%) of ``max_rows``
+    plus uniformly strided rows across earlier history for the remaining 25% so both
+    historical cycle extremes (2018/2020) and 100% of recent crypto regime structure
+    stay in-context.
+    """
     if indices.size <= max_rows:
-        return indices
-    sel = np.linspace(0, indices.size - 1, max_rows, dtype=np.int64)
-    return indices[sel]
+        return indices.copy()
+    n_recent = min(max_rows, max(1, int(round(float(max_rows) * float(recent_frac)))))
+    n_early = max_rows - n_recent
+    recent_part = indices[indices.size - n_recent :]
+    if n_early <= 0:
+        return recent_part.copy()
+    early_pool = indices[: indices.size - n_recent]
+    early_pos = np.unique(np.round(np.linspace(0, early_pool.size - 1, n_early)).astype(np.int64))
+    return np.concatenate([early_pool[early_pos], recent_part], axis=0)
 
 
 def _predict_x1_chunked(
@@ -1781,12 +1863,65 @@ def _predict_x1_chunked(
     return np.concatenate(parts, axis=0).astype(np.float64)
 
 
+def _calibrate_x1_purged_inner_tail(
+    *,
+    x_bank: np.ndarray,
+    m_bank: np.ndarray,
+    avail_bank_idx: np.ndarray,
+    avail_y: np.ndarray,
+    avail_rts: pd.Series,
+    avail_ends: pd.Series,
+    x1_cfg: dict[str, Any],
+    max_context_rows: int,
+    purge_gap_sessions: int,
+    device: str,
+    val_tail_rows: int = 120,
+) -> tuple[float, float]:
+    """Fit purged inner-train-tail (last 120 rows, >=20-session purge gap) linear shrinkage for X1."""
+    n_avail = int(avail_bank_idx.size)
+    if n_avail < val_tail_rows + purge_gap_sessions + 64:
+        return 1.0, 0.0
+
+    val_start_pos = n_avail - val_tail_rows
+    val_start_rt = pd.Timestamp(avail_rts.iloc[val_start_pos]).tz_convert("UTC")
+    pos_arr = np.arange(n_avail, dtype=np.int64)
+    purged_tr_mask = (pos_arr < (val_start_pos - purge_gap_sessions)) & (
+        (avail_ends <= val_start_rt).to_numpy()
+    )
+    tr_positions = pos_arr[purged_tr_mask]
+    if tr_positions.size < 64:
+        return 1.0, 0.0
+
+    tr_ctx_pos = _subsample_causal_context(tr_positions, max_rows=max_context_rows)
+    inner_tr_idx = avail_bank_idx[tr_ctx_pos]
+    inner_val_idx = avail_bank_idx[val_start_pos:]
+    inner_val_y = avail_y[val_start_pos:].astype(np.float64)
+
+    cal_model = X1CryptoRiskModel(config=x1_cfg)
+    cal_model.fit(
+        {
+            "X": x_bank[inner_tr_idx],
+            "M": m_bank[inner_tr_idx],
+            "y": avail_y[tr_ctx_pos],
+            "feature_names": list(X1_FEATURE_NAMES),
+            "skip_inner_calibration": True,
+        },
+        device=device,
+    )
+    p_inner_val = _predict_x1_chunked(cal_model, x_bank[inner_val_idx], m_bank[inner_val_idx])
+    alpha, bias = _fit_x1_linear_shrinkage(p_inner_val, inner_val_y, min_alpha=0.10, max_alpha=1.00)
+    del cal_model
+    _clear_cuda()
+    return alpha, bias
+
+
 def train_and_score_x1(
     *,
     series_df: pd.DataFrame,
     labels_df: pd.DataFrame,
     canon_rts: pd.DatetimeIndex,
     device: str = "cuda:0",
+    total_vram_mb: float | None = None,
     resume: bool = True,
 ) -> dict[str, Any]:
     """Train expanding yearly folds (20-session XNYS purge gap!) + live checkpoint for Model X1."""
@@ -1798,6 +1933,19 @@ def train_and_score_x1(
     asset_id = str(x1_cfg.get("asset_id", "BTC/USD"))
     output_name = str(x1_cfg.get("output_name", "crypto_macro_risk"))
     label_name = str(x1_cfg.get("label_name", "scaled_20d_return"))
+    n_est = int(x1_cfg.get("tabpfn", {}).get("n_estimators", 16))
+
+    if total_vram_mb is None:
+        if torch.cuda.is_available():
+            total_vram_mb = float(torch.cuda.get_device_properties(0).total_memory) / (1024.0 * 1024.0)
+        else:
+            total_vram_mb = 8192.0
+    max_context_rows = resolve_x1_max_context_rows(total_vram_mb)
+    expected_ctx_meta = {
+        "max_context_rows": int(max_context_rows),
+        "context_selection": "hybrid_recent75_strided25",
+        "n_estimators": int(n_est),
+    }
 
     _, usable_end_20d, folds = build_stage1_folds(
         canon_rts,
@@ -1817,6 +1965,7 @@ def train_and_score_x1(
     )
     btc_lbl_idx = np.asarray([rt_to_idx[rt] for rt in btc_lbl["run_time"]], dtype=np.int64)
     btc_y_all = btc_lbl["value"].to_numpy(dtype=np.float32)
+    btc_rt_all = btc_lbl["run_time"]
     btc_end_all = btc_lbl["label_end_time"]
 
     import tabpfn
@@ -1826,6 +1975,7 @@ def train_and_score_x1(
         "backend": str(x1_cfg.get("backend", "tabpfn")),
         "tabpfn_package_version": tabpfn_pkg_ver,
         "model_version": str(x1_cfg.get("tabpfn", {}).get("model_version", "v2")),
+        "n_estimators": n_est,
         "package_license": "Apache-2.0 (Copyright Prior Labs GmbH)",
         "weights_license": (
             "Prior Labs License (Apache-2.0 + attribution requirement) for TabPFN-v2 weights; "
@@ -1833,12 +1983,14 @@ def train_and_score_x1(
             "Confirm attribution/commercial compliance with Dom before live real-money trading."
         ),
         "weights_loaded_on_gpu": True,
-        "vram_8gb_context_cap": X1_TABPFN_MAX_CONTEXT_ROWS,
+        "vram_context_cap": int(max_context_rows),
+        "vram_8gb_context_cap": int(max_context_rows),
         "vram_8gb_predict_chunk": X1_TABPFN_PREDICT_CHUNK,
+        "context_selection": "hybrid_recent75_strided25",
         "vram_note": (
-            "Unchunked 3200x88 train + 1376x88 test exceeds 8GB RTX 5060 VRAM (>13.2 GiB, and 1024x88 dense "
-            "self-predict inside _fit_impl requires ~7.90 GiB); uniformly strided causal context subsampling "
-            "(max 640 rows across expanding window) plus 128-row query chunking runs cleanly within 8GB VRAM."
+            f"Hybrid recency-preserving causal context (max {max_context_rows} rows: 100% of most recent 75% "
+            f"+ 25% uniformly strided earlier history, n_estimators={n_est}) with {X1_TABPFN_PREDICT_CHUNK}-row "
+            f"query chunking on {total_vram_mb:.0f} MB GPU."
         ),
     }
 
@@ -1849,39 +2001,64 @@ def train_and_score_x1(
         tr_mask = (btc_end_all <= fold.train_end).to_numpy()
         avail_bank_idx = btc_lbl_idx[tr_mask]
         avail_y = btc_y_all[tr_mask]
+        avail_rts = btc_rt_all.loc[tr_mask].reset_index(drop=True)
+        avail_ends = btc_end_all.loc[tr_mask].reset_index(drop=True)
         if avail_bank_idx.size < 2:
             raise RuntimeError(f"Insufficient X1 training rows ({avail_bank_idx.size}) on {fold.fold_id}.")
 
-        ctx_pos = _subsample_causal_context(np.arange(avail_bank_idx.size, dtype=np.int64))
+        ctx_pos = _subsample_causal_context(
+            np.arange(avail_bank_idx.size, dtype=np.int64),
+            max_rows=max_context_rows,
+        )
         tr_bank_idx = avail_bank_idx[ctx_pos]
         y_tr = avail_y[ctx_pos]
 
-        ds_fold = {
-            "X": bank["X"][tr_bank_idx],
-            "M": bank["M"][tr_bank_idx],
-            "y": y_tr,
-            "feature_names": list(X1_FEATURE_NAMES),
-            "trained_through": fold.train_end,
-        }
-
         fold_ckpt = WAVE3_FOLDS_DIR / "X1" / fold.fold_id
+        reused = False
         if resume and (fold_ckpt / "metadata.json").is_file():
             cand_fold = X1CryptoRiskModel.load(fold_ckpt, device=device)
-            if cand_fold.trained_through == fold.train_end:
+            if (
+                cand_fold.trained_through == fold.train_end
+                and cand_fold.config == x1_cfg
+                and cand_fold.context_meta == expected_ctx_meta
+            ):
                 model = cand_fold
-                tr_preds = _predict_x1_chunked(model, ds_fold["X"], ds_fold["M"])
+                tr_preds = _predict_x1_chunked(model, bank["X"][tr_bank_idx], bank["M"][tr_bank_idx])
                 tr_mse = float(np.mean((tr_preds - y_tr.astype(np.float64)) ** 2))
                 tr_var = float(np.var(y_tr.astype(np.float64)))
                 fit_metrics = {
                     "train_mse": tr_mse,
                     "train_r2": float(1.0 - tr_mse / tr_var) if tr_var > 1e-12 else 0.0,
+                    "output_alpha": float(model.output_alpha),
+                    "output_bias": float(model.output_bias),
                     "n_samples": float(tr_bank_idx.size),
                 }
-            else:
-                model = X1CryptoRiskModel(config=x1_cfg)
-                fit_metrics = model.fit(ds_fold, device=device)
-                model.save(fold_ckpt)
-        else:
+                reused = True
+
+        if not reused:
+            cal_alpha, cal_bias = _calibrate_x1_purged_inner_tail(
+                x_bank=bank["X"],
+                m_bank=bank["M"],
+                avail_bank_idx=avail_bank_idx,
+                avail_y=avail_y,
+                avail_rts=avail_rts,
+                avail_ends=avail_ends,
+                x1_cfg=x1_cfg,
+                max_context_rows=max_context_rows,
+                purge_gap_sessions=gap,
+                device=device,
+            )
+            ds_fold = {
+                "X": bank["X"][tr_bank_idx],
+                "M": bank["M"][tr_bank_idx],
+                "y": y_tr,
+                "feature_names": list(X1_FEATURE_NAMES),
+                "trained_through": fold.train_end,
+                "output_alpha": cal_alpha,
+                "output_bias": cal_bias,
+                "context_meta": expected_ctx_meta,
+                "skip_inner_calibration": True,
+            }
             model = X1CryptoRiskModel(config=x1_cfg)
             fit_metrics = model.fit(ds_fold, device=device)
             model.save(fold_ckpt)
@@ -1955,33 +2132,59 @@ def train_and_score_x1(
     live_mask = (btc_end_all <= usable_end_20d).to_numpy()
     avail_live_idx = btc_lbl_idx[live_mask]
     avail_live_y = btc_y_all[live_mask]
-    live_pos = _subsample_causal_context(np.arange(avail_live_idx.size, dtype=np.int64))
+    avail_live_rts = btc_rt_all.loc[live_mask].reset_index(drop=True)
+    avail_live_ends = btc_end_all.loc[live_mask].reset_index(drop=True)
+    live_pos = _subsample_causal_context(
+        np.arange(avail_live_idx.size, dtype=np.int64),
+        max_rows=max_context_rows,
+    )
     live_idx = avail_live_idx[live_pos]
-    ds_live = {
-        "X": bank["X"][live_idx],
-        "M": bank["M"][live_idx],
-        "y": avail_live_y[live_pos],
-        "feature_names": list(X1_FEATURE_NAMES),
-        "trained_through": usable_end_20d,
-    }
     live_dir = WAVE3_LIVE_DIR / "X1"
+    live_reused = False
     if resume and (live_dir / "metadata.json").is_file():
         cand_live = X1CryptoRiskModel.load(live_dir, device=device)
-        if cand_live.trained_through == usable_end_20d:
+        if (
+            cand_live.trained_through == usable_end_20d
+            and cand_live.config == x1_cfg
+            and cand_live.context_meta == expected_ctx_meta
+        ):
             live_model = cand_live
-            lp = _predict_x1_chunked(live_model, ds_live["X"], ds_live["M"])
-            lmse = float(np.mean((lp - ds_live["y"].astype(np.float64)) ** 2))
-            lvar = float(np.var(ds_live["y"].astype(np.float64)))
+            lp = _predict_x1_chunked(live_model, bank["X"][live_idx], bank["M"][live_idx])
+            lmse = float(np.mean((lp - avail_live_y[live_pos].astype(np.float64)) ** 2))
+            lvar = float(np.var(avail_live_y[live_pos].astype(np.float64)))
             live_fit_metrics = {
                 "train_mse": lmse,
                 "train_r2": float(1.0 - lmse / lvar) if lvar > 1e-12 else 0.0,
+                "output_alpha": float(live_model.output_alpha),
+                "output_bias": float(live_model.output_bias),
                 "n_samples": float(live_idx.size),
             }
-        else:
-            live_model = X1CryptoRiskModel(config=x1_cfg)
-            live_fit_metrics = live_model.fit(ds_live, device=device)
-            live_model.save(live_dir)
-    else:
+            live_reused = True
+
+    if not live_reused:
+        live_alpha, live_bias = _calibrate_x1_purged_inner_tail(
+            x_bank=bank["X"],
+            m_bank=bank["M"],
+            avail_bank_idx=avail_live_idx,
+            avail_y=avail_live_y,
+            avail_rts=avail_live_rts,
+            avail_ends=avail_live_ends,
+            x1_cfg=x1_cfg,
+            max_context_rows=max_context_rows,
+            purge_gap_sessions=gap,
+            device=device,
+        )
+        ds_live = {
+            "X": bank["X"][live_idx],
+            "M": bank["M"][live_idx],
+            "y": avail_live_y[live_pos],
+            "feature_names": list(X1_FEATURE_NAMES),
+            "trained_through": usable_end_20d,
+            "output_alpha": live_alpha,
+            "output_bias": live_bias,
+            "context_meta": expected_ctx_meta,
+            "skip_inner_calibration": True,
+        }
         live_model = X1CryptoRiskModel(config=x1_cfg)
         live_fit_metrics = live_model.fit(ds_live, device=device)
         live_model.save(live_dir)
@@ -2000,7 +2203,10 @@ def train_and_score_x1(
 
     return {
         "model_id": "X1",
-        "architecture": "TabPFN v2 (n_estimators=8, 44 macro/crypto features + 44 missing indicators)",
+        "architecture": (
+            f"TabPFN v2 (n_estimators={n_est}, max_ctx={max_context_rows} hybrid_75_25, "
+            "44 macro/crypto features + 44 missing indicators)"
+        ),
         "purge_gap_trading_days": gap,
         "usable_end": usable_end_20d.isoformat(),
         "license_and_backend": license_status,
@@ -2290,123 +2496,133 @@ def write_stage1_reports(
     json_path.write_text(json.dumps(clean_payload, indent=2), encoding="utf-8")
 
     gpu = payload["gpu"]
-    p1 = payload["models"]["P1"]
-    x1 = payload["models"]["X1"]
-    x2 = payload["models"]["X2"]
+    models_sec = payload.get("models", {})
+    p1 = models_sec.get("P1")
+    x1 = models_sec.get("X1")
+    x2 = models_sec.get("X2")
 
     lines: list[str] = [
-        "# Wave 3 Stage 1 Report — CUDA-1 (`RTX 5060 8GB`): Models `P1`, `X1`, `X2`",
+        "# Wave 3 Stage 1 Report — Models `P1`, `X1`, `X2`",
         "",
         "## Execution & Guardrail Summary",
         f"- **Data Gate:** `SIGNED` (`signed_by={payload['data_gate']['signed_by']}`, `signed_date={payload['data_gate']['signed_date']}`, `mode={payload['data_gate']['approved_mode']}`)",
-        f"- **GPU Pinning:** `CUDA_VISIBLE_DEVICES=\"{gpu['cuda_visible_devices']}\"` -> `{gpu['device_name']}` (`{gpu['total_vram_mb']:.2f} MB`); Physical GPU 0 (`RTX 5070`) untouched",
+        f"- **Latest Run GPU Pinning:** `CUDA_VISIBLE_DEVICES=\"{gpu['cuda_visible_devices']}\"` -> `{gpu['device_name']}` (`{gpu['total_vram_mb']:.2f} MB`)",
+        f"- **Models Updated in Latest Run:** `{', '.join(payload.get('updated_models', list(models_sec.keys())))}`",
         f"- **Sealed Test Period Lock:** `SEALED_START = {SEALED_START_STR}` — zero rows read, trained on, or scored at or after `{SEALED_START_STR}`",
         f"- **Canonical Pre-Sealed Decision Grid:** `{payload['canonical_grid']['count']:,}` distinct `run_time`s (`{payload['canonical_grid']['min_run_time']}` .. `{payload['canonical_grid']['max_run_time']}`)",
         "- **Extractor Bitwise Equivalence Check:** `PASS` (24 stratified timestamps/model verified within `1e-6` against reference `dataset.py` builders)",
-        "",
-        "---",
-        "",
-        "## 1. Model `P1` — S&P 500 Tracker (`TimeXer`, `purge_gap_trading_days = 10`)",
-        f"- **OOF Scores:** `{p1['oof_path']}` (`{p1['oof_rows']:,}` canonical OOF rows across `{len(p1['folds'])}` folds; `{p1['n_joined_eval_rows']:,}` SPY `scaled_5d_return` validation rows)",
-        f"- **Live Pre-Sealed Checkpoint:** `{p1['live_checkpoint']['path']}` (`trained_through = {p1['live_checkpoint']['trained_through']}`, `{p1['live_checkpoint']['n_train_rows']:,}` rows, reload diff `{p1['live_checkpoint']['roundtrip_max_abs_diff']:.2e}`)",
-        f"- **Overall Validation Metrics (`2019..2026`):** `spearman_ic = {_fmt_num(p1['overall'].get('spearman_ic'))}`, `rmse = {_fmt_num(p1['overall'].get('rmse'))}`, `direction_accuracy = {_fmt_num(p1['overall'].get('direction_accuracy'))}`, `leak_alarm = {p1['overall'].get('leak_alarm')}`",
-        "",
-        "### `P1` Fold Boundaries & Training Fit",
-        "| Fold | Train End (`trained_through`) | Val Start | Val End | Train Rows | OOF Scored | Min XNYS Gap | Train R2 |",
-        "| --- | --- | --- | --- | ---: | ---: | ---: | ---: |",
     ]
-    for f in p1["folds"]:
-        lines.append(
-            f"| `{f['fold_id']}` | `{f['train_end']}` | `{f['val_start']}` | `{f['val_end']}` | "
-            f"{f['n_train_rows']:,} | {f['n_oof_scored']:,} | {f['min_xnys_gap']} | "
-            f"`{_fmt_num(f['train_metrics'].get('r2'))}` |"
-        )
 
-    lines.extend(
-        [
-            "",
-            "### `P1` Per-Year Validation Metrics (`SPY` `scaled_5d_return`)",
-            "| Year | Samples | Spearman IC | RMSE | MAE | Direction Acc | Leak Alarm (`>0.60`) |",
-            "| ---: | ---: | ---: | ---: | ---: | ---: | --- |",
-        ]
-    )
-    for yr, m in sorted(p1["by_year"].items(), key=lambda kv: int(kv[0])):
-        lines.append(
-            f"| {yr} | {m.get('n_samples', 0)} | `{_fmt_num(m.get('spearman_ic'))}` | "
-            f"`{_fmt_num(m.get('rmse'))}` | `{_fmt_num(m.get('mae'))}` | "
-            f"`{_fmt_num(m.get('direction_accuracy'))}` | `{m.get('leak_alarm')}` |"
+    if p1 is not None:
+        lines.extend(
+            [
+                "",
+                "---",
+                "",
+                "## 1. Model `P1` — S&P 500 Tracker (`TimeXer`, `purge_gap_trading_days = 10`)",
+                f"- **OOF Scores:** `{p1['oof_path']}` (`{p1['oof_rows']:,}` canonical OOF rows across `{len(p1['folds'])}` folds; `{p1['n_joined_eval_rows']:,}` SPY `scaled_5d_return` validation rows)",
+                f"- **Live Pre-Sealed Checkpoint:** `{p1['live_checkpoint']['path']}` (`trained_through = {p1['live_checkpoint']['trained_through']}`, `{p1['live_checkpoint']['n_train_rows']:,}` rows, reload diff `{p1['live_checkpoint']['roundtrip_max_abs_diff']:.2e}`)",
+                f"- **Overall Validation Metrics (`2019..2026`):** `spearman_ic = {_fmt_num(p1['overall'].get('spearman_ic'))}`, `rmse = {_fmt_num(p1['overall'].get('rmse'))}`, `direction_accuracy = {_fmt_num(p1['overall'].get('direction_accuracy'))}`, `leak_alarm = {p1['overall'].get('leak_alarm')}`",
+                "",
+                "### `P1` Fold Boundaries & Training Fit",
+                "| Fold | Train End (`trained_through`) | Val Start | Val End | Train Rows | OOF Scored | Min XNYS Gap | Train R2 |",
+                "| --- | --- | --- | --- | ---: | ---: | ---: | ---: |",
+            ]
         )
+        for f in p1["folds"]:
+            lines.append(
+                f"| `{f['fold_id']}` | `{f['train_end']}` | `{f['val_start']}` | `{f['val_end']}` | "
+                f"{f['n_train_rows']:,} | {f['n_oof_scored']:,} | {f['min_xnys_gap']} | "
+                f"`{_fmt_num(f['train_metrics'].get('r2'))}` |"
+            )
 
-    lic = x1["license_and_backend"]
-    lines.extend(
-        [
-            "",
-            "---",
-            "",
-            "## 2. Model `X1` — Crypto Risk Score (`TabPFN v2`, `purge_gap_trading_days = 20`)",
-            f"- **Backend & License Status:** `backend={lic['backend']}`, `tabpfn={lic['tabpfn_package_version']}`, `model_version={lic['model_version']}`",
-            f"  - **Package License:** {lic['package_license']}",
-            f"  - **Weights License:** {lic['weights_license']}",
-            f"  - **GPU Execution & 8GB VRAM Envelope:** Loaded cleanly on `RTX 5060` (`cuda:0`); `{lic['vram_note']}`",
-            f"- **OOF Scores:** `{x1['oof_path']}` (`{x1['oof_rows']:,}` canonical OOF rows across `{len(x1['folds'])}` folds; `{x1['n_joined_eval_rows']:,}` `BTC/USD` `scaled_20d_return` validation rows)",
-            f"- **Live Pre-Sealed Checkpoint:** `{x1['live_checkpoint']['path']}` (`trained_through = {x1['live_checkpoint']['trained_through']}`, `{x1['live_checkpoint']['n_train_rows']:,}` rows, reload diff `{x1['live_checkpoint']['roundtrip_max_abs_diff']:.2e}`)",
-            f"- **Overall Validation Metrics (`scaled_20d_return`, `2019..2026`):** `spearman_ic = {_fmt_num(x1['overall'].get('spearman_ic'))}`, `rmse = {_fmt_num(x1['overall'].get('rmse'))}`, `direction_accuracy (20d) = {_fmt_num(x1['overall'].get('direction_accuracy'))}`",
-            f"- **7-Day Crypto Move Leak Check (`scaled_7d_return`):** `direction_accuracy (7d) = {_fmt_num(x1['leak_check_7d_overall'].get('direction_accuracy'))}`, `leak_alarm = {x1['leak_check_7d_overall'].get('leak_alarm')}`",
-            "",
-            "### `X1` Fold Boundaries & 20-Session XNYS Purge Verification",
-            "| Fold | Train End (`trained_through`) | Val Start | Val End | Train Rows | OOF Scored | Min XNYS Gap (`>=20`) | Train MSE |",
-            "| --- | --- | --- | --- | ---: | ---: | ---: | ---: |",
-        ]
-    )
-    for f in x1["folds"]:
-        lines.append(
-            f"| `{f['fold_id']}` | `{f['train_end']}` | `{f['val_start']}` | `{f['val_end']}` | "
-            f"{f['n_train_rows']:,} | {f['n_oof_scored']:,} | {f['min_xnys_gap']} | "
-            f"`{_fmt_num(f['train_metrics'].get('train_mse'))}` |"
+        lines.extend(
+            [
+                "",
+                "### `P1` Per-Year Validation Metrics (`SPY` `scaled_5d_return`)",
+                "| Year | Samples | Spearman IC | RMSE | MAE | Direction Acc | Leak Alarm (`>0.60`) |",
+                "| ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+            ]
         )
+        for yr, m in sorted(p1["by_year"].items(), key=lambda kv: int(kv[0])):
+            lines.append(
+                f"| {yr} | {m.get('n_samples', 0)} | `{_fmt_num(m.get('spearman_ic'))}` | "
+                f"`{_fmt_num(m.get('rmse'))}` | `{_fmt_num(m.get('mae'))}` | "
+                f"`{_fmt_num(m.get('direction_accuracy'))}` | `{m.get('leak_alarm')}` |"
+            )
 
-    lines.extend(
-        [
-            "",
-            "### `X1` Per-Year Validation Metrics (`BTC/USD` `scaled_20d_return` + `7d` Leak Check)",
-            "| Year | Samples (20d) | Spearman IC (20d) | RMSE (20d) | Dir Acc (20d) | Dir Acc (7d) | 7d Leak Alarm (`>0.60`) |",
-            "| ---: | ---: | ---: | ---: | ---: | ---: | --- |",
-        ]
-    )
-    for yr, m in sorted(x1["by_year"].items(), key=lambda kv: int(kv[0])):
-        m7 = x1["leak_check_7d_by_year"].get(yr, {})
-        lines.append(
-            f"| {yr} | {m.get('n_samples', 0)} | `{_fmt_num(m.get('spearman_ic'))}` | "
-            f"`{_fmt_num(m.get('rmse'))}` | `{_fmt_num(m.get('direction_accuracy'))}` | "
-            f"`{_fmt_num(m7.get('direction_accuracy'))}` | `{m7.get('leak_alarm')}` |"
+    if x1 is not None:
+        lic = x1["license_and_backend"]
+        lines.extend(
+            [
+                "",
+                "---",
+                "",
+                "## 2. Model `X1` — Crypto Risk Score (`TabPFN v2`, `purge_gap_trading_days = 20`)",
+                f"- **Backend & License Status:** `backend={lic['backend']}`, `tabpfn={lic['tabpfn_package_version']}`, `model_version={lic['model_version']}`",
+                f"  - **Package License:** {lic['package_license']}",
+                f"  - **Weights License:** {lic['weights_license']}",
+                f"  - **GPU Execution & VRAM Envelope:** `{lic['vram_note']}`",
+                f"- **OOF Scores:** `{x1['oof_path']}` (`{x1['oof_rows']:,}` canonical OOF rows across `{len(x1['folds'])}` folds; `{x1['n_joined_eval_rows']:,}` `BTC/USD` `scaled_20d_return` validation rows)",
+                f"- **Live Pre-Sealed Checkpoint:** `{x1['live_checkpoint']['path']}` (`trained_through = {x1['live_checkpoint']['trained_through']}`, `{x1['live_checkpoint']['n_train_rows']:,}` rows, reload diff `{x1['live_checkpoint']['roundtrip_max_abs_diff']:.2e}`)",
+                f"- **Overall Validation Metrics (`scaled_20d_return`, `2019..2026`):** `spearman_ic = {_fmt_num(x1['overall'].get('spearman_ic'))}`, `rmse = {_fmt_num(x1['overall'].get('rmse'))}`, `direction_accuracy (20d) = {_fmt_num(x1['overall'].get('direction_accuracy'))}`",
+                f"- **7-Day Crypto Move Leak Check (`scaled_7d_return`):** `direction_accuracy (7d) = {_fmt_num(x1['leak_check_7d_overall'].get('direction_accuracy'))}`, `leak_alarm = {x1['leak_check_7d_overall'].get('leak_alarm')}`",
+                "",
+                "### `X1` Fold Boundaries & 20-Session XNYS Purge Verification",
+                "| Fold | Train End (`trained_through`) | Val Start | Val End | Train Rows | OOF Scored | Min XNYS Gap (`>=20`) | Train MSE |",
+                "| --- | --- | --- | --- | ---: | ---: | ---: | ---: |",
+            ]
         )
+        for f in x1["folds"]:
+            lines.append(
+                f"| `{f['fold_id']}` | `{f['train_end']}` | `{f['val_start']}` | `{f['val_end']}` | "
+                f"{f['n_train_rows']:,} | {f['n_oof_scored']:,} | {f['min_xnys_gap']} | "
+                f"`{_fmt_num(f['train_metrics'].get('train_mse'))}` |"
+            )
 
-    da = x2["direction_anchor_summary"]
-    lines.extend(
-        [
-            "",
-            "---",
-            "",
-            "## 3. Model `X2` — Consumer Well-Being (`Variational SSM`, `purge_gap_trading_days = 10`)",
-            f"- **Direction Anchor (`{x2['reference_field']}`):** All `{len(x2['folds'])}` folds achieved strictly positive training correlation (`min={_fmt_num(da['min_train_umich_pearson'])}`, `max={_fmt_num(da['max_train_umich_pearson'])}`); overall OOF validation correlation with first-published `{x2['reference_field']}`: `pearson_r = {_fmt_num(da['overall_oof_umich_pearson'])}`, `spearman_ic = {_fmt_num(da['overall_oof_umich_spearman'])}`",
-            f"- **OOF Scores:** `{x2['oof_path']}` (`{x2['oof_rows']:,}` canonical OOF rows across `{len(x2['folds'])}` folds)",
-            f"- **Live Pre-Sealed Checkpoint:** `{x2['live_checkpoint']['path']}` (`trained_through = {x2['live_checkpoint']['trained_through']}`, `{x2['live_checkpoint']['n_train_rows']:,}` daily macro windows, `train_umich_pearson = {_fmt_num(x2['live_checkpoint']['train_umich_pearson'])}`, reload diff `{x2['live_checkpoint']['roundtrip_max_abs_diff']:.2e}`)",
-            f"- **5-Day SPY Move Leak Check:** `direction_accuracy (5d) = {_fmt_num(x2['spy_5d_leak_check_overall'].get('direction_accuracy'))}`, `leak_alarm = {x2['spy_5d_leak_check_overall'].get('leak_alarm')}`",
-            "",
-            "### `X2` Per-Fold Direction-Anchor & ELBO Diagnostics",
-            "| Fold | Train End (`trained_through`) | Train Days | OOF Scored | Min XNYS Gap | Recon MSE Red. | AR(1) `a` | Sign | Train UMich `r` | Val UMich `r` | Val UMich Spearman |",
-            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-        ]
-    )
-    for f in x2["folds"]:
-        tm = f["train_metrics"]
-        lines.append(
-            f"| `{f['fold_id']}` | `{f['train_end']}` | {f['n_train_rows']:,} | {f['n_oof_scored']:,} | "
-            f"{f['min_xnys_gap']} | `{_fmt_num(tm.get('mse_reduction_frac'))}` | "
-            f"`{_fmt_num(tm.get('learned_ar_coef'))}` | `{f['sign_multiplier']:+d}` | "
-            f"`{_fmt_num(f['train_umich_pearson'])}` | `{_fmt_num(f['val_umich_pearson'])}` | "
-            f"`{_fmt_num(f['val_umich_spearman'])}` |"
+        lines.extend(
+            [
+                "",
+                "### `X1` Per-Year Validation Metrics (`BTC/USD` `scaled_20d_return` + `7d` Leak Check)",
+                "| Year | Samples (20d) | Spearman IC (20d) | RMSE (20d) | Dir Acc (20d) | Dir Acc (7d) | 7d Leak Alarm (`>0.60`) |",
+                "| ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+            ]
         )
+        for yr, m in sorted(x1["by_year"].items(), key=lambda kv: int(kv[0])):
+            m7 = x1["leak_check_7d_by_year"].get(yr, {})
+            lines.append(
+                f"| {yr} | {m.get('n_samples', 0)} | `{_fmt_num(m.get('spearman_ic'))}` | "
+                f"`{_fmt_num(m.get('rmse'))}` | `{_fmt_num(m.get('direction_accuracy'))}` | "
+                f"`{_fmt_num(m7.get('direction_accuracy'))}` | `{m7.get('leak_alarm')}` |"
+            )
+
+    if x2 is not None:
+        da = x2["direction_anchor_summary"]
+        lines.extend(
+            [
+                "",
+                "---",
+                "",
+                "## 3. Model `X2` — Consumer Well-Being (`Variational SSM`, `purge_gap_trading_days = 10`)",
+                f"- **Direction Anchor (`{x2['reference_field']}`):** All `{len(x2['folds'])}` folds achieved strictly positive training correlation (`min={_fmt_num(da['min_train_umich_pearson'])}`, `max={_fmt_num(da['max_train_umich_pearson'])}`); overall OOF validation correlation with first-published `{x2['reference_field']}`: `pearson_r = {_fmt_num(da['overall_oof_umich_pearson'])}`, `spearman_ic = {_fmt_num(da['overall_oof_umich_spearman'])}`",
+                f"- **OOF Scores:** `{x2['oof_path']}` (`{x2['oof_rows']:,}` canonical OOF rows across `{len(x2['folds'])}` folds)",
+                f"- **Live Pre-Sealed Checkpoint:** `{x2['live_checkpoint']['path']}` (`trained_through = {x2['live_checkpoint']['trained_through']}`, `{x2['live_checkpoint']['n_train_rows']:,}` daily macro windows, `train_umich_pearson = {_fmt_num(x2['live_checkpoint']['train_umich_pearson'])}`, reload diff `{x2['live_checkpoint']['roundtrip_max_abs_diff']:.2e}`)",
+                f"- **5-Day SPY Move Leak Check:** `direction_accuracy (5d) = {_fmt_num(x2['spy_5d_leak_check_overall'].get('direction_accuracy'))}`, `leak_alarm = {x2['spy_5d_leak_check_overall'].get('leak_alarm')}`",
+                "",
+                "### `X2` Per-Fold Direction-Anchor & ELBO Diagnostics",
+                "| Fold | Train End (`trained_through`) | Train Days | OOF Scored | Min XNYS Gap | Recon MSE Red. | AR(1) `a` | Sign | Train UMich `r` | Val UMich `r` | Val UMich Spearman |",
+                "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for f in x2["folds"]:
+            tm = f["train_metrics"]
+            lines.append(
+                f"| `{f['fold_id']}` | `{f['train_end']}` | {f['n_train_rows']:,} | {f['n_oof_scored']:,} | "
+                f"{f['min_xnys_gap']} | `{_fmt_num(tm.get('mse_reduction_frac'))}` | "
+                f"`{_fmt_num(tm.get('learned_ar_coef'))}` | `{f['sign_multiplier']:+d}` | "
+                f"`{_fmt_num(f['train_umich_pearson'])}` | `{_fmt_num(f['val_umich_pearson'])}` | "
+                f"`{_fmt_num(f['val_umich_spearman'])}` |"
+            )
 
     lines.extend(
         [
@@ -2422,103 +2638,175 @@ def write_stage1_reports(
     md_path.write_text("\n".join(lines), encoding="utf-8")
 
 
-def run_stage1_training(*, device: str = "cuda:0") -> dict[str, Any]:
-    """Execute full sequential Stage 1 expanding walk-forward training & OOF scoring (P1 -> X1 -> X2)."""
+def run_stage1_training(
+    *,
+    device: str = "cuda:0",
+    cuda_device: str | None = None,
+    models: tuple[str, ...] = VALID_STAGE1_MODELS,
+    resume: bool = True,
+    json_report_path: Path = STAGE1_JSON_REPORT_PATH,
+    md_report_path: Path = STAGE1_MD_REPORT_PATH,
+) -> dict[str, Any]:
+    """Execute Stage 1 expanding walk-forward training & OOF scoring for selected subset of (P1, X1, X2)."""
     gate = require_data_gate()
-    gpu_info = verify_rtx_5060_device()
+    gpu_info = verify_selected_cuda_device(cuda_device)
+    selected = tuple(models)
     t_start = time.perf_counter()
 
     series_df, labels_df, canon_rts = load_pre_sealed_data()
-
-    print(f"[Wave3-CUDA1] Loaded pre-sealed series ({len(series_df):,} rows) & canonical grid ({len(canon_rts):,} run_times).")
-    print("[Wave3-CUDA1] Stage 1.1: Training & OOF scoring Model P1 (TimeXer, gap=10)...")
-    p1_res = train_and_score_p1(
-        series_df=series_df,
-        labels_df=labels_df,
-        canon_rts=canon_rts,
-        device=device,
+    tag = f"[Wave3-CUDA{gpu_info['cuda_visible_devices']}]"
+    print(
+        f"{tag} Loaded pre-sealed series ({len(series_df):,} rows) & canonical grid "
+        f"({len(canon_rts):,} run_times). Selected models: {selected}."
     )
-    print(f"[Wave3-CUDA1] P1 done in {p1_res['elapsed_sec']}s -> {p1_res['oof_rows']} OOF rows.")
 
-    print("[Wave3-CUDA1] Stage 1.2: Training & OOF scoring Model X1 (TabPFN v2, gap=20)...")
-    x1_res = train_and_score_x1(
-        series_df=series_df,
-        labels_df=labels_df,
-        canon_rts=canon_rts,
-        device=device,
-    )
-    print(f"[Wave3-CUDA1] X1 done in {x1_res['elapsed_sec']}s -> {x1_res['oof_rows']} OOF rows.")
+    prev_models: dict[str, Any] = {}
+    prev_gpus: dict[str, Any] = {}
+    if json_report_path.is_file():
+        try:
+            prev_payload = json.loads(json_report_path.read_text(encoding="utf-8"))
+            if isinstance(prev_payload.get("models"), dict):
+                prev_models = dict(prev_payload["models"])
+            if isinstance(prev_payload.get("gpu_by_model"), dict):
+                prev_gpus = dict(prev_payload["gpu_by_model"])
+        except Exception:
+            prev_models = {}
+            prev_gpus = {}
 
-    print("[Wave3-CUDA1] Stage 1.3: Training & OOF scoring Model X2 (Variational SSM, gap=10)...")
-    x2_res = train_and_score_x2(
-        series_df=series_df,
-        labels_df=labels_df,
-        canon_rts=canon_rts,
-        device=device,
-    )
-    print(f"[Wave3-CUDA1] X2 done in {x2_res['elapsed_sec']}s -> {x2_res['oof_rows']} OOF rows.")
+    models_out: dict[str, Any] = {}
+    for m in VALID_STAGE1_MODELS:
+        if m not in selected and m in prev_models:
+            models_out[m] = prev_models[m]
+
+    gpu_by_model = dict(prev_gpus)
+
+    if "P1" in selected:
+        print(f"{tag} Stage 1.1: Training & OOF scoring Model P1 (TimeXer, gap=10)...")
+        p1_res = train_and_score_p1(
+            series_df=series_df,
+            labels_df=labels_df,
+            canon_rts=canon_rts,
+            device=device,
+            resume=resume,
+        )
+        models_out["P1"] = p1_res
+        gpu_by_model["P1"] = gpu_info
+        print(f"{tag} P1 done in {p1_res['elapsed_sec']}s -> {p1_res['oof_rows']} OOF rows.")
+
+    if "X1" in selected:
+        print(f"{tag} Stage 1.2: Training & OOF scoring Model X1 (TabPFN v2, gap=20)...")
+        x1_res = train_and_score_x1(
+            series_df=series_df,
+            labels_df=labels_df,
+            canon_rts=canon_rts,
+            device=device,
+            total_vram_mb=float(gpu_info["total_vram_mb"]),
+            resume=resume,
+        )
+        models_out["X1"] = x1_res
+        gpu_by_model["X1"] = gpu_info
+        print(f"{tag} X1 done in {x1_res['elapsed_sec']}s -> {x1_res['oof_rows']} OOF rows.")
+
+    if "X2" in selected:
+        print(f"{tag} Stage 1.3: Training & OOF scoring Model X2 (Variational SSM, gap=10)...")
+        x2_res = train_and_score_x2(
+            series_df=series_df,
+            labels_df=labels_df,
+            canon_rts=canon_rts,
+            device=device,
+        )
+        models_out["X2"] = x2_res
+        gpu_by_model["X2"] = gpu_info
+        print(f"{tag} X2 done in {x2_res['elapsed_sec']}s -> {x2_res['oof_rows']} OOF rows.")
+
+    ordered_models = {m: models_out[m] for m in VALID_STAGE1_MODELS if m in models_out}
 
     payload: dict[str, Any] = {
-        "wave": "Wave 3 — Stage 1 (CUDA-1 RTX 5060)",
+        "wave": f"Wave 3 — Stage 1 (CUDA-{gpu_info['cuda_visible_devices']} {gpu_info['device_name']})",
         "sealed_start": SEALED_START_STR,
+        "updated_models": list(selected),
         "data_gate": {
             "signed_by": gate.get("signed_by"),
             "signed_date": gate.get("signed_date"),
             "approved_mode": gate.get("approved_mode"),
         },
         "gpu": gpu_info,
+        "gpu_by_model": gpu_by_model,
         "canonical_grid": {
             "count": int(len(canon_rts)),
             "min_run_time": canon_rts.min().isoformat(),
             "max_run_time": canon_rts.max().isoformat(),
         },
-        "models": {
-            "P1": p1_res,
-            "X1": x1_res,
-            "X2": x2_res,
-        },
+        "models": ordered_models,
         "total_elapsed_sec": round(time.perf_counter() - t_start, 2),
     }
-    write_stage1_reports(payload)
+    write_stage1_reports(payload, json_path=json_report_path, md_path=md_report_path)
     return payload
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Wave 3 CUDA-1 (RTX 5060 8GB) VRAM Gate & Stage 1 P1/X1/X2 Trainer."
+        description="Wave 3 Stage 1 (P1, X1, X2) Trainer & VRAM Gate with configurable physical GPU pinning."
     )
     parser.add_argument(
         "--part",
         choices=("all", "vram", "train"),
         default="all",
-        help="Which Wave 3 CUDA-1 phase to execute (default: all).",
+        help="Which Wave 3 Stage 1 phase to execute (default: all).",
+    )
+    parser.add_argument(
+        "--cuda-device",
+        choices=("0", "1"),
+        default=os.environ.get("QT_WAVE3_CUDA_DEVICE", "1").strip() or "1",
+        help="Physical GPU index pinned via CUDA_VISIBLE_DEVICES before importing torch ('0'=RTX 5070 12GB, '1'=RTX 5060 8GB).",
+    )
+    parser.add_argument(
+        "--models",
+        type=str,
+        default="P1,X1,X2",
+        help="Comma-separated subset of P1,X1,X2 to train & score (default: P1,X1,X2).",
+    )
+    parser.add_argument(
+        "--no-resume",
+        action="store_true",
+        help="Force full retraining even if matching fold checkpoints exist.",
     )
     parser.add_argument(
         "--device",
         type=str,
         default="cuda:0",
-        help="Logical CUDA device under CUDA_VISIBLE_DEVICES=1 (default: cuda:0).",
+        help="Logical CUDA device under CUDA_VISIBLE_DEVICES pinning (default: cuda:0).",
     )
     return parser
 
 
 def main(argv: list[str] | None = None) -> dict[str, Any]:
-    require_data_gate()
-    verify_rtx_5060_device()
     args = build_arg_parser().parse_args(argv)
+    selected_models = parse_stage1_models_arg(args.models)
+    require_data_gate()
+    gpu_info = verify_selected_cuda_device(args.cuda_device)
+    tag = f"[Wave3-CUDA{gpu_info['cuda_visible_devices']}]"
 
     out: dict[str, Any] = {}
     if args.part in ("all", "vram"):
-        print("[Wave3-CUDA1] Running Part A: RTX 5060 8GB VRAM Memory Gate...")
-        vram_res = run_vram_gate()
-        out["vram_gate"] = [asdict(r) for r in vram_res]
-        print(f"[Wave3-CUDA1] Part A complete -> {VRAM_REPORT_PATH}")
+        if args.cuda_device != "1":
+            print(f"{tag} Skipping RTX 5060-specific Part A VRAM gate because --cuda-device={args.cuda_device}.")
+        else:
+            print(f"{tag} Running Part A: RTX 5060 8GB VRAM Memory Gate...")
+            vram_res = run_vram_gate()
+            out["vram_gate"] = [asdict(r) for r in vram_res]
+            print(f"{tag} Part A complete -> {VRAM_REPORT_PATH}")
 
     if args.part in ("all", "train"):
-        print("[Wave3-CUDA1] Running Part B: Stage 1 Sequential Training (P1 -> X1 -> X2)...")
-        train_res = run_stage1_training(device=args.device)
+        print(f"{tag} Running Part B: Stage 1 Training for models={selected_models}...")
+        train_res = run_stage1_training(
+            device=args.device,
+            cuda_device=args.cuda_device,
+            models=selected_models,
+            resume=not bool(args.no_resume),
+        )
         out["stage1"] = train_res
-        print(f"[Wave3-CUDA1] Part B complete -> {STAGE1_MD_REPORT_PATH}")
+        print(f"{tag} Part B complete -> {STAGE1_MD_REPORT_PATH}")
 
     return out
 

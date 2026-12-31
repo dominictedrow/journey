@@ -7,63 +7,63 @@
   "all_21_models_loaded_cleanly": true,
   "checkpoint_dirs_present": "18/18",
   "is_fake": false,
-  "elapsed_sec": 3037.865,
+  "elapsed_sec": 19095.916,
   "models": {
     "O4": {
       "model_id": "O4",
       "baseline_name": "o4_fixed_vol_levels",
       "upstream_sources": {
-        "O1": "oof:O1_oof.parquet",
+        "O1": "baseline:O1_baseline_oof.parquet",
         "O2": "baseline:O2_baseline_oof.parquet",
-        "O3": "baseline:O3_baseline_oof.parquet"
+        "O3": "oof:O3_oof.parquet"
       },
-      "n_oof_rows": 25704,
+      "n_oof_rows": 160464,
       "by_year_model": {
         "2024": {
-          "mean_trade_pnl": -0.004247142865267887,
-          "n_trades": 3528,
+          "mean_trade_pnl": 0.00014167655337218746,
+          "n_trades": 21936,
           "leak_alarm": false
         },
         "2025": {
-          "mean_trade_pnl": 0.0004755520611565034,
-          "n_trades": 3500,
+          "mean_trade_pnl": -0.000988396938111564,
+          "n_trades": 21888,
           "leak_alarm": false
         },
         "2026": {
-          "mean_trade_pnl": -0.0025621581790230986,
-          "n_trades": 1540,
+          "mean_trade_pnl": -0.001287740456390994,
+          "n_trades": 9664,
           "leak_alarm": false
         }
       },
       "by_year_baseline": {
         "2024": {
-          "mean_trade_pnl": -0.0074565937214885695,
-          "n_trades": 3528,
+          "mean_trade_pnl": -0.007420899435054618,
+          "n_trades": 21936,
           "leak_alarm": false
         },
         "2025": {
-          "mean_trade_pnl": -0.004516233975894232,
-          "n_trades": 3500,
+          "mean_trade_pnl": -0.007520813967480719,
+          "n_trades": 21888,
           "leak_alarm": false
         },
         "2026": {
-          "mean_trade_pnl": -0.009368965016705422,
-          "n_trades": 1540,
+          "mean_trade_pnl": -0.00908255148208037,
+          "n_trades": 9664,
           "leak_alarm": false
         }
       },
       "folds": [
         {
           "fold_id": "O4_y2024",
-          "train_pairs": 6726,
-          "val_runs": 252,
-          "train_end": "2023-12-13T21:00:01+00:00",
-          "val_start": "2024-01-02T21:00:01+00:00",
-          "val_end": "2024-12-31T21:00:01+00:00",
+          "train_pairs": 42006,
+          "val_runs": 1371,
+          "train_end": "2023-12-14T18:30:01+00:00",
+          "val_start": "2024-01-01T00:00:01+00:00",
+          "val_end": "2024-12-31T22:00:01+00:00",
           "fit_metrics": {
-            "initial_loss": 0.0028601649682968855,
-            "final_loss": -0.020566724240779877,
-            "loss_ratio": -7.190747550840238,
+            "initial_loss": -0.0044463141821324825,
+            "final_loss": -0.018339600414037704,
+            "loss_ratio": -4.124674879641975,
             "r2_log_dist": null,
             "order_valid_rate": 1.0,
             "n_params": 62092.0,
@@ -72,15 +72,15 @@
         },
         {
           "fold_id": "O4_y2025",
-          "train_pairs": 10254,
-          "val_runs": 250,
-          "train_end": "2024-12-13T21:00:01+00:00",
-          "val_start": "2025-01-02T21:00:01+00:00",
-          "val_end": "2025-12-31T21:00:01+00:00",
+          "train_pairs": 63867,
+          "val_runs": 1368,
+          "train_end": "2024-12-13T18:30:01+00:00",
+          "val_start": "2025-01-01T00:00:01+00:00",
+          "val_end": "2025-12-31T22:00:01+00:00",
           "fit_metrics": {
-            "initial_loss": 0.0051011196337640285,
-            "final_loss": -0.017946656793355942,
-            "loss_ratio": -3.5181799451571405,
+            "initial_loss": -0.00016757554840296507,
+            "final_loss": -0.017589638009667397,
+            "loss_ratio": -104.96542113274187,
             "r2_log_dist": null,
             "order_valid_rate": 1.0,
             "n_params": 62092.0,
@@ -89,15 +89,15 @@
         },
         {
           "fold_id": "O4_y2026",
-          "train_pairs": 13760,
-          "val_runs": 110,
-          "train_end": "2025-12-15T21:00:01+00:00",
-          "val_start": "2026-01-02T21:00:01+00:00",
-          "val_end": "2026-06-10T20:00:01+00:00",
+          "train_pairs": 85838,
+          "val_runs": 604,
+          "train_end": "2025-12-15T18:30:01+00:00",
+          "val_start": "2026-01-01T00:00:01+00:00",
+          "val_end": "2026-06-11T17:30:01+00:00",
           "fit_metrics": {
-            "initial_loss": 0.005116856191307306,
-            "final_loss": -0.01726972684264183,
-            "loss_ratio": -3.3750658992488876,
+            "initial_loss": 0.0018924043979495764,
+            "final_loss": -0.017079254612326622,
+            "loss_ratio": -9.025161128790456,
             "r2_log_dist": null,
             "order_valid_rate": 1.0,
             "n_params": 62092.0,
@@ -120,25 +120,25 @@
       "per_year": [
         {
           "year": 2024,
-          "model_value": -0.004247142865267887,
-          "baseline_value": -0.0074565937214885695,
-          "delta": 0.003209450856220683,
+          "model_value": 0.00014167655337218746,
+          "baseline_value": -0.007420899435054618,
+          "delta": 0.007562575988426806,
           "winner": "model",
           "year_leak_alarm": false
         },
         {
           "year": 2025,
-          "model_value": 0.0004755520611565034,
-          "baseline_value": -0.004516233975894232,
-          "delta": 0.0049917860370507355,
+          "model_value": -0.000988396938111564,
+          "baseline_value": -0.007520813967480719,
+          "delta": 0.006532417029369155,
           "winner": "model",
           "year_leak_alarm": false
         },
         {
           "year": 2026,
-          "model_value": -0.0025621581790230986,
-          "baseline_value": -0.009368965016705422,
-          "delta": 0.006806806837682323,
+          "model_value": -0.001287740456390994,
+          "baseline_value": -0.00908255148208037,
+          "delta": 0.007794811025689376,
           "winner": "model",
           "year_leak_alarm": false
         }

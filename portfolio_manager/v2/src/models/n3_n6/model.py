@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import copy
 import json
+import math
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +27,7 @@ import torch
 import torch.nn as nn
 import yaml
 
+from contracts.calendar import subtract_xnys_sessions
 from contracts.model_base import BaseV2Model
 from contracts.schemas import SCORES_COLUMNS, coerce_utc_timestamps
 from contracts.validators import _to_utc_ts, validate_scores
@@ -84,6 +87,169 @@ def _masked_mse_loss(
     return sq_err.sum() / denom
 
 
+def _masked_huber_loss(
+    preds: torch.Tensor,
+    targets: torch.Tensor,
+    mask: torch.Tensor,
+    *,
+    delta: float = 1.0,
+) -> torch.Tensor:
+    valid = (mask > 0.5).to(dtype=preds.dtype)
+    denom = valid.sum().clamp(min=1.0)
+    elem = nn.functional.huber_loss(preds, targets, reduction="none", delta=float(delta))
+    return (elem * valid).sum() / denom
+
+
+def _split_purged_inner_train_val(
+    samples: Sequence[Mapping[str, Any]],
+    m_np: np.ndarray,
+    *,
+    run_times: Sequence[Any] | None = None,
+    label_end_times: Sequence[Any] | None = None,
+    inner_train_frac: float = 0.82,
+    inner_val_frac: float = 0.15,
+    min_active_rows: int = 80,
+    purge_trading_days: int = 10,
+    purge_calendar_days: int = 14,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Chronologically split active training samples into `inner_train`, purge gap, and `inner_val`."""
+    n_total = len(samples)
+    non_skipped = [
+        i
+        for i in range(n_total)
+        if float(samples[i].get("market_skipped", 0.0)) < 0.5 and float(m_np[i].sum()) > 0.5
+    ]
+    with_articles = [
+        i for i in non_skipped if not bool(samples[i].get("all_articles_missing", False))
+    ]
+    if len(with_articles) >= min_active_rows:
+        active_idx = np.asarray(with_articles, dtype=np.int64)
+    elif len(non_skipped) >= 8:
+        active_idx = np.asarray(non_skipped, dtype=np.int64)
+    else:
+        obs_any = [i for i in range(n_total) if float(m_np[i].sum()) > 0.5]
+        active_idx = np.asarray(obs_any if obs_any else list(range(n_total)), dtype=np.int64)
+
+    m_act = len(active_idx)
+    if m_act < int(min_active_rows):
+        return active_idx, np.empty((0,), dtype=np.int64)
+
+    n_val = max(12, min(int(round(float(inner_val_frac) * m_act)), 160))
+    val_start_pos = max(16, m_act - n_val)
+    inner_val_idx = active_idx[val_start_pos:]
+    train_cap_pos = min(val_start_pos, max(16, int(round(float(inner_train_frac) * m_act))))
+
+    has_rts = run_times is not None and len(run_times) == n_total
+    has_ends = label_end_times is not None and len(label_end_times) == n_total
+
+    if has_rts:
+        assert run_times is not None
+        inner_val_start_ts = _to_utc_ts(run_times[int(inner_val_idx[0])])
+        xnys_cut = subtract_xnys_sessions(inner_val_start_ts, int(purge_trading_days))
+        cal_cut = inner_val_start_ts - pd.Timedelta(days=int(purge_calendar_days))
+        purged_rt_cutoff = min(xnys_cut, cal_cut)
+
+        kept_tr: list[int] = []
+        for pos in range(train_cap_pos):
+            g_i = int(active_idx[pos])
+            rt_i = _to_utc_ts(run_times[g_i])
+            if rt_i > purged_rt_cutoff:
+                continue
+            if has_ends:
+                assert label_end_times is not None
+                raw_end = label_end_times[g_i]
+                if raw_end is not None and pd.notna(raw_end):
+                    if _to_utc_ts(raw_end) > inner_val_start_ts:
+                        continue
+            kept_tr.append(g_i)
+        if len(kept_tr) >= 16:
+            return np.asarray(kept_tr, dtype=np.int64), inner_val_idx
+        return active_idx, np.empty((0,), dtype=np.int64)
+
+    # Index-based fallback when timestamps are omitted (guarantees >=10-step purge gap)
+    min_gap = max(int(purge_trading_days), val_start_pos - train_cap_pos)
+    eff_tr_end = val_start_pos - min_gap
+    if eff_tr_end >= 16:
+        return active_idx[:eff_tr_end], inner_val_idx
+    return active_idx, np.empty((0,), dtype=np.int64)
+
+
+def _fit_target_scaler_and_winsorize(
+    y_train: np.ndarray,
+    m_train: np.ndarray,
+    *,
+    winsor_z: float = 4.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Fit per-output mean/std strictly on `inner_train` and winsorize standardized targets to `[-winsor_z, +winsor_z]`."""
+    n_out = y_train.shape[1]
+    mean = np.zeros((n_out,), dtype=np.float32)
+    std = np.ones((n_out,), dtype=np.float32)
+    for j in range(n_out):
+        obs = (m_train[:, j] > 0.5) & np.isfinite(y_train[:, j])
+        if np.any(obs):
+            vals = y_train[obs, j].astype(np.float64)
+            mean[j] = np.float32(vals.mean())
+            s = float(vals.std(ddof=0))
+            std[j] = np.float32(s if s > 1e-6 else 1.0)
+    valid_m = (m_train > 0.5).astype(np.float32)
+    y_norm = (y_train - mean[None, :]) / np.maximum(std[None, :], 1e-6)
+    y_norm = np.clip(y_norm, -float(winsor_z), float(winsor_z)).astype(np.float32) * valid_m
+    return mean, std, y_norm
+
+
+def _fit_causal_inner_val_shrinkage(
+    u_val: np.ndarray,
+    y_val: np.ndarray,
+    m_val: np.ndarray,
+    *,
+    target_mean: np.ndarray,
+    target_std: np.ndarray,
+    ridge_l2: float = 0.50,
+    prior_mean_weight: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Fit per-output ridge shrinkage `output_alpha in [0, 1]` and `output_bias` on raw-unit `inner_val`."""
+    n_out = len(target_mean)
+    alpha = np.zeros((n_out,), dtype=np.float32)
+    bias = np.zeros((n_out,), dtype=np.float32)
+    eff_ridge = max(float(ridge_l2), 1e-6)
+
+    for j in range(n_out):
+        mu_prior = float(prior_mean_weight) * float(target_mean[j])
+        obs = (m_val[:, j] > 0.5) & np.isfinite(y_val[:, j]) & np.isfinite(u_val[:, j])
+        n_obs = int(obs.sum())
+        if n_obs < 8:
+            a_j = 0.15
+            alpha[j] = np.float32(a_j)
+            bias[j] = np.float32(mu_prior * (1.0 - a_j))
+            continue
+
+        u = u_val[obs, j].astype(np.float64)
+        y = y_val[obs, j].astype(np.float64)
+        t_std = max(float(target_std[j]), 1e-6)
+        u_bar = float(u.mean())
+        y_bar = float(y.mean())
+        du_norm = (u - u_bar) / t_std
+        dy_norm = (y - y_bar) / t_std
+        var_u_norm = float(np.mean(du_norm * du_norm))
+        cov_uy_norm = float(np.mean(du_norm * dy_norm))
+
+        if var_u_norm <= 1e-10 or cov_uy_norm <= 0.0:
+            a_j = 0.0
+        else:
+            a_j = float(np.clip(cov_uy_norm / (var_u_norm + eff_ridge), 0.0, 1.0))
+
+        if float(prior_mean_weight) > 0.0:
+            w_val = min(0.25, float(n_obs) / (float(n_obs) + 240.0))
+            mu_anchor = (1.0 - w_val) * mu_prior + w_val * (float(prior_mean_weight) * y_bar)
+        else:
+            mu_anchor = 0.0
+
+        alpha[j] = np.float32(a_j)
+        bias[j] = np.float32(mu_anchor - a_j * u_bar)
+
+    return alpha, bias
+
+
 class NewsTaskAdapterHead(nn.Module):
     """N1-weighted output pooling + macro fusion + skipped-market handling + regression head."""
 
@@ -126,12 +292,40 @@ class NewsTaskAdapterHead(nn.Module):
         # Training-only macro scaler buffers (never fitted on validation/test rows).
         self.register_buffer("macro_mean", torch.zeros(n_macro, dtype=torch.float32))
         self.register_buffer("macro_std", torch.ones(n_macro, dtype=torch.float32))
+        # Training-only target normalization & causal inner-val shrinkage buffers.
+        # Identity defaults (mean=0, std=1, alpha=1, bias=0) keep existing checkpoints
+        # and smoke=True / tiny_cpu tests 100% compatible.
+        self.register_buffer("target_mean", torch.zeros(n_outputs, dtype=torch.float32))
+        self.register_buffer("target_std", torch.ones(n_outputs, dtype=torch.float32))
+        self.register_buffer("output_alpha", torch.ones(n_outputs, dtype=torch.float32))
+        self.register_buffer("output_bias", torch.zeros(n_outputs, dtype=torch.float32))
 
     def set_macro_scaler(self, mean: np.ndarray, std: np.ndarray) -> None:
         with torch.no_grad():
             self.macro_mean.copy_(torch.as_tensor(mean, dtype=torch.float32, device=self.macro_mean.device))
             safe_std = np.where(np.asarray(std, dtype=np.float32) > 1e-6, std, 1.0)
             self.macro_std.copy_(torch.as_tensor(safe_std, dtype=torch.float32, device=self.macro_std.device))
+
+    def set_target_scaler(self, mean: np.ndarray, std: np.ndarray) -> None:
+        with torch.no_grad():
+            dev = self.target_mean.device
+            safe_mean = np.nan_to_num(np.asarray(mean, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+            raw_std = np.nan_to_num(np.asarray(std, dtype=np.float32), nan=1.0, posinf=1.0, neginf=1.0)
+            safe_std = np.where(raw_std > 1e-6, raw_std, 1.0)
+            self.target_mean.copy_(torch.as_tensor(safe_mean, dtype=torch.float32, device=dev))
+            self.target_std.copy_(torch.as_tensor(safe_std, dtype=torch.float32, device=dev))
+
+    def set_output_shrinkage(self, alpha: np.ndarray, bias: np.ndarray) -> None:
+        with torch.no_grad():
+            dev = self.output_alpha.device
+            safe_alpha = np.clip(
+                np.nan_to_num(np.asarray(alpha, dtype=np.float32), nan=0.0, posinf=1.0, neginf=0.0),
+                0.0,
+                1.0,
+            )
+            safe_bias = np.nan_to_num(np.asarray(bias, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+            self.output_alpha.copy_(torch.as_tensor(safe_alpha, dtype=torch.float32, device=dev))
+            self.output_bias.copy_(torch.as_tensor(safe_bias, dtype=torch.float32, device=dev))
 
     def pool_hidden_states(
         self,
@@ -170,6 +364,7 @@ class NewsTaskAdapterHead(nn.Module):
         n2_missing: torch.Tensor,
         market_skipped: torch.Tensor,
         all_articles_missing: torch.Tensor,
+        normalized: bool = False,
     ) -> torch.Tensor:
         pooled = self.pool_hidden_states(
             hidden,
@@ -193,7 +388,17 @@ class NewsTaskAdapterHead(nn.Module):
             + n2_mf.unsqueeze(-1) * self.n2_missing_emb.to(dtype=dtype).unsqueeze(0)
             + skip_f.unsqueeze(-1) * self.skipped_market_emb.to(dtype=dtype).unsqueeze(0)
         )
-        raw_out = self.head(self.pool_norm(fused))
+        raw_head_out = self.head(self.pool_norm(fused))
+        if normalized:
+            return raw_head_out
+
+        dev = raw_head_out.device
+        t_mean = self.target_mean.to(device=dev, dtype=torch.float32)
+        t_std = self.target_std.to(device=dev, dtype=torch.float32)
+        o_alpha = self.output_alpha.to(device=dev, dtype=torch.float32)
+        o_bias = self.output_bias.to(device=dev, dtype=torch.float32)
+        unscaled = t_mean + t_std * raw_head_out.to(dtype=torch.float32)
+        raw_out = (o_bias + o_alpha * unscaled).to(dtype=raw_head_out.dtype)
 
         # When N2 turns off the market, emit the learned missing value vector cleanly.
         skipped_bool = skip_f > 0.5
@@ -268,7 +473,7 @@ class _BaseNewsLoRAModel(BaseV2Model):
                 std[j] = np.float32(s if s > 1e-6 else 1.0)
         self.head.set_macro_scaler(mean, std)
 
-    def _forward_batch(self, batch: dict[str, torch.Tensor]) -> torch.Tensor:
+    def _forward_batch(self, batch: dict[str, torch.Tensor], *, normalized: bool = False) -> torch.Tensor:
         hidden = self.backbone(
             batch["input_ids"],
             batch["attention_mask"],
@@ -284,6 +489,7 @@ class _BaseNewsLoRAModel(BaseV2Model):
             n2_missing=batch["n2_missing"],
             market_skipped=batch["market_skipped"],
             all_articles_missing=batch["all_articles_missing"],
+            normalized=normalized,
         )
 
     def _fit_impl(self, dataset: dict[str, Any], *, device: str, smoke: bool) -> dict[str, float]:
@@ -297,35 +503,159 @@ class _BaseNewsLoRAModel(BaseV2Model):
         if not samples or raw_targets is None:
             raise ValueError(f"{self.model_id} dataset must contain non-empty 'samples' and 'targets'.")
 
-        y_np = np.asarray(raw_targets, dtype=np.float32).reshape(len(samples), len(self.asset_ids))
+        n_out = len(self.asset_ids)
+        y_np = np.asarray(raw_targets, dtype=np.float32).reshape(len(samples), n_out)
         raw_mask = dataset.get("target_mask")
         if raw_mask is None:
             m_np = np.isfinite(y_np).astype(np.float32)
         else:
-            m_np = np.asarray(raw_mask, dtype=np.float32).reshape(len(samples), len(self.asset_ids))
+            m_np = np.asarray(raw_mask, dtype=np.float32).reshape(len(samples), n_out)
             m_np = (m_np > 0.5).astype(np.float32) * np.isfinite(y_np).astype(np.float32)
         y_np = np.nan_to_num(y_np, nan=0.0, posinf=0.0, neginf=0.0)
 
         t_cfg = self.config.get("smoke_training" if smoke else "training", {})
-        lr = float(t_cfg.get("lr", 0.015 if smoke else 2e-4))
-        weight_decay = float(t_cfg.get("weight_decay", 0.0 if smoke else 0.01))
+        lr = float(t_cfg.get("lr", 0.015 if smoke else 1.5e-4))
+        weight_decay = float(t_cfg.get("weight_decay", 0.0 if smoke else 0.05))
         batch_size = max(1, int(t_cfg.get("batch_size", 16 if smoke else 4)))
-        max_epochs = int(t_cfg.get("max_epochs", 120 if smoke else 3))
+        max_epochs = int(t_cfg.get("max_epochs", 120 if smoke else 2))
         grad_clip = float(t_cfg.get("grad_clip_norm", 1.0))
         seed = int(t_cfg.get("seed", 42))
 
         torch.manual_seed(seed)
-        arrs = collate_packed_samples(samples)
-        self._fit_macro_scaler(arrs["macro_vec"], arrs["macro_missing"])
-
-        batch = {k: torch.from_numpy(v).to(torch_dev) for k, v in arrs.items()}
-        y_t = torch.from_numpy(y_np).to(torch_dev)
-        m_t = torch.from_numpy(m_np).to(torch_dev)
-
         if self.backbone_cfg.mode == "tiny_cpu":
             self.backbone.to(torch_dev)
         self.head.to(torch_dev)
         self.backbone.activate_adapter(self.adapter_name)
+
+        if smoke:
+            arrs = collate_packed_samples(samples)
+            self._fit_macro_scaler(arrs["macro_vec"], arrs["macro_missing"])
+            batch = {k: torch.from_numpy(v).to(torch_dev) for k, v in arrs.items()}
+            y_t = torch.from_numpy(y_np).to(torch_dev)
+            m_t = torch.from_numpy(m_np).to(torch_dev)
+
+            trainable_params = list(self.backbone.get_adapter_parameters(self.adapter_name)) + list(self.head.parameters())
+            optimizer = torch.optim.AdamW(trainable_params, lr=lr, weight_decay=weight_decay)
+
+            self.backbone.eval()
+            self.head.eval()
+            with torch.no_grad():
+                init_pred = self._forward_batch(batch)
+                initial_loss = float(_masked_mse_loss(init_pred, y_t, m_t).item())
+
+            self.backbone.train()
+            self.head.train()
+            n_samples = len(samples)
+            gen = torch.Generator(device="cpu").manual_seed(seed)
+            final_batch_loss = initial_loss
+            for _ in range(max_epochs):
+                perm = torch.randperm(n_samples, generator=gen).to(torch_dev)
+                for start in range(0, n_samples, batch_size):
+                    idx = perm[start : start + batch_size]
+                    optimizer.zero_grad(set_to_none=True)
+                    sub = {k: v[idx] for k, v in batch.items()}
+                    preds = self._forward_batch(sub)
+                    loss = _masked_mse_loss(preds, y_t[idx], m_t[idx])
+                    loss.backward()
+                    if grad_clip > 0.0:
+                        nn.utils.clip_grad_norm_(trainable_params, max_norm=grad_clip)
+                    optimizer.step()
+                    final_batch_loss = float(loss.item())
+
+            self.backbone.eval()
+            self.head.eval()
+            with torch.no_grad():
+                final_pred = self._forward_batch(batch)
+                final_loss = float(_masked_mse_loss(final_pred, y_t, m_t).item())
+                obs = m_t > 0.5
+                if obs.any():
+                    y_obs = y_t[obs]
+                    y_var = float(((y_obs - y_obs.mean()) ** 2).mean().item())
+                    r2 = 1.0 - (final_loss / y_var) if y_var > 1e-12 else 0.0
+                else:
+                    r2 = 0.0
+                mse_red = (initial_loss - final_loss) / max(initial_loss, 1e-12)
+
+            if dataset.get("trained_through") is not None:
+                self.trained_through = _to_utc_ts(dataset["trained_through"])
+
+            return {
+                "initial_loss": initial_loss,
+                "final_loss": final_loss,
+                "final_batch_loss": final_batch_loss,
+                "mse_reduction_frac": float(mse_red),
+                "r2": float(r2),
+                "epochs": float(max_epochs),
+                "n_samples": float(n_samples),
+                "n_observed_targets": float(m_t.sum().item()),
+                "n_base_params": float(self.count_base_parameters()),
+                "n_adapter_params": float(self.count_adapter_parameters()),
+                "n_head_params": float(self.count_head_parameters()),
+                "n_trainable_params": float(self.count_trainable_parameters()),
+            }
+
+        # Real-training path: purged inner_train / inner_val split, train-standardized Huber loss,
+        # best-epoch raw-RMSE checkpointing, and per-output causal linear shrinkage.
+        huber_delta = float(t_cfg.get("huber_delta", 1.0))
+        winsor_z = float(t_cfg.get("target_winsor_z", 4.0))
+        ridge_l2 = float(t_cfg.get("shrinkage_ridge_l2", 0.50))
+        max_train_samples = int(t_cfg.get("max_train_samples", 0))
+        prior_w = 0.35 if n_out == 1 else 0.0
+
+        inner_tr_idx, inner_va_idx = _split_purged_inner_train_val(
+            samples,
+            m_np,
+            run_times=dataset.get("run_times"),
+            label_end_times=dataset.get("label_end_times"),
+            inner_train_frac=float(t_cfg.get("inner_train_frac", 0.82)),
+            inner_val_frac=float(t_cfg.get("inner_val_frac", 0.15)),
+            min_active_rows=int(t_cfg.get("inner_val_min_active_rows", 80)),
+            purge_trading_days=int(t_cfg.get("inner_purge_trading_days", 10)),
+            purge_calendar_days=int(t_cfg.get("inner_purge_calendar_days", 14)),
+        )
+
+        arrs_tr_all = collate_packed_samples([samples[int(i)] for i in inner_tr_idx])
+        self._fit_macro_scaler(arrs_tr_all["macro_vec"], arrs_tr_all["macro_missing"])
+        t_mean, t_std, y_tr_all_norm = _fit_target_scaler_and_winsorize(
+            y_np[inner_tr_idx],
+            m_np[inner_tr_idx],
+            winsor_z=winsor_z,
+        )
+        self.head.set_target_scaler(t_mean, t_std)
+        self.head.set_output_shrinkage(np.ones(n_out, dtype=np.float32), np.zeros(n_out, dtype=np.float32))
+        with torch.no_grad():
+            last_linear = self.head.head[-1]
+            if isinstance(last_linear, nn.Linear):
+                last_linear.weight.mul_(0.1)
+                if last_linear.bias is not None:
+                    last_linear.bias.zero_()
+            self.head.learned_missing_value.copy_(
+                torch.as_tensor(
+                    prior_w * t_mean,
+                    dtype=self.head.learned_missing_value.dtype,
+                    device=self.head.learned_missing_value.device,
+                )
+            )
+
+        if max_train_samples > 0 and len(inner_tr_idx) > max_train_samples:
+            sgd_idx = inner_tr_idx[-max_train_samples:]
+            y_sgd_norm = y_tr_all_norm[-max_train_samples:]
+        else:
+            sgd_idx = inner_tr_idx
+            y_sgd_norm = y_tr_all_norm
+
+        arrs_sgd = collate_packed_samples([samples[int(i)] for i in sgd_idx])
+        batch_tr = {k: torch.from_numpy(v).to(torch_dev) for k, v in arrs_sgd.items()}
+        y_tr_norm_t = torch.from_numpy(y_sgd_norm).to(torch_dev)
+        y_tr_raw_t = torch.from_numpy(y_np[sgd_idx]).to(torch_dev)
+        m_tr_t = torch.from_numpy(m_np[sgd_idx]).to(torch_dev)
+
+        has_val = len(inner_va_idx) > 0
+        if has_val:
+            arrs_val = collate_packed_samples([samples[int(i)] for i in inner_va_idx])
+            batch_va = {k: torch.from_numpy(v).to(torch_dev) for k, v in arrs_val.items()}
+            y_va_raw = y_np[inner_va_idx]
+            m_va = m_np[inner_va_idx]
 
         trainable_params = list(self.backbone.get_adapter_parameters(self.adapter_name)) + list(self.head.parameters())
         optimizer = torch.optim.AdamW(trainable_params, lr=lr, weight_decay=weight_decay)
@@ -333,36 +663,74 @@ class _BaseNewsLoRAModel(BaseV2Model):
         self.backbone.eval()
         self.head.eval()
         with torch.no_grad():
-            init_pred = self._forward_batch(batch)
-            initial_loss = float(_masked_mse_loss(init_pred, y_t, m_t).item())
+            init_pred = self._forward_batch(batch_tr, normalized=False)
+            initial_loss = float(_masked_mse_loss(init_pred, y_tr_raw_t, m_tr_t).item())
 
-        self.backbone.train()
-        self.head.train()
-        n_samples = len(samples)
+        n_sgd = len(sgd_idx)
         gen = torch.Generator(device="cpu").manual_seed(seed)
         final_batch_loss = initial_loss
+        best_val_rmse = float("inf")
+        best_adapter_state: dict[str, torch.Tensor] | None = None
+        best_head_state: dict[str, torch.Tensor] | None = None
+        best_u_val: np.ndarray | None = None
+
         for _ in range(max_epochs):
-            perm = torch.randperm(n_samples, generator=gen).to(torch_dev)
-            for start in range(0, n_samples, batch_size):
+            self.backbone.train()
+            self.head.train()
+            perm = torch.randperm(n_sgd, generator=gen).to(torch_dev)
+            for start in range(0, n_sgd, batch_size):
                 idx = perm[start : start + batch_size]
                 optimizer.zero_grad(set_to_none=True)
-                sub = {k: v[idx] for k, v in batch.items()}
-                preds = self._forward_batch(sub)
-                loss = _masked_mse_loss(preds, y_t[idx], m_t[idx])
+                sub = {k: v[idx] for k, v in batch_tr.items()}
+                preds_norm = self._forward_batch(sub, normalized=True)
+                loss = _masked_huber_loss(preds_norm, y_tr_norm_t[idx], m_tr_t[idx], delta=huber_delta)
                 loss.backward()
                 if grad_clip > 0.0:
                     nn.utils.clip_grad_norm_(trainable_params, max_norm=grad_clip)
                 optimizer.step()
                 final_batch_loss = float(loss.item())
 
+            if has_val:
+                self.backbone.eval()
+                self.head.eval()
+                with torch.no_grad():
+                    u_val_t = self._forward_batch(batch_va, normalized=False)
+                    u_val_np = u_val_t.detach().cpu().to(torch.float32).numpy()
+                sq = ((u_val_np - y_va_raw) ** 2) * m_va
+                val_rmse = float(math.sqrt(float(sq.sum()) / max(float(m_va.sum()), 1.0)))
+                if val_rmse < best_val_rmse:
+                    best_val_rmse = val_rmse
+                    best_adapter_state = self.backbone.get_adapter_state_dict(self.adapter_name)
+                    best_head_state = {k: v.detach().cpu().clone() for k, v in self.head.state_dict().items()}
+                    best_u_val = u_val_np
+
+        if has_val and best_adapter_state is not None and best_head_state is not None and best_u_val is not None:
+            self.backbone.load_adapter_state_dict(self.adapter_name, best_adapter_state)
+            self.head.load_state_dict(best_head_state)
+            self.head.to(torch_dev)
+            alpha_vec, bias_vec = _fit_causal_inner_val_shrinkage(
+                best_u_val,
+                y_va_raw,
+                m_va,
+                target_mean=t_mean,
+                target_std=t_std,
+                ridge_l2=ridge_l2,
+                prior_mean_weight=prior_w,
+            )
+            self.head.set_output_shrinkage(alpha_vec, bias_vec)
+        elif len(inner_tr_idx) >= 40:
+            a_def = np.full((n_out,), 0.25, dtype=np.float32)
+            b_def = (prior_w * t_mean * (1.0 - a_def)).astype(np.float32)
+            self.head.set_output_shrinkage(a_def, b_def)
+
         self.backbone.eval()
         self.head.eval()
         with torch.no_grad():
-            final_pred = self._forward_batch(batch)
-            final_loss = float(_masked_mse_loss(final_pred, y_t, m_t).item())
-            obs = m_t > 0.5
+            final_pred = self._forward_batch(batch_tr, normalized=False)
+            final_loss = float(_masked_mse_loss(final_pred, y_tr_raw_t, m_tr_t).item())
+            obs = m_tr_t > 0.5
             if obs.any():
-                y_obs = y_t[obs]
+                y_obs = y_tr_raw_t[obs]
                 y_var = float(((y_obs - y_obs.mean()) ** 2).mean().item())
                 r2 = 1.0 - (final_loss / y_var) if y_var > 1e-12 else 0.0
             else:
@@ -376,11 +744,14 @@ class _BaseNewsLoRAModel(BaseV2Model):
             "initial_loss": initial_loss,
             "final_loss": final_loss,
             "final_batch_loss": final_batch_loss,
+            "inner_val_rmse": float(best_val_rmse) if math.isfinite(best_val_rmse) else float("nan"),
+            "mean_output_alpha": float(self.head.output_alpha.detach().cpu().mean().item()),
             "mse_reduction_frac": float(mse_red),
             "r2": float(r2),
             "epochs": float(max_epochs),
-            "n_samples": float(n_samples),
-            "n_observed_targets": float(m_t.sum().item()),
+            "n_samples": float(n_sgd),
+            "n_inner_val_samples": float(len(inner_va_idx)),
+            "n_observed_targets": float(m_tr_t.sum().item()),
             "n_base_params": float(self.count_base_parameters()),
             "n_adapter_params": float(self.count_adapter_parameters()),
             "n_head_params": float(self.count_head_parameters()),
@@ -484,9 +855,21 @@ class _BaseNewsLoRAModel(BaseV2Model):
             "trained_through": self.trained_through.isoformat() if self.trained_through is not None else None,
         }
 
+    def _load_head_state_compat(self, raw_head_state: Mapping[str, torch.Tensor]) -> None:
+        head_state = dict(raw_head_state)
+        for buf_key, default_t in (
+            ("target_mean", self.head.target_mean),
+            ("target_std", self.head.target_std),
+            ("output_alpha", self.head.output_alpha),
+            ("output_bias", self.head.output_bias),
+        ):
+            if buf_key not in head_state:
+                head_state[buf_key] = default_t.detach().cpu().clone()
+        self.head.load_state_dict(head_state)
+
     def load_adapter_payload(self, payload: dict[str, Any]) -> None:
         self.backbone.load_adapter_state_dict(self.adapter_name, payload["adapter_state"])
-        self.head.load_state_dict(payload["head_state"])
+        self._load_head_state_compat(payload["head_state"])
         backbone_dev = next(self.backbone.parameters()).device
         self.head.to(backbone_dev)
         self.head.eval()
@@ -545,7 +928,7 @@ class _BaseNewsLoRAModel(BaseV2Model):
         if shared_backbone is None and "base_state" in payload:
             model.backbone.load_base_state_dict(payload["base_state"])
         model.backbone.load_adapter_state_dict(model.adapter_name, payload["adapter_state"])
-        model.head.load_state_dict(payload["head_state"])
+        model._load_head_state_compat(payload["head_state"])
         if model.backbone_cfg.mode == "tiny_cpu":
             model.backbone.to("cpu")
         model.backbone.eval()

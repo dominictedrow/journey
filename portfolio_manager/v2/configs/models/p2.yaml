@@ -71,18 +71,18 @@ scaler:
   eps: 1.0e-6
 
 architecture:
-  # Default config (~285k params, squarely inside 50k-1M target)
-  daily_hidden_dim: 48
+  # Compact regularized config (~97k params, squarely inside 50k-1M target)
+  daily_hidden_dim: 32
   daily_num_layers: 1
-  intraday_hidden_dim: 32
+  intraday_hidden_dim: 24
   intraday_num_layers: 1
-  cond_hidden_dim: 64
-  d_model: 96
+  cond_hidden_dim: 48
+  d_model: 48
   n_heads: 4
-  d_ff: 256
+  d_ff: 96
   n_gat_layers: 2
-  dropout: 0.1
-  attn_dropout: 0.1
+  dropout: 0.30
+  attn_dropout: 0.30
   leaky_relu_slope: 0.2
   use_edge_bias: true
 
@@ -103,14 +103,15 @@ tiny_architecture:
   use_edge_bias: true
 
 training:
-  loss: mse
+  loss: huber
   huber_delta: 1.0
-  batch_size: 16
-  epochs: 40
-  learning_rate: 1.0e-3
-  weight_decay: 1.0e-4
+  batch_size: 64
+  epochs: 50
+  patience: 12
+  learning_rate: 5.0e-4
+  weight_decay: 1.0e-2
   grad_clip_norm: 1.0
-  p1_missing_dropout: 0.1
+  p1_missing_dropout: 0.20
   seed: 42
 
 smoke_training:

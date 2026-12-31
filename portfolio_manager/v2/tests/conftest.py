@@ -12,7 +12,11 @@ tests so:
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+
+# Enforce strictly CPU-only execution across all pytest suites so unit tests never touch GPUs.
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "-1")
 
 import pytest
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
@@ -46,6 +47,50 @@ DEFAULT_MACRO_GROUPS: dict[str, tuple[str, ...]] = {
 N3_N5_RAW_INPUT_KEYS: tuple[str, ...] = ("equity_articles", "fomc", "cpi", "sentiment_positioning")
 N4_N6_RAW_INPUT_KEYS: tuple[str, ...] = ("crypto_articles", "fomc", "cpi", "sentiment_positioning")
 N3_N6_SCORE_KEYS: tuple[str, ...] = ("N1", "N2")
+
+CRYPTO_ETF_TRUST_TICKERS: frozenset[str] = frozenset(
+    {"IBIT", "FBTC", "BITO", "ETHA", "GBTC", "ETHE", "ARKB", "BITB", "HODL", "BTCW"}
+)
+BARE_COIN_TICKERS: frozenset[str] = frozenset(
+    {
+        "BTC",
+        "ETH",
+        "SOL",
+        "XRP",
+        "DOGE",
+        "ADA",
+        "AVAX",
+        "LINK",
+        "DOT",
+        "MATIC",
+        "POL",
+        "UNI",
+        "AAVE",
+        "ATOM",
+        "LTC",
+        "BCH",
+        "NEAR",
+        "APT",
+        "ARB",
+        "OP",
+    }
+)
+_CRYPTO_HEADLINE_RE: re.Pattern[str] = re.compile(
+    r"\b(?:bitcoin|ethereum|solana|crypto|cryptocurrency|cryptocurrencies|"
+    r"stablecoin|blockchain|coinbase|microstrategy|altcoin|altcoins|defi)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def resolve_decider_threshold(config: Mapping[str, Any] | None, market: str) -> float:
+    """Resolve market-specific N2 switch threshold (`decider_threshold_{market}`) with fallback."""
+    if market not in ("equities", "crypto"):
+        raise ValueError(f"Unsupported market '{market}'. Expected 'equities' or 'crypto'.")
+    cfg = config or {}
+    mkt_key = f"decider_threshold_{market}"
+    if mkt_key in cfg and cfg[mkt_key] is not None:
+        return float(cfg[mkt_key])
+    return float(cfg.get("decider_threshold", 0.50))
 
 
 def load_assets_universe(assets_yaml_path: str | None = None) -> dict[str, Any]:
@@ -466,7 +511,7 @@ def pack_sample_for_llm(
     min_art_toks = max(2, int(inp.get("min_article_tokens", 8)))
     max_articles = max(1, int(inp.get("max_articles", 12)))
     vocab_size = int(arch.get("vocab_size", 1024))
-    threshold = float(config.get("decider_threshold", 0.50))
+    threshold = resolve_decider_threshold(config, market)
 
     macro_vec, macro_missing, macro_text = extract_macro_state(
         raw_macro_inputs,
@@ -611,29 +656,54 @@ def filter_market_articles(
     config: dict[str, Any] | None = None,
 ) -> pd.DataFrame:
     """Partition articles into equity vs crypto streams while retaining macro/Fed articles in both."""
+    if market not in ("equities", "crypto"):
+        raise ValueError(f"Unsupported market '{market}'. Expected 'equities' or 'crypto'.")
     if articles_df is None or len(articles_df) == 0:
         return pd.DataFrame() if articles_df is None else articles_df.iloc[0:0].copy()
 
     universe = load_assets_universe()
-    crypto_set = set(universe["crypto_core"]) | set(universe["crypto_alts_candidates"])
-    dat_set = set(universe["dat_stocks"])
-    macro_sources = set(
+    crypto_pair_set = {str(x).upper() for x in universe["crypto_core"]} | {
+        str(x).upper() for x in universe["crypto_alts_candidates"]
+    }
+    dat_set = {str(x).upper() for x in universe["dat_stocks"]}
+    bare_coins = BARE_COIN_TICKERS | {c.split("/")[0].upper() for c in crypto_pair_set}
+    crypto_sym_set = crypto_pair_set | dat_set | CRYPTO_ETF_TRUST_TICKERS | bare_coins
+    macro_sources = {
         str(s).lower()
-        for s in (((config or {}).get("inputs") or {}).get("macro_article_sources") or ("fed", "gdelt"))
-    )
+        for s in (((config or {}).get("inputs") or {}).get("macro_article_sources") or ("fed", "fed_fomc", "gdelt"))
+    } | {"fed", "fed_fomc"}
+
+    n_rows = len(articles_df)
+    raw_sources = articles_df["source"].tolist() if "source" in articles_df.columns else [""] * n_rows
+    raw_symbols = articles_df["symbols"].tolist() if "symbols" in articles_df.columns else [None] * n_rows
+    raw_headlines = articles_df["headline"].tolist() if "headline" in articles_df.columns else [""] * n_rows
 
     keep_mask: list[bool] = []
-    for idx in range(len(articles_df)):
-        row = articles_df.iloc[idx]
-        src = _clean_text(row.get("source")).lower()
-        syms = set(_clean_symbols(row.get("symbols")))
-        has_crypto = bool(syms & crypto_set) or any("/USD" in s for s in syms)
-        has_equity = bool(syms - crypto_set) and not (syms <= crypto_set)
-        is_macro = (src in macro_sources) or ("SPY" in syms and src == "fed") or (len(syms) == 0)
-        if market == "equities":
-            keep_mask.append(is_macro or has_equity or bool(syms & dat_set) or not has_crypto)
+    is_eq_market = market == "equities"
+    for raw_src, raw_sym, raw_hl in zip(raw_sources, raw_symbols, raw_headlines):
+        src = _clean_text(raw_src).lower()
+        syms = {s.upper() for s in _clean_symbols(raw_sym)}
+        is_macro = (src in macro_sources) or (len(syms) == 0)
+        if is_macro:
+            keep_mask.append(True)
+            continue
+
+        has_usd_pair = bool(syms & crypto_pair_set) or any(s.endswith("/USD") for s in syms)
+        if is_eq_market:
+            pure_crypto_only = bool(syms) and all(
+                (s in crypto_pair_set) or s.endswith("/USD") or (s in bare_coins) for s in syms
+            )
+            has_equity = bool(syms) and not pure_crypto_only
+            keep_mask.append(has_equity or bool(syms & dat_set) or (not has_usd_pair and not pure_crypto_only))
         else:
-            keep_mask.append(is_macro or has_crypto)
+            hl = _clean_text(raw_hl)
+            has_crypto = (
+                has_usd_pair
+                or bool(syms & crypto_sym_set)
+                or bool(hl and _CRYPTO_HEADLINE_RE.search(hl))
+            )
+            keep_mask.append(has_crypto)
+
     return articles_df.loc[keep_mask].reset_index(drop=True)
 
 
@@ -931,6 +1001,7 @@ def build_n3_n6_dataset_from_tables(
         "model_id": model_id,
         "assets": assets,
         "run_times": list(run_times),
+        "label_end_times": list(end_times),
         "samples": samples,
         "targets": targets,
         "target_mask": target_mask,

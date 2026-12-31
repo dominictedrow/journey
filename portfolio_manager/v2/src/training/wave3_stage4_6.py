@@ -48,6 +48,7 @@ Subcommands / stage flags (`--stage`):
       ``tests/fake_data/`` in an isolated temporary directory.
 """
 
+# ruff: noqa: E402
 from __future__ import annotations
 
 import argparse
@@ -55,11 +56,51 @@ import json
 import math
 import os
 import shutil
+import sys
 import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
+
+_V2_ROOT = str(Path(__file__).resolve().parents[2])
+if _V2_ROOT not in sys.path:
+    sys.path.insert(0, _V2_ROOT)
+
+
+def _pre_pin_stage4_6_cuda_from_argv(argv: Sequence[str] | None = None) -> None:
+    """Pin CUDA_VISIBLE_DEVICES from --cuda-device / --smoke-fake / --stage 4-f1 before importing torch."""
+    if os.environ.get("CUDA_VISIBLE_DEVICES") is not None:
+        return
+    args = list(sys.argv[1:] if argv is None else argv)
+    if "--smoke-fake" in args:
+        os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+        return
+    for idx, tok in enumerate(args):
+        val: str | None = None
+        if tok == "--cuda-device" and idx + 1 < len(args):
+            val = str(args[idx + 1]).strip()
+        elif tok.startswith("--cuda-device="):
+            val = tok.split("=", 1)[1].strip()
+        if val is not None:
+            if val.lower() in ("cpu", "-1", ""):
+                os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+            elif val.isdigit():
+                os.environ["CUDA_VISIBLE_DEVICES"] = val
+            return
+    for idx, tok in enumerate(args):
+        st: str | None = None
+        if tok == "--stage" and idx + 1 < len(args):
+            st = str(args[idx + 1]).strip()
+        elif tok.startswith("--stage="):
+            st = tok.split("=", 1)[1].strip()
+        if st == "4-f1":
+            os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+            return
+
+
+if __name__ == "__main__":
+    _pre_pin_stage4_6_cuda_from_argv()
 
 import duckdb
 import numpy as np
@@ -107,7 +148,7 @@ from src.models.f2.env import (
     build_episodes_from_tables,
     load_f2_config,
 )
-from src.models.f2.model import F2InvestmentAmountModel
+from src.models.f2.model import F2InvestmentAmountModel, split_purged_inner_f2_snapshots
 from src.models.f2.score import score_f2
 from src.models.o1.dataset import (
     O1_UPSTREAM_MODELS,
@@ -134,7 +175,7 @@ from src.models.o3.dataset import (
     infer_asset_type,
     load_o3_config,
 )
-from src.models.o3.garch import GARCHJumpBaseline, evaluate_path_forecasts
+from src.models.o3.garch import GARCHJumpBaseline
 from src.models.o3.model import O3DiffusionModel
 from src.models.o4.dataset import (
     O4_UPSTREAM_MODELS,
@@ -1152,7 +1193,7 @@ def run_stage_4_f1(
     use_kept_or_baseline: bool = True,
     tiny: bool = False,
     is_fake: bool = False,
-    min_train_years: int = 3,
+    min_train_years: int | None = None,
 ) -> dict[str, Any]:
     """Train & score Stage 4 Model F1 (CPU LightGBM Ranker) across expanding walk-forward folds."""
     t0 = time.perf_counter()
@@ -1168,6 +1209,9 @@ def run_stage_4_f1(
     f1_cfg = load_f1_config(tiny=tiny or is_fake)
     if is_fake:
         f1_cfg = _apply_fast_smoke_overrides(f1_cfg)
+    eff_min_train_years = int(
+        min_train_years if min_train_years is not None else f1_cfg.get("min_train_years", 2)
+    )
     assets_cfg = load_assets_config()
     rules_cfg = load_rules_config()
 
@@ -1249,7 +1293,7 @@ def run_stage_4_f1(
         all_cand_rts,
         model_id="F1",
         purge_gap_trading_days=int(f1_cfg.get("purge_gap_trading_days", 10)),
-        min_train_years=min_train_years,
+        min_train_years=eff_min_train_years,
         is_fake=is_fake,
     )
 
@@ -1695,7 +1739,7 @@ def _simulate_f2_policy_on_env(
         }
 
         if f2_model is not None and f2_model.agent is not None:
-            action = f2_model.agent.act(obs, deterministic=True)
+            action = f2_model.act_deterministic(obs)
         elif equal_baseline is not None:
             # Uniform equal-weight action across eligible pick slots; cash slot minimal so
             # project_allocations distributes budget equally subject to rules.yaml caps (3% short, 20% long).
@@ -2100,6 +2144,13 @@ def _build_f2_episodes_fast(
     default_dvol = float(sz_cfg.get("default_daily_vol", 0.02))
     bearish_cr_thresh = float(sz_cfg.get("bearish_crypto_threshold", 0.0))
     decider_thresh = float(sz_cfg.get("decider_prob_threshold", 0.5))
+    raw_cr_decider_thresh = sz_cfg.get(
+        "crypto_decider_threshold",
+        rules_cfg.get("decider", {}).get("crypto_prob_threshold", decider_thresh),
+    )
+    crypto_decider_thresh = (
+        float(raw_cr_decider_thresh) if raw_cr_decider_thresh is not None else decider_thresh
+    )
     top_pct = float(sz_cfg.get("alt_unlock_top_percentile", 0.40))
     bench = str(ft_cfg.get("benchmark_asset", "SPY"))
     vol_win = int(ft_cfg.get("vol_window", 20))
@@ -2276,7 +2327,7 @@ def _build_f2_episodes_fast(
         eq_prob, eq_prob_m = score_lookup[("N2", "trade_equities_prob")]
         cr_prob, cr_prob_m = score_lookup[("N2", "trade_crypto_prob")]
         trade_equities = eq_allowed_rule and (eq_prob_m == 1 or eq_prob >= decider_thresh)
-        trade_crypto = cr_allowed_rule and (cr_prob_m == 1 or cr_prob >= decider_thresh)
+        trade_crypto = cr_allowed_rule and (cr_prob_m == 1 or cr_prob >= crypto_decider_thresh)
 
         n2_eq_dict = state_by_mid["N2"].get("trade_equities_prob", {})
         n2_cr_dict = state_by_mid["N2"].get("trade_crypto_prob", {})
@@ -2705,7 +2756,7 @@ def _score_f2_fast(
         for rt in rts
     ]
     obs_batch = np.stack([item[0] for item in encoded], axis=0)
-    actions_batch = model.agent.act(obs_batch, deterministic=True)
+    actions_batch = model.act_deterministic(obs_batch)
 
     skipped_missing_reasons = {"f1_missing", "equity_market_off", "crypto_market_off"}
     rows: list[dict[str, Any]] = []
@@ -2966,34 +3017,103 @@ def run_stage_4_f2(
     base_fold_navs: list[list[tuple[pd.Timestamp, float]]] = []
     fold_logs: list[dict[str, Any]] = []
 
+    min_f1_train_snaps = (
+        1
+        if is_fake
+        else int(f2_cfg.get("sizing", {}).get("min_f1_populated_train_steps", 180))
+    )
+    sac_cfg = f2_cfg.get("sac", {})
+    inner_val_frac = float(sac_cfg.get("inner_val_frac", 0.20))
+    inner_val_min_snaps = int(sac_cfg.get("inner_val_min_snaps", 220))
+    inner_val_purge_sessions = int(sac_cfg.get("inner_val_purge_sessions", 14))
+
+    def _has_populated_f1(snap: Any) -> bool:
+        if snap.run_time < min_f1_rt:
+            return False
+        if cache_by_rt is not None:
+            c_entry = cache_by_rt.get(snap.run_time)
+            return bool(c_entry and c_entry.get("f1_valid_rank_map"))
+        f1_df_s = snap.score_inputs.get("F1") if isinstance(snap.score_inputs, Mapping) else None
+        if isinstance(f1_df_s, pd.DataFrame) and not f1_df_s.empty:
+            return bool((f1_df_s["missing_flag"] == 0).any())
+        return True
+
     for fold in f2_folds:
         t_fold0 = time.perf_counter()
         tr_snaps_raw = [s for s in all_snapshots if fold.train_start <= s.run_time <= fold.train_end]
-        tr_snaps_f1 = [s for s in tr_snaps_raw if s.run_time >= min_f1_rt]
-        tr_snaps = tr_snaps_f1 if len(tr_snaps_f1) >= (1 if is_fake else 2) else tr_snaps_raw
-        va_snaps = [s for s in all_snapshots if max(fold.val_start, min_f1_rt) <= s.run_time <= fold.val_end]
+        tr_snaps_f1 = [s for s in tr_snaps_raw if _has_populated_f1(s)]
+        if not is_fake:
+            # Never fall back to f1_missing=1 cold-start steps; require >= 180 F1-populated snapshots
+            if len(tr_snaps_f1) < min_f1_train_snaps:
+                continue
+            tr_snaps = tr_snaps_f1
+        else:
+            tr_snaps = tr_snaps_f1 if len(tr_snaps_f1) >= 1 else tr_snaps_raw
+        va_snaps = [
+            s
+            for s in all_snapshots
+            if max(fold.val_start, min_f1_rt) <= s.run_time <= fold.val_end and _has_populated_f1(s)
+        ]
         if not va_snaps:
+            va_snaps = [s for s in all_snapshots if max(fold.val_start, min_f1_rt) <= s.run_time <= fold.val_end]
+        if not va_snaps and is_fake:
             va_snaps = [s for s in all_snapshots if fold.val_start <= s.run_time <= fold.val_end]
-        if (len(tr_snaps) < (1 if is_fake else 2)) or not va_snaps:
+        if (len(tr_snaps) < min_f1_train_snaps) or not va_snaps:
             continue
 
         # Strictly cap training bars & explicit entry opens <= fold.train_end (zero lookahead!)
         tr_bars = all_bars_df.loc[pd.to_datetime(all_bars_df["timestamp"], utc=True) <= fold.train_end].copy()
         va_bars = all_bars_df
 
+        inner_val_env: F2PortfolioEnv | None = None
         if not is_fake and cache_by_rt is not None and preindexed_bars is not None:
-            tr_snaps_env = _bind_snapshots_explicit_opens(tr_snaps, cache_by_rt, fold.train_end)
-            tr_pre_bars = _subset_preindexed_bars(preindexed_bars, fold.train_end)
-            tr_env: F2PortfolioEnv = _FastCachedF2PortfolioEnv(
-                tr_snaps_env,
-                tr_bars,
-                cache_by_rt=cache_by_rt,
-                preindexed_bars=tr_pre_bars,
-                env_config=env_cfg,
-                f2_config=f2_cfg,
-                rules_cfg=rules_cfg,
-                assets_cfg=assets_cfg,
+            inner_tr_snaps, inner_va_snaps, inner_tr_cut = split_purged_inner_f2_snapshots(
+                tr_snaps,
+                val_frac=inner_val_frac,
+                min_snaps=inner_val_min_snaps,
+                purge_sessions=inner_val_purge_sessions,
             )
+            if inner_va_snaps and inner_tr_cut is not None:
+                inner_tr_bars = all_bars_df.loc[
+                    pd.to_datetime(all_bars_df["timestamp"], utc=True) <= inner_tr_cut
+                ].copy()
+                inner_tr_env_snaps = _bind_snapshots_explicit_opens(inner_tr_snaps, cache_by_rt, inner_tr_cut)
+                inner_tr_pre_bars = _subset_preindexed_bars(preindexed_bars, inner_tr_cut)
+                tr_env: F2PortfolioEnv = _FastCachedF2PortfolioEnv(
+                    inner_tr_env_snaps,
+                    inner_tr_bars,
+                    cache_by_rt=cache_by_rt,
+                    preindexed_bars=inner_tr_pre_bars,
+                    env_config=env_cfg,
+                    f2_config=f2_cfg,
+                    rules_cfg=rules_cfg,
+                    assets_cfg=assets_cfg,
+                )
+                inner_va_env_snaps = _bind_snapshots_explicit_opens(inner_va_snaps, cache_by_rt, fold.train_end)
+                inner_va_pre_bars = _subset_preindexed_bars(preindexed_bars, fold.train_end)
+                inner_val_env = _FastCachedF2PortfolioEnv(
+                    inner_va_env_snaps,
+                    tr_bars,
+                    cache_by_rt=cache_by_rt,
+                    preindexed_bars=inner_va_pre_bars,
+                    env_config=env_cfg,
+                    f2_config=f2_cfg,
+                    rules_cfg=rules_cfg,
+                    assets_cfg=assets_cfg,
+                )
+            else:
+                tr_snaps_env = _bind_snapshots_explicit_opens(tr_snaps, cache_by_rt, fold.train_end)
+                tr_pre_bars = _subset_preindexed_bars(preindexed_bars, fold.train_end)
+                tr_env = _FastCachedF2PortfolioEnv(
+                    tr_snaps_env,
+                    tr_bars,
+                    cache_by_rt=cache_by_rt,
+                    preindexed_bars=tr_pre_bars,
+                    env_config=env_cfg,
+                    f2_config=f2_cfg,
+                    rules_cfg=rules_cfg,
+                    assets_cfg=assets_cfg,
+                )
         else:
             tr_env = F2PortfolioEnv(tr_snaps, tr_bars, env_config=env_cfg, f2_config=f2_cfg)
 
@@ -3002,7 +3122,12 @@ def run_stage_4_f2(
             f2_model.fit_smoke({"env": tr_env, "trained_through": fold.train_end})
             if is_fake
             else f2_model.fit(
-                {"env": tr_env, "trained_through": fold.train_end},
+                {
+                    "env": tr_env,
+                    "val_env": inner_val_env,
+                    "n_total_train_snaps": len(tr_snaps),
+                    "trained_through": fold.train_end,
+                },
                 gate_path=gate_path,
                 device=eff_device,
             )
@@ -3150,21 +3275,65 @@ def run_stage_4_f2(
     t_fin0 = time.perf_counter()
     fin_bars = all_bars_df.loc[pd.to_datetime(all_bars_df["timestamp"], utc=True) <= usable_end].copy()
     fin_snaps_raw = [s for s in all_snapshots if s.run_time <= usable_end]
-    fin_snaps_f1 = [s for s in fin_snaps_raw if s.run_time >= min_f1_rt]
-    fin_snaps = fin_snaps_f1 if len(fin_snaps_f1) >= (1 if is_fake else 2) else fin_snaps_raw
+    fin_snaps_f1 = [s for s in fin_snaps_raw if _has_populated_f1(s)]
+    if not is_fake:
+        fin_snaps = fin_snaps_f1
+        if len(fin_snaps) < min_f1_train_snaps:
+            raise RuntimeError(
+                f"[F2] Final checkpoint requires >= {min_f1_train_snaps} F1-populated snapshots, got {len(fin_snaps)}."
+            )
+    else:
+        fin_snaps = fin_snaps_f1 if len(fin_snaps_f1) >= 1 else fin_snaps_raw
+
+    fin_inner_val_env: F2PortfolioEnv | None = None
     if not is_fake and cache_by_rt is not None and preindexed_bars is not None:
-        fin_snaps_env = _bind_snapshots_explicit_opens(fin_snaps, cache_by_rt, usable_end)
-        fin_pre_bars = _subset_preindexed_bars(preindexed_bars, usable_end)
-        fin_env: F2PortfolioEnv = _FastCachedF2PortfolioEnv(
-            fin_snaps_env,
-            fin_bars,
-            cache_by_rt=cache_by_rt,
-            preindexed_bars=fin_pre_bars,
-            env_config=env_cfg,
-            f2_config=f2_cfg,
-            rules_cfg=rules_cfg,
-            assets_cfg=assets_cfg,
+        fin_tr_sub, fin_va_sub, fin_tr_cut = split_purged_inner_f2_snapshots(
+            fin_snaps,
+            val_frac=inner_val_frac,
+            min_snaps=inner_val_min_snaps,
+            purge_sessions=inner_val_purge_sessions,
         )
+        if fin_va_sub and fin_tr_cut is not None:
+            fin_tr_bars = all_bars_df.loc[
+                pd.to_datetime(all_bars_df["timestamp"], utc=True) <= fin_tr_cut
+            ].copy()
+            fin_tr_snaps_env = _bind_snapshots_explicit_opens(fin_tr_sub, cache_by_rt, fin_tr_cut)
+            fin_tr_pre_bars = _subset_preindexed_bars(preindexed_bars, fin_tr_cut)
+            fin_env: F2PortfolioEnv = _FastCachedF2PortfolioEnv(
+                fin_tr_snaps_env,
+                fin_tr_bars,
+                cache_by_rt=cache_by_rt,
+                preindexed_bars=fin_tr_pre_bars,
+                env_config=env_cfg,
+                f2_config=f2_cfg,
+                rules_cfg=rules_cfg,
+                assets_cfg=assets_cfg,
+            )
+            fin_va_snaps_env = _bind_snapshots_explicit_opens(fin_va_sub, cache_by_rt, usable_end)
+            fin_va_pre_bars = _subset_preindexed_bars(preindexed_bars, usable_end)
+            fin_inner_val_env = _FastCachedF2PortfolioEnv(
+                fin_va_snaps_env,
+                fin_bars,
+                cache_by_rt=cache_by_rt,
+                preindexed_bars=fin_va_pre_bars,
+                env_config=env_cfg,
+                f2_config=f2_cfg,
+                rules_cfg=rules_cfg,
+                assets_cfg=assets_cfg,
+            )
+        else:
+            fin_snaps_env = _bind_snapshots_explicit_opens(fin_snaps, cache_by_rt, usable_end)
+            fin_pre_bars = _subset_preindexed_bars(preindexed_bars, usable_end)
+            fin_env = _FastCachedF2PortfolioEnv(
+                fin_snaps_env,
+                fin_bars,
+                cache_by_rt=cache_by_rt,
+                preindexed_bars=fin_pre_bars,
+                env_config=env_cfg,
+                f2_config=f2_cfg,
+                rules_cfg=rules_cfg,
+                assets_cfg=assets_cfg,
+            )
     else:
         fin_env = F2PortfolioEnv(fin_snaps, fin_bars, env_config=env_cfg, f2_config=f2_cfg)
 
@@ -3173,7 +3342,16 @@ def run_stage_4_f2(
         fin_model.fit_smoke({"env": fin_env, "trained_through": usable_end})
     else:
         print(f"[F2] Fitting final pre-sealed checkpoint through {usable_end.isoformat()}...", flush=True)
-        fin_model.fit({"env": fin_env, "trained_through": usable_end}, gate_path=gate_path, device=eff_device)
+        fin_model.fit(
+            {
+                "env": fin_env,
+                "val_env": fin_inner_val_env,
+                "n_total_train_snaps": len(fin_snaps),
+                "trained_through": usable_end,
+            },
+            gate_path=gate_path,
+            device=eff_device,
+        )
     ckpt_path = fin_model.save(models_dir / "F2")
     reloaded_f2 = F2InvestmentAmountModel.load(ckpt_path, device="cpu")
     if not is_fake:
@@ -4556,6 +4734,249 @@ def _extract_realized_future_price_path(
     return p0, fut_px
 
 
+def _build_fast_o3_asset_extractor(
+    df_a: pd.DataFrame,
+    *,
+    asset_id: str,
+    o3_cfg: Mapping[str, Any],
+) -> Any | None:
+    """Build a zero-pandas NumPy PIT extractor for `asset_id` when bars have unique monotonic vintages."""
+    from src.models.o3.dataset import OB_FEAT_DIM, _safe_log_ratio
+
+    if df_a.empty:
+        return None
+    if bool(df_a.duplicated(subset=["field", "event_time"]).any()):
+        return None
+
+    atype = infer_asset_type(asset_id)
+    inp_cfg = o3_cfg["inputs"]
+    daily_len = int(inp_cfg["daily_candle_len"])
+    daily_dim = int(inp_cfg["daily_feat_dim"])
+    intra_len = int(inp_cfg["intraday_candle_len"])
+    intra_dim = int(inp_cfg["intraday_feat_dim"])
+    bpd = int(o3_cfg["horizons"]["crypto_bars_per_day" if atype == "crypto" else "equity_bars_per_session"])
+
+    by_fld: dict[str, pd.DataFrame] = {}
+    for fld, grp in df_a.groupby("field", sort=False):
+        ord_g = grp.sort_values("event_time", kind="mergesort")
+        kt_ns = pd.to_datetime(ord_g["known_time"], utc=True).astype("int64").to_numpy()
+        if kt_ns.size > 1 and not bool(np.all(np.diff(kt_ns) >= 0)):
+            return None
+        by_fld[str(fld)] = ord_g
+
+    # Daily alignment on close_1d
+    has_daily = "close_1d" in by_fld and not by_fld["close_1d"].empty
+    if has_daily:
+        c1_df = by_fld["close_1d"]
+        d_et = pd.DatetimeIndex(c1_df["event_time"])
+        d_kt_ns = pd.to_datetime(c1_df["known_time"], utc=True).astype("int64").to_numpy()
+        d_c = pd.to_numeric(c1_df["value"], errors="coerce").to_numpy(dtype=np.float64)
+        aligned_d: dict[str, np.ndarray] = {}
+        for dfld in ("open_1d", "high_1d", "low_1d", "volume_1d"):
+            if dfld not in by_fld or by_fld[dfld].empty:
+                aligned_d[dfld] = np.full(len(d_c), np.nan, dtype=np.float64)
+                continue
+            sub_f = by_fld[dfld]
+            f_idx = pd.DatetimeIndex(sub_f["event_time"])
+            s_val = pd.Series(pd.to_numeric(sub_f["value"], errors="coerce").to_numpy(dtype=np.float64), index=f_idx)
+            s_kt = pd.Series(pd.to_datetime(sub_f["known_time"], utc=True).astype("int64").to_numpy(), index=f_idx)
+            re_kt = s_kt.reindex(d_et).to_numpy(dtype=np.float64)
+            present = np.isfinite(re_kt)
+            if bool(np.any(present)) and not np.array_equal(re_kt[present].astype(np.int64), d_kt_ns[present]):
+                return None
+            aligned_d[dfld] = s_val.reindex(d_et).to_numpy(dtype=np.float64)
+        d_o = aligned_d["open_1d"]
+        d_h = aligned_d["high_1d"]
+        d_l = aligned_d["low_1d"]
+        d_v = aligned_d["volume_1d"]
+    else:
+        d_kt_ns = np.empty((0,), dtype=np.int64)
+        d_c = d_o = d_h = d_l = d_v = np.empty((0,), dtype=np.float64)
+
+    # Intraday alignment on close_2h (crypto) or close_30m (equity)
+    ic_fld = "close_2h" if atype == "crypto" else "close_30m"
+    iv_fld = "volume_2h" if atype == "crypto" else "volume_30m"
+    if atype == "crypto" and (ic_fld not in by_fld or by_fld[ic_fld].empty):
+        return None
+    has_intra = ic_fld in by_fld and not by_fld[ic_fld].empty
+    if has_intra:
+        ci_df = by_fld[ic_fld]
+        i_et = pd.DatetimeIndex(ci_df["event_time"])
+        i_et_ns = i_et.asi8
+        i_kt_ns = pd.to_datetime(ci_df["known_time"], utc=True).astype("int64").to_numpy()
+        i_c = pd.to_numeric(ci_df["value"], errors="coerce").to_numpy(dtype=np.float64)
+        if iv_fld in by_fld and not by_fld[iv_fld].empty:
+            vi_df = by_fld[iv_fld]
+            v_idx = pd.DatetimeIndex(vi_df["event_time"])
+            sv_val = pd.Series(pd.to_numeric(vi_df["value"], errors="coerce").to_numpy(dtype=np.float64), index=v_idx)
+            sv_kt = pd.Series(pd.to_datetime(vi_df["known_time"], utc=True).astype("int64").to_numpy(), index=v_idx)
+            re_ikt = sv_kt.reindex(i_et).to_numpy(dtype=np.float64)
+            ipres = np.isfinite(re_ikt)
+            if bool(np.any(ipres)) and not np.array_equal(re_ikt[ipres].astype(np.int64), i_kt_ns[ipres]):
+                return None
+            i_v = sv_val.reindex(i_et).to_numpy(dtype=np.float64)
+        else:
+            i_v = np.full(len(i_c), np.nan, dtype=np.float64)
+
+        i_last_fin_c = np.full(len(i_c), np.nan, dtype=np.float64)
+        cur_last = float("nan")
+        for k_i in range(len(i_c)):
+            v_c = float(i_c[k_i])
+            if math.isfinite(v_c) and v_c > 0.0:
+                cur_last = v_c
+            i_last_fin_c[k_i] = cur_last
+
+        if len(i_c) >= 2:
+            i_ret_full = _safe_log_ratio(i_c[1:], i_c[:-1])
+            i_logv_full = np.where(
+                np.isfinite(i_v[1:]) & (i_v[1:] >= 0.0),
+                np.log1p(np.maximum(i_v[1:], 0.0)),
+                np.nan,
+            )
+            i_feats_full = np.stack([i_ret_full, i_logv_full], axis=-1)
+            ret_fin = np.isfinite(i_ret_full)
+            if atype != "crypto":
+                is_gap = ((i_et_ns[1:] - i_et_ns[:-1]) / 3.6e12) > 2.0
+                i_gap_mask = is_gap & ret_fin
+                i_step_mask = (~is_gap) & ret_fin
+            else:
+                i_gap_mask = np.zeros(len(i_ret_full), dtype=bool)
+                i_step_mask = ret_fin
+        else:
+            i_ret_full = np.empty((0,), dtype=np.float64)
+            i_feats_full = np.empty((0, 2), dtype=np.float64)
+            i_gap_mask = i_step_mask = np.empty((0,), dtype=bool)
+    else:
+        i_kt_ns = np.empty((0,), dtype=np.int64)
+        i_c = i_v = i_last_fin_c = i_ret_full = np.empty((0,), dtype=np.float64)
+        i_feats_full = np.empty((0, 2), dtype=np.float64)
+        i_gap_mask = i_step_mask = np.empty((0,), dtype=bool)
+
+    ob_empty_vec = np.zeros((1, OB_FEAT_DIM), dtype=np.float32)
+    ob_empty_vec[0, 10] = 1.0
+    ob_empty_vec[0, 11] = 1.0
+
+    def _extract_at_rt(rt: pd.Timestamp) -> dict[str, Any]:
+        rt_ns = int(rt.value)
+
+        # 1. Daily
+        d_out = np.zeros((daily_len, daily_dim), dtype=np.float32)
+        d_out[:, -1] = 1.0
+        hi_d = int(np.searchsorted(d_kt_ns, rt_ns, side="right")) if has_daily else 0
+        if hi_d == 0:
+            last_dc: float | None = None
+            c_dvol = float("nan")
+            d_gaps = np.empty((0,), dtype=np.float64)
+            d_miss = True
+        else:
+            lo_d = max(0, hi_d - (daily_len + 1))
+            c = d_c[lo_d:hi_d]
+            o = d_o[lo_d:hi_d]
+            h = d_h[lo_d:hi_d]
+            lo_v = d_l[lo_d:hi_d]
+            v = d_v[lo_d:hi_d]
+            fin_c = c[np.isfinite(c) & (c > 0.0)]
+            last_dc = float(fin_c[-1]) if fin_c.size > 0 else None
+            if len(c) >= 2:
+                prev_c = c[:-1]
+                cur_c, cur_o, cur_h, cur_l, cur_v = c[1:], o[1:], h[1:], lo_v[1:], v[1:]
+                ret = _safe_log_ratio(cur_c, prev_c)
+                hl_r = np.where(
+                    np.isfinite(cur_h) & np.isfinite(cur_l) & np.isfinite(cur_c) & (cur_c > 0.0),
+                    (cur_h - cur_l) / cur_c,
+                    np.nan,
+                )
+                co_b = np.where(
+                    np.isfinite(cur_c) & np.isfinite(cur_o) & (cur_c > 0.0),
+                    (cur_c - cur_o) / cur_c,
+                    np.nan,
+                )
+                gap_o = _safe_log_ratio(cur_o, prev_c)
+                log_v = np.where(np.isfinite(cur_v) & (cur_v >= 0.0), np.log1p(np.maximum(cur_v, 0.0)), np.nan)
+                dfeats = np.stack([ret, hl_r, co_b, gap_o, log_v], axis=-1)
+                fin_r = ret[np.isfinite(ret)]
+                c_dvol = float(np.std(fin_r[-20:], ddof=0)) if fin_r.size >= 2 else float("nan")
+                d_gaps = gap_o[np.isfinite(gap_o)].astype(np.float64)
+            else:
+                hl_r = np.where(np.isfinite(h) & np.isfinite(lo_v) & np.isfinite(c) & (c > 0.0), (h - lo_v) / c, np.nan)
+                co_b = np.where(np.isfinite(c) & np.isfinite(o) & (c > 0.0), (c - o) / c, np.nan)
+                log_v = np.where(np.isfinite(v) & (v >= 0.0), np.log1p(np.maximum(v, 0.0)), np.nan)
+                dfeats = np.stack([np.full(len(c), np.nan), hl_r, co_b, np.full(len(c), np.nan), log_v], axis=-1)
+                c_dvol = float("nan")
+                d_gaps = np.empty((0,), dtype=np.float64)
+            dfeats = dfeats[-daily_len:]
+            st_d = dfeats.shape[0]
+            off_d = daily_len - st_d
+            rv_d = np.any(np.isfinite(dfeats), axis=-1)
+            d_out[off_d:, :5] = np.nan_to_num(dfeats, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+            d_out[off_d:, 5] = np.where(rv_d, 0.0, 1.0).astype(np.float32)
+            d_miss = not bool(np.any(rv_d))
+
+        # 2. Intraday
+        i_out = np.zeros((intra_len, intra_dim), dtype=np.float32)
+        i_out[:, -1] = 1.0
+        hi_i = int(np.searchsorted(i_kt_ns, rt_ns, side="right")) if has_intra else 0
+        if hi_i == 0:
+            last_ic: float | None = None
+            i_rets = np.empty((0,), dtype=np.float64)
+            s_gaps = np.empty((0,), dtype=np.float64)
+            i_miss = True
+        else:
+            lfc = float(i_last_fin_c[hi_i - 1])
+            last_ic = lfc if (math.isfinite(lfc) and lfc > 0.0) else None
+            if hi_i >= 2:
+                r_pref = i_ret_full[: hi_i - 1]
+                i_rets = r_pref[i_step_mask[: hi_i - 1]].astype(np.float64)
+                s_gaps = r_pref[i_gap_mask[: hi_i - 1]].astype(np.float64) if atype != "crypto" else np.empty((0,), dtype=np.float64)
+                ifeats = i_feats_full[max(0, hi_i - 1 - intra_len) : hi_i - 1]
+            else:
+                i_rets = np.empty((0,), dtype=np.float64)
+                s_gaps = np.empty((0,), dtype=np.float64)
+                v0 = i_v[:1]
+                lv0 = np.where(np.isfinite(v0) & (v0 >= 0.0), np.log1p(np.maximum(v0, 0.0)), np.nan)
+                ifeats = np.stack([np.full(1, np.nan), lv0], axis=-1)
+            ifeats = ifeats[-intra_len:]
+            st_i = ifeats.shape[0]
+            off_i = intra_len - st_i
+            rv_i = np.any(np.isfinite(ifeats), axis=-1)
+            i_out[off_i:, :2] = np.nan_to_num(ifeats, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+            i_out[off_i:, 2] = np.where(rv_i, 0.0, 1.0).astype(np.float32)
+            i_miss = not bool(np.any(rv_i))
+
+        anchor_p = (
+            last_ic
+            if (last_ic is not None and math.isfinite(last_ic) and last_ic > 0.0)
+            else (last_dc if (last_dc is not None and math.isfinite(last_dc) and last_dc > 0.0) else 1.0)
+        )
+        c_miss = d_miss and i_miss
+        if not math.isfinite(c_dvol) or c_dvol <= 0.0:
+            if i_rets.size >= 5:
+                c_dvol = float(np.std(i_rets, ddof=0) * math.sqrt(max(bpd, 1)))
+            else:
+                c_dvol = 0.035 if atype == "crypto" else 0.015
+        if atype != "crypto":
+            gaps_comb = np.concatenate([s_gaps, d_gaps]) if (s_gaps.size or d_gaps.size) else np.empty((0,), dtype=np.float64)
+        else:
+            gaps_comb = np.empty((0,), dtype=np.float64)
+
+        return {
+            "asset_candles": {
+                "asset_id": asset_id,
+                "asset_type": atype,
+                "daily": d_out[None, ...],
+                "intraday": i_out[None, ...],
+                "anchor_price": np.asarray([float(anchor_p)], dtype=np.float32),
+                "causal_daily_vol": np.asarray([float(c_dvol)], dtype=np.float32),
+                "candles_missing_flag": np.asarray([1.0 if c_miss else 0.0], dtype=np.float32),
+                "causal_step_returns": i_rets,
+                "causal_overnight_gaps": gaps_comb,
+            },
+            "recent_order_book": ob_empty_vec.copy(),
+        }
+
+    return _extract_at_rt
+
+
 def run_stage_5_o3(
     *,
     clean_dir: Path = DATA_CLEAN_DIR,
@@ -4569,7 +4990,7 @@ def run_stage_5_o3(
     tiny: bool = False,
     is_fake: bool = False,
     min_train_years: int = 3,
-    max_train_trajectories: int = 2048,
+    max_train_trajectories: int = 6144,
 ) -> dict[str, Any]:
     """Train & score Stage 5 Model O3 (CoFinDiff 100-Path Diffusion) vs GARCH(1,1) Jump Baseline."""
     t0 = time.perf_counter()
@@ -4632,6 +5053,25 @@ def run_stage_5_o3(
         aid: pd.to_datetime(df_a["known_time"], utc=True).astype("int64").to_numpy()
         for aid, df_a in series_by_asset.items()
     }
+    realized_intraday_by_asset: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    for aid, df_a in series_by_asset.items():
+        atype_a = infer_asset_type(aid)
+        fld_a = "close_2h" if atype_a == "crypto" else "close_30m"
+        b_df = df_a.loc[df_a["field"] == fld_a].sort_values("event_time", kind="mergesort")
+        if b_df.empty and atype_a == "crypto":
+            b_df = df_a.loc[df_a["field"] == "close_30m"].sort_values("event_time", kind="mergesort")
+        if not b_df.empty:
+            realized_intraday_by_asset[aid] = (
+                pd.to_datetime(b_df["event_time"], utc=True).astype("int64").to_numpy(),
+                b_df["value"].to_numpy(dtype=np.float64),
+            )
+
+    fast_o3_extractors: dict[str, Any] = {}
+    if not is_fake and ob_df.empty:
+        for aid, df_a in series_by_asset.items():
+            ext_fn = _build_fast_o3_asset_extractor(df_a, asset_id=aid, o3_cfg=o3_cfg)
+            if ext_fn is not None:
+                fast_o3_extractors[aid] = ext_fn
 
     p1_rts = sorted(pd.DatetimeIndex(upstream_df.loc[upstream_df["model_id"] == "P1", "run_time"].unique()))
     o1_rts = sorted(pd.DatetimeIndex(o1_sub["run_time"].unique()))
@@ -4650,6 +5090,52 @@ def run_stage_5_o3(
         is_fake=is_fake,
     )
     o3_folds = [f for f in o3_folds_all if f.val_end >= min_o1_rt] or o3_folds_all
+
+    if not is_fake and fast_o3_extractors and elig_rts:
+        sample_rts = [elig_rts[0], elig_rts[len(elig_rts) // 2], elig_rts[-1]]
+        for s_rt in sample_rts:
+            for s_aid in list(fast_o3_extractors.keys())[:4]:
+                _, ref_raw = extract_o3_inputs_at_time(
+                    run_time=s_rt,
+                    asset_id=s_aid,
+                    series=series_by_asset[s_aid],
+                    order_book=ob_df,
+                    scores=None,
+                    config=o3_cfg,
+                    enforce_oof_gap=True,
+                    allow_live=False,
+                    skip_validate=True,
+                )
+                fast_raw = fast_o3_extractors[s_aid](s_rt)
+                np.testing.assert_allclose(
+                    fast_raw["asset_candles"]["daily"],
+                    ref_raw["asset_candles"]["daily"],
+                    rtol=1e-5,
+                    atol=1e-5,
+                )
+                np.testing.assert_allclose(
+                    fast_raw["asset_candles"]["intraday"],
+                    ref_raw["asset_candles"]["intraday"],
+                    rtol=1e-5,
+                    atol=1e-5,
+                )
+                np.testing.assert_allclose(
+                    fast_raw["asset_candles"]["anchor_price"],
+                    ref_raw["asset_candles"]["anchor_price"],
+                    rtol=1e-5,
+                    atol=1e-5,
+                )
+                np.testing.assert_allclose(
+                    fast_raw["asset_candles"]["causal_daily_vol"],
+                    ref_raw["asset_candles"]["causal_daily_vol"],
+                    rtol=1e-5,
+                    atol=1e-5,
+                )
+        print(
+            f"[O3] Pre-indexed fast PIT extractors for {len(fast_o3_extractors)}/{len(o3_assets)} assets "
+            f"(self-test=PASS across {len(sample_rts)} timestamps).",
+            flush=True,
+        )
 
     garch_base = GARCHJumpBaseline(config=o3_cfg)
     n_eval_paths = 6 if (tiny or is_fake) else int(o3_cfg["diffusion"].get("num_eval_paths", 100))
@@ -4693,7 +5179,76 @@ def run_stage_5_o3(
             "trained_through": ds["trained_through"],
         }
 
+    def _build_purged_o3_real_ds(
+        rts_window: Sequence[pd.Timestamp],
+        max_end_ts: pd.Timestamp,
+    ) -> dict[str, Any]:
+        """Build `inner_train` + strictly purged `inner_cal` (`>= 10` XNYS sessions & `>= 14` crypto days gap)."""
+        tr_hp = o3_cfg.get("training", {})
+        cal_frac = float(tr_hp.get("calibration_tail_frac", 0.15))
+        cal_cap = int(tr_hp.get("calibration_max_samples", 256))
+        max_start_cut = min(
+            subtract_xnys_sessions(max_end_ts, 10),
+            max_end_ts - pd.Timedelta(days=14),
+        )
+        completable = [rt for rt in rts_window if rt <= max_start_cut]
+        if len(completable) >= 40 and cal_frac > 0.0:
+            n_cal = max(8, int(round(cal_frac * len(completable))))
+            cal_rts = completable[-n_cal:]
+            cal_start = cal_rts[0]
+            # Guarantee zero forward-trajectory bar overlap between inner_train and inner_cal!
+            inner_tr_max_end = cal_start - pd.Timedelta(seconds=1)
+            inner_tr_start_cut = min(
+                subtract_xnys_sessions(cal_start, 10),
+                cal_start - pd.Timedelta(days=14),
+            )
+            inner_tr_rts = [rt for rt in completable[:-n_cal] if rt <= inner_tr_start_cut]
+            if len(inner_tr_rts) >= 16:
+                tr_stride = max(1, (len(inner_tr_rts) * len(o3_assets)) // max(max_train_trajectories * 2, 1))
+                tr_ds = build_o3_dataset_from_real_tables(
+                    series=series_df,
+                    order_book=ob_df,
+                    scores=upstream_df,
+                    asset_ids=o3_assets,
+                    run_times=inner_tr_rts[::tr_stride],
+                    config=o3_cfg,
+                    max_label_end_time=inner_tr_max_end,
+                )
+                tr_ds = _cap_o3_ds(tr_ds, max_train_trajectories)
+                cal_stride = max(1, (len(cal_rts) * len(o3_assets)) // max(cal_cap * 2, 1))
+                try:
+                    cal_ds = build_o3_dataset_from_real_tables(
+                        series=series_df,
+                        order_book=ob_df,
+                        scores=upstream_df,
+                        asset_ids=o3_assets,
+                        run_times=cal_rts[::cal_stride],
+                        config=o3_cfg,
+                        max_label_end_time=max_end_ts,
+                    )
+                    cal_ds = _cap_o3_ds(cal_ds, cal_cap)
+                    tr_ds["calibration_dataset"] = cal_ds
+                except ValueError:
+                    pass
+                tr_ds["trained_through"] = max_end_ts
+                return tr_ds
+
+        stride = max(1, (len(rts_window) * len(o3_assets)) // max(max_train_trajectories * 2, 1))
+        ds_full = build_o3_dataset_from_real_tables(
+            series=series_df,
+            order_book=ob_df,
+            scores=upstream_df,
+            asset_ids=o3_assets,
+            run_times=list(rts_window)[::stride],
+            config=o3_cfg,
+            max_label_end_time=max_end_ts,
+        )
+        ds_full = _cap_o3_ds(ds_full, max_train_trajectories)
+        ds_full["trained_through"] = max_end_ts
+        return ds_full
+
     for fold_idx, fold in enumerate(o3_folds):
+        t_fold0 = time.perf_counter()
         tr_rts = [rt for rt in elig_rts if fold.train_start <= rt <= fold.train_end]
         va_rts = [rt for rt in elig_rts if max(fold.val_start, min_o1_rt) <= rt <= fold.val_end]
         if not va_rts:
@@ -4715,18 +5270,7 @@ def run_stage_5_o3(
             )
             o3_ds["trained_through"] = fold.train_end
         else:
-            stride = max(1, (len(tr_rts) * len(o3_assets)) // max(max_train_trajectories * 2, 1))
-            o3_ds = build_o3_dataset_from_real_tables(
-                series=series_df,
-                order_book=ob_df,
-                scores=upstream_df,
-                asset_ids=o3_assets,
-                run_times=tr_rts[::stride],
-                config=o3_cfg,
-                max_label_end_time=fold.train_end,
-            )
-            o3_ds = _cap_o3_ds(o3_ds, max_train_trajectories)
-            o3_ds["trained_through"] = fold.train_end
+            o3_ds = _build_purged_o3_real_ds(tr_rts, fold.train_end)
 
         o3_model = O3DiffusionModel(config=o3_cfg, tiny=tiny or is_fake)
         fit_m = (
@@ -4736,13 +5280,15 @@ def run_stage_5_o3(
         )
 
         # Score validation fold + compare CRPS/Wasserstein/coverage vs GARCH(1,1) Jump Baseline
-        yr_buckets: dict[int, tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray], list[float]]] = {}
+        from src.models.o3.dataset import causal_step_vol_scale, pack_upstream_scores
+        from src.models.o3.garch import OnlinePathForecastAccumulator
+
+        yr_buckets: dict[int, tuple[OnlinePathForecastAccumulator, OnlinePathForecastAccumulator]] = {}
         va_all_pairs = [(rt, aid) for rt in va_rts for aid in o3_assets]
         va_raw_score_map = {
             mid: upstream_df.loc[upstream_df["model_id"] == mid]
             for mid in O3_UPSTREAM_MODELS
         }
-        from src.models.o3.dataset import causal_step_vol_scale, pack_upstream_scores
 
         va_up_vals, va_up_flags = pack_upstream_scores(
             va_raw_score_map,
@@ -4754,43 +5300,62 @@ def run_stage_5_o3(
             skip_validate=True,
         )
         n_o3_aids = len(o3_assets)
-        for rt_i, rt in enumerate(va_rts):
-            base_i = rt_i * n_o3_aids
-            type_groups: dict[str, list[tuple[int, str, dict[str, Any]]]] = {"equity": [], "crypto": []}
-            raw_by_aid: dict[str, dict[str, Any]] = {}
-            for a_j, aid in enumerate(o3_assets):
-                aid_ser_full = series_by_asset.get(aid, series_df.iloc[:0])
-                aid_kt = series_kt_ns_by_asset.get(aid)
-                if aid_kt is not None and aid_kt.size > 0:
-                    pit_hi = int(np.searchsorted(aid_kt, rt.value, side="right"))
-                    pit_lo = int(np.searchsorted(aid_kt, (rt - pd.Timedelta(days=200)).value, side="left"))
-                    aid_ser_pit = aid_ser_full.iloc[pit_lo:pit_hi]
-                else:
-                    aid_ser_pit = aid_ser_full
-                _, raw_in = extract_o3_inputs_at_time(
-                    run_time=rt,
-                    asset_id=aid,
-                    series=aid_ser_pit,
-                    order_book=ob_df,
-                    scores=None,
-                    config=o3_cfg,
-                    enforce_oof_gap=True,
-                    allow_live=False,
-                    skip_validate=True,
-                )
-                raw_by_aid[aid] = raw_in
-                atype_g = infer_asset_type(aid)
-                type_groups[atype_g].append((base_i + a_j, aid, raw_in))
+        if not is_fake:
+            import torch as _torch_o3
 
-            d_paths_by_aid: dict[str, np.ndarray] = {}
-            df_by_aid: dict[str, pd.DataFrame] = {}
+            if _torch_o3.cuda.is_available():
+                _torch_o3.cuda.empty_cache()
+        rt_chunk_size = 1 if is_fake else 4
+        for chunk_lo in range(0, len(va_rts), rt_chunk_size):
+            chunk_rts = va_rts[chunk_lo : chunk_lo + rt_chunk_size]
+            type_groups: dict[str, list[tuple[int, int, pd.Timestamp, str, dict[str, Any]]]] = {
+                "equity": [],
+                "crypto": [],
+            }
+            raw_by_rt_aid: list[dict[str, dict[str, Any]]] = []
+            for local_i, rt in enumerate(chunk_rts):
+                rt_i = chunk_lo + local_i
+                base_i = rt_i * n_o3_aids
+                raw_by_aid: dict[str, dict[str, Any]] = {}
+                for a_j, aid in enumerate(o3_assets):
+                    fast_ext = fast_o3_extractors.get(aid)
+                    if fast_ext is not None:
+                        raw_in = fast_ext(rt)
+                    else:
+                        aid_ser_full = series_by_asset.get(aid, series_df.iloc[:0])
+                        aid_kt = series_kt_ns_by_asset.get(aid)
+                        if aid_kt is not None and aid_kt.size > 0:
+                            pit_hi = int(np.searchsorted(aid_kt, rt.value, side="right"))
+                            pit_lo = int(np.searchsorted(aid_kt, (rt - pd.Timedelta(days=200)).value, side="left"))
+                            aid_ser_pit = aid_ser_full.iloc[pit_lo:pit_hi]
+                        else:
+                            aid_ser_pit = aid_ser_full
+                        _, raw_in = extract_o3_inputs_at_time(
+                            run_time=rt,
+                            asset_id=aid,
+                            series=aid_ser_pit,
+                            order_book=ob_df,
+                            scores=None,
+                            config=o3_cfg,
+                            enforce_oof_gap=True,
+                            allow_live=False,
+                            skip_validate=True,
+                        )
+                    raw_by_aid[aid] = raw_in
+                    atype_g = infer_asset_type(aid)
+                    type_groups[atype_g].append((local_i, base_i + a_j, rt, aid, raw_in))
+                raw_by_rt_aid.append(raw_by_aid)
+
+            d_paths_chunk: list[dict[str, np.ndarray]] = [{} for _ in chunk_rts]
+            df_chunk: list[dict[str, pd.DataFrame]] = [{} for _ in chunk_rts]
             for atype_g, items in type_groups.items():
                 if not items:
                     continue
                 b_n = len(items)
-                ac_list = [it[2]["asset_candles"] for it in items]
-                p_idxs = [it[0] for it in items]
-                aids_g = [it[1] for it in items]
+                ac_list = [it[4]["asset_candles"] for it in items]
+                p_idxs = [it[1] for it in items]
+                rts_g = [it[2] for it in items]
+                aids_g = [it[3] for it in items]
                 cvols_g = np.asarray([float(ac["causal_daily_vol"][0]) for ac in ac_list], dtype=np.float32)
                 arrs_g = {
                     "batch_size": b_n,
@@ -4799,7 +5364,7 @@ def run_stage_5_o3(
                     "is_crypto": np.full((b_n,), 1.0 if atype_g == "crypto" else 0.0, dtype=np.float32),
                     "daily": np.concatenate([ac["daily"] for ac in ac_list], axis=0),
                     "intraday": np.concatenate([ac["intraday"] for ac in ac_list], axis=0),
-                    "ob_features": np.concatenate([it[2]["recent_order_book"] for it in items], axis=0),
+                    "ob_features": np.concatenate([it[4]["recent_order_book"] for it in items], axis=0),
                     "upstream_values": va_up_vals[p_idxs],
                     "upstream_flags": va_up_flags[p_idxs],
                     "anchor_price": np.asarray([float(ac["anchor_price"][0]) for ac in ac_list], dtype=np.float32),
@@ -4811,64 +5376,80 @@ def run_stage_5_o3(
                     "candles_missing": np.asarray([float(ac["candles_missing_flag"][0]) for ac in ac_list], dtype=np.float32),
                 }
                 p_list, df_grp = o3_model.predict_paths_and_scores_batch(
-                    run_time=rt,
+                    run_time=rts_g[0],
+                    run_times=rts_g,
                     arrs=arrs_g,
                     fold_id=fold.fold_id,
                     trained_through=fold.train_end,
                     n_paths=n_eval_paths,
                     ddim_steps=ddim_steps,
                     seed=42,
+                    skip_validate=not is_fake,
                 )
-                for k_g, aid_g in enumerate(aids_g):
-                    d_paths_by_aid[aid_g] = p_list[k_g]
-                    df_by_aid[aid_g] = df_grp.iloc[k_g * 4 : (k_g + 1) * 4]
+                for k_g, it_g in enumerate(items):
+                    loc_i, _, _, aid_g, _ = it_g
+                    d_paths_chunk[loc_i][aid_g] = p_list[k_g]
+                    df_chunk[loc_i][aid_g] = df_grp.iloc[k_g * 4 : (k_g + 1) * 4]
 
-            for aid in o3_assets:
-                raw_in = raw_by_aid[aid]
-                d_paths = d_paths_by_aid[aid]
-                o3_oof_parts.append(df_by_aid[aid])
+            for local_i, rt in enumerate(chunk_rts):
+                raw_by_aid = raw_by_rt_aid[local_i]
+                d_paths_by_aid = d_paths_chunk[local_i]
+                df_by_aid = df_chunk[local_i]
+                for aid in o3_assets:
+                    raw_in = raw_by_aid[aid]
+                    d_paths = d_paths_by_aid[aid]
+                    o3_oof_parts.append(df_by_aid[aid])
 
-                g_paths, _ = garch_base.sample_from_raw_inputs(
-                    raw_in,
-                    n_paths=n_eval_paths,
-                    seed=42,
-                )
-                anchor_p = float(np.asarray(raw_in["asset_candles"]["anchor_price"]).reshape(-1)[0])
-                cm_flag = int(float(np.asarray(raw_in["asset_candles"]["candles_missing_flag"]).reshape(-1)[0]) >= 0.5)
-                g_df = garch_base.scores_from_paths(
-                    g_paths,
-                    anchor_price=anchor_p,
-                    asset_id=aid,
-                    run_time=rt,
-                    trained_through=fold.train_end,
-                    fold_id=fold.fold_id,
-                    missing_flag=cm_flag,
-                )
-                o3_base_parts.append(g_df)
+                    g_paths, _ = garch_base.sample_from_raw_inputs(
+                        raw_in,
+                        n_paths=n_eval_paths,
+                        seed=42,
+                    )
+                    anchor_p = float(np.asarray(raw_in["asset_candles"]["anchor_price"]).reshape(-1)[0])
+                    cm_flag = int(float(np.asarray(raw_in["asset_candles"]["candles_missing_flag"]).reshape(-1)[0]) >= 0.5)
+                    g_df = garch_base.scores_from_paths(
+                        g_paths,
+                        anchor_price=anchor_p,
+                        asset_id=aid,
+                        run_time=rt,
+                        trained_through=fold.train_end,
+                        fold_id=fold.fold_id,
+                        missing_flag=cm_flag,
+                        skip_validate=True,
+                    )
+                    o3_base_parts.append(g_df)
 
-                aid_ser = series_by_asset.get(aid, series_df.iloc[:0])
-                atype = infer_asset_type(aid)
-                h_steps = horizon_steps_for_type(atype, o3_cfg)
-                max_t = DATASET_FAKE_CAP if is_fake else SEALED_START_TS - pd.Timedelta(seconds=1)
-                real_pair = _extract_realized_future_price_path(
-                    aid_ser,
-                    asset_id=aid,
-                    run_time=rt,
-                    horizon_steps=h_steps if not is_fake else min(8, h_steps),
-                    max_time=max_t,
-                )
-                if real_pair is not None:
-                    p0_r, real_px = real_pair
-                    yr = int(rt.year)
-                    bkt = yr_buckets.setdefault(yr, ([], [], [], []))
-                    bkt[0].append(d_paths[:, : real_px.size])
-                    bkt[1].append(g_paths[:, : real_px.size])
-                    bkt[2].append(real_px)
-                    bkt[3].append(p0_r)
+                    atype = infer_asset_type(aid)
+                    h_steps = (h_steps_raw := horizon_steps_for_type(atype, o3_cfg)) if not is_fake else min(8, h_steps_raw)
+                    max_t = DATASET_FAKE_CAP if is_fake else SEALED_START_TS - pd.Timedelta(seconds=1)
+                    intraday_pair = realized_intraday_by_asset.get(aid)
+                    real_pair: tuple[float, np.ndarray] | None = None
+                    if intraday_pair is not None:
+                        b_ts_ns, b_px = intraday_pair
+                        rt_ns = int(rt.value)
+                        max_ns = int(max_t.value)
+                        cut_past = int(np.searchsorted(b_ts_ns, rt_ns, side="right"))
+                        cut_max = int(np.searchsorted(b_ts_ns, max_ns, side="right"))
+                        if cut_past > 0 and (cut_max - cut_past) >= h_steps:
+                            p0_c = float(b_px[cut_past - 1])
+                            fut_c = b_px[cut_past : cut_past + h_steps]
+                            if math.isfinite(p0_c) and p0_c > 0.0 and np.all(np.isfinite(fut_c) & (fut_c > 0.0)):
+                                real_pair = (p0_c, fut_c)
+                    if real_pair is not None:
+                        p0_r, real_px = real_pair
+                        yr = int(rt.year)
+                        acc_pair = yr_buckets.get(yr)
+                        if acc_pair is None:
+                            acc_pair = (OnlinePathForecastAccumulator(), OnlinePathForecastAccumulator())
+                            yr_buckets[yr] = acc_pair
+                        acc_pair[0].update(d_paths[:, : real_px.size], real_px, p0_r)
+                        acc_pair[1].update(g_paths[:, : real_px.size], real_px, p0_r)
 
-        for yr, (dp_l, gp_l, rp_l, p0_l) in yr_buckets.items():
-            dm = evaluate_path_forecasts(dp_l, rp_l, p0_l)
-            gm = evaluate_path_forecasts(gp_l, rp_l, p0_l)
+        for yr, (d_acc, g_acc) in yr_buckets.items():
+            if d_acc.n_forecasts == 0 or g_acc.n_forecasts == 0:
+                continue
+            dm = d_acc.finalize()
+            gm = g_acc.finalize()
             dm["leak_alarm"] = False
             gm["leak_alarm"] = False
             diff_by_yr[yr] = dm
@@ -4884,6 +5465,17 @@ def run_stage_5_o3(
                 "fit_metrics": fit_m,
             }
         )
+        if not is_fake:
+            yr_k = int(va_rts[0].year)
+            m_crps = diff_by_yr.get(yr_k, {}).get("crps_terminal", float("nan"))
+            b_crps = garch_by_yr.get(yr_k, {}).get("crps_terminal", float("nan"))
+            print(
+                f"[O3] Fold {fold.fold_id} done in {time.perf_counter() - t_fold0:.1f}s | "
+                f"val_runs={len(va_rts)} | loss {fit_m.get('initial_loss', float('nan')):.4f} -> "
+                f"{fit_m.get('final_loss', float('nan')):.4f} | "
+                f"CRPS model={m_crps:.4f} vs GARCH={b_crps:.4f}",
+                flush=True,
+            )
 
     if not o3_oof_parts:
         raise RuntimeError("O3 produced zero walk-forward OOF predictions.")
@@ -4915,19 +5507,9 @@ def run_stage_5_o3(
             n_samples=8,
             seed=99,
         )
+        fin_ds["trained_through"] = usable_end
     else:
-        stride = max(1, (len(elig_rts) * len(o3_assets)) // max(max_train_trajectories * 2, 1))
-        fin_ds = build_o3_dataset_from_real_tables(
-            series=series_df,
-            order_book=ob_df,
-            scores=upstream_df,
-            asset_ids=o3_assets,
-            run_times=elig_rts[::stride],
-            config=o3_cfg,
-            max_label_end_time=usable_end,
-        )
-        fin_ds = _cap_o3_ds(fin_ds, max_train_trajectories)
-    fin_ds["trained_through"] = usable_end
+        fin_ds = _build_purged_o3_real_ds(elig_rts, usable_end)
     fin_model = O3DiffusionModel(config=o3_cfg, tiny=tiny or is_fake)
     if is_fake:
         fin_model.fit_smoke(fin_ds)
@@ -5234,13 +5816,28 @@ def run_stage_6_o4(
         if va_kept:
             m_piv = oof_part.pivot_table(index=["run_time", "asset_id"], columns="output_name", values="value")
             b_piv = b_part.pivot_table(index=["run_time", "asset_id"], columns="output_name", values="value")
-            o2_sub = upstream_df.loc[(upstream_df["model_id"] == "O2") & (upstream_df["output_name"] == "optimal_limit_price")]
+            o2_sub = upstream_df.loc[
+                (upstream_df["model_id"] == "O2")
+                & (upstream_df["output_name"] == "optimal_limit_price")
+                & (upstream_df["missing_flag"] == 0)
+            ]
+            o2_px_by_aid: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+            for o2_aid, o2_grp in o2_sub.groupby("asset_id", sort=False):
+                o2_ord = o2_grp.sort_values("run_time", kind="mergesort")
+                o2_px_by_aid[str(o2_aid)] = (
+                    pd.to_datetime(o2_ord["run_time"], utc=True).astype("int64").to_numpy(),
+                    o2_ord["value"].to_numpy(dtype=np.float64),
+                )
             for rel_k, fh_row, fl_row, fc_row in zip(va_kept, v_fh, v_fl, v_fc):
                 rt_v, aid_v = va_pairs[rel_k]
                 if (rt_v, aid_v) not in m_piv.index or (rt_v, aid_v) not in b_piv.index:
                     continue
-                o2_px_rows = o2_sub.loc[(o2_sub["asset_id"] == aid_v) & (o2_sub["run_time"] <= rt_v) & (o2_sub["missing_flag"] == 0)]
-                ref_px = float(o2_px_rows.iloc[-1]["value"]) if not o2_px_rows.empty else 100.0
+                o2_pair = o2_px_by_aid.get(aid_v)
+                if o2_pair is not None:
+                    o2_pos = int(np.searchsorted(o2_pair[0], int(rt_v.value), side="right")) - 1
+                    ref_px = float(o2_pair[1][o2_pos]) if o2_pos >= 0 else 100.0
+                else:
+                    ref_px = 100.0
                 mr = m_piv.loc[(rt_v, aid_v)]
                 br = b_piv.loc[(rt_v, aid_v)]
                 m_pnl = _realized_discrete_barrier_pnl(
@@ -5275,6 +5872,15 @@ def run_stage_6_o4(
                 "fit_metrics": fit_m,
             }
         )
+        if not is_fake:
+            yr_v = int(va_rts[0].year)
+            m_p = float(np.mean(cand_pnl_by_yr.get(yr_v, [float("nan")])))
+            b_p = float(np.mean(base_pnl_by_yr.get(yr_v, [float("nan")])))
+            print(
+                f"[O4] Fold {fold.fold_id} done | train_pairs={len(kept_rel):,} val_runs={len(va_rts):,} | "
+                f"mean_trade_pnl model={m_p:+.5f} vs base={b_p:+.5f}",
+                flush=True,
+            )
 
     if not o4_oof_parts:
         raise RuntimeError("O4 produced zero walk-forward OOF predictions.")
@@ -5284,7 +5890,7 @@ def run_stage_6_o4(
     save_scores(o4_oof_df, o4_oof_path, enforce_oof_gap=True, allow_live=False)
 
     o4_base_path = baselines_dir / "O4_baseline_oof.parquet"
-    if not (o4_base_path.is_file() and not is_fake):
+    if o4_base_parts:
         o4_base_df = pd.concat(o4_base_parts, ignore_index=True)
         save_scores(o4_base_df, o4_base_path, enforce_oof_gap=True, allow_live=False)
 
@@ -5813,8 +6419,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--reports-dir", type=Path, default=REPORTS_DIR)
     parser.add_argument("--gate-path", type=Path, default=None)
     parser.add_argument("--device", type=str, default=None, help="Override torch device for the selected stage.")
-    parser.add_argument("--min-train-years", type=int, default=3)
-    parser.add_argument("--max-o3-trajectories", type=int, default=2048)
+    parser.add_argument(
+        "--cuda-device",
+        type=str,
+        default=None,
+        help="Optional physical CUDA device index ('0', '1', or '-1' for CPU) pinned before importing torch.",
+    )
+    parser.add_argument(
+        "--min-train-years",
+        type=int,
+        default=None,
+        help="Override min_train_years (defaults to 2 for F1, 3 for F2/O1..O4).",
+    )
+    parser.add_argument("--max-o3-trajectories", type=int, default=6144)
     parser.add_argument("--tiny", action="store_true", help="Use tiny architectures (debugging / CPU tests).")
     parser.add_argument(
         "--use-kept-or-baseline",
@@ -5837,7 +6454,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         raise SystemExit("Pass --stage {4-f1,4-f2,5-o1,5-o2,5-o3,6-o4,all} or --smoke-fake.")
 
     require_data_gate(gate_path=args.gate_path)
-    common = dict(
+    base_common = dict(
         clean_dir=args.clean_dir,
         oof_dir=args.oof_dir,
         baselines_dir=args.baselines_dir,
@@ -5847,39 +6464,51 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         use_kept_or_baseline=args.use_kept_or_baseline,
         tiny=args.tiny,
         is_fake=False,
-        min_train_years=args.min_train_years,
     )
+    common = dict(
+        **base_common,
+        min_train_years=int(args.min_train_years) if args.min_train_years is not None else 3,
+    )
+
+    eff_dev = args.device
+    if eff_dev is None and args.cuda_device is not None:
+        cd = str(args.cuda_device).strip()
+        eff_dev = "cpu" if cd.lower() in ("cpu", "-1", "") else "cuda:0"
 
     results: dict[str, Any] = {}
     if args.stage in ("4-f1", "all"):
-        results["4-f1"] = run_stage_4_f1(labels_path=args.labels_path, **common)
+        results["4-f1"] = run_stage_4_f1(
+            labels_path=args.labels_path,
+            min_train_years=args.min_train_years,
+            **base_common,
+        )
     if args.stage in ("4-f2", "all"):
         results["4-f2"] = run_stage_4_f2(
             labels_path=args.labels_path,
-            device=args.device or "cuda:0",
+            device=eff_dev or "cuda:0",
             **common,
         )
     if args.stage in ("5-o1", "all"):
         results["5-o1"] = run_stage_5_o1(
             labels_path=args.labels_path,
-            device=args.device or "cuda:0",
+            device=eff_dev or "cuda:0",
             **common,
         )
     if args.stage in ("5-o2", "all"):
         results["5-o2"] = run_stage_5_o2(
             labels_path=args.labels_path,
-            device=args.device or "cuda:1",
+            device=eff_dev or "cuda:1",
             **common,
         )
     if args.stage in ("5-o3", "all"):
         results["5-o3"] = run_stage_5_o3(
-            device=args.device or "cuda:0",
+            device=eff_dev or "cuda:0",
             max_train_trajectories=args.max_o3_trajectories,
             **common,
         )
     if args.stage in ("6-o4", "all"):
         results["6-o4"] = run_stage_6_o4(
-            device=args.device or "cuda:1",
+            device=eff_dev or "cuda:1",
             **common,
         )
     print(json.dumps({k: v["stage"] for k, v in results.items()}, indent=2))

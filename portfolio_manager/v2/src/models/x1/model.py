@@ -251,6 +251,58 @@ def _instantiate_tabpfn_regressor(
     raise ValueError(f"Unsupported tabpfn.model_version '{version_str}'. Valid: {sorted(version_map)} + ['auto']")
 
 
+def _tabpfn_predict_chunked(estimator: Any, x_in: np.ndarray, *, chunk_size: int = 128) -> np.ndarray:
+    """Chunk TabPFN inference so large context windows (e.g. N=2048, n_estimators=16) stay VRAM-safe."""
+    step = max(1, int(chunk_size))
+    parts = [
+        np.asarray(estimator.predict(x_in[s : s + step]), dtype=np.float64).reshape(-1)
+        for s in range(0, x_in.shape[0], step)
+    ]
+    return np.concatenate(parts, axis=0) if parts else np.empty((0,), dtype=np.float64)
+
+
+def _fit_x1_linear_shrinkage(
+    p_val: np.ndarray,
+    y_val: np.ndarray,
+    *,
+    min_alpha: float = 0.10,
+    max_alpha: float = 1.00,
+) -> tuple[float, float]:
+    """Fit causal linear shrinkage y_cal = bias + alpha * p_val (alpha in [0.1, 1.0]) if it lowers RMSE."""
+    mask = np.isfinite(p_val) & np.isfinite(y_val)
+    if int(mask.sum()) < 16:
+        return 1.0, 0.0
+    pv = p_val[mask].astype(np.float64)
+    yv = y_val[mask].astype(np.float64)
+    raw_rmse = float(np.sqrt(np.mean((pv - yv) ** 2)))
+
+    pv_mean = float(np.mean(pv))
+    yv_mean = float(np.mean(yv))
+    pv_c = pv - pv_mean
+    yv_c = yv - yv_mean
+    var_p = float(np.mean(pv_c * pv_c))
+    var_y = float(np.mean(yv_c * yv_c))
+    if var_p <= 1e-10 or var_y <= 1e-10:
+        return 1.0, 0.0
+
+    cov_py = float(np.mean(pv_c * yv_c))
+    if cov_py <= 0.0:
+        cand_alpha = float(min_alpha)
+    else:
+        cand_alpha = float(np.clip(cov_py / (var_p + 0.10 * var_y + 1e-6), min_alpha, max_alpha))
+
+    # Compare shrunk-intercept and zero-intercept candidates; accept only if inner-val RMSE strictly improves
+    best_alpha, best_bias, best_rmse = 1.0, 0.0, raw_rmse
+    for cand_bias in (0.0, 0.5 * (yv_mean - cand_alpha * pv_mean), yv_mean - cand_alpha * pv_mean):
+        cal_pred = cand_bias + cand_alpha * pv
+        cal_rmse = float(np.sqrt(np.mean((cal_pred - yv) ** 2)))
+        if math.isfinite(cal_rmse) and cal_rmse + 1e-6 < best_rmse:
+            best_rmse = cal_rmse
+            best_alpha = float(cand_alpha)
+            best_bias = float(cand_bias)
+    return best_alpha, best_bias
+
+
 class X1CryptoRiskModel(BaseV2Model):
     """Model X1 (Crypto risk score) supporting TabPFN and offline context-attention fallback."""
 
@@ -266,6 +318,9 @@ class X1CryptoRiskModel(BaseV2Model):
         self.tabpfn_estimator: Any | None = None
         self.trained_through: pd.Timestamp | None = None
         self.feature_names: list[str] = list(X1_FEATURE_NAMES)
+        self.output_alpha: float = 1.0
+        self.output_bias: float = 0.0
+        self.context_meta: dict[str, Any] = {}
 
     def _build_context_net(self, n_features: int, n_ctx: int) -> ContextAttentionRegressor:
         arch = self.config.get("architecture", {})
@@ -289,6 +344,10 @@ class X1CryptoRiskModel(BaseV2Model):
         if x_raw.shape[0] < 2:
             raise ValueError("X1 requires at least 2 training rows.")
 
+        self.output_alpha = float(dataset.get("output_alpha", 1.0))
+        self.output_bias = float(dataset.get("output_bias", 0.0))
+        self.context_meta = dict(dataset.get("context_meta", {}))
+
         tcfg_key = "smoke_training" if smoke else "training"
         tcfg = self.config.get(tcfg_key, self.config.get("training", {}))
         clip = float(tcfg.get("scaler_clip", 10.0))
@@ -303,17 +362,50 @@ class X1CryptoRiskModel(BaseV2Model):
                     "TabPFN backend must not download weights during offline smoke tests. "
                     "Use tiny=True or backend='context_attn' for smoke mode."
                 )
-            append_mask = bool(self.config.get("tabpfn", {}).get("append_missing_mask", True))
+            t_sub_cfg = self.config.get("tabpfn", {})
+            append_mask = bool(t_sub_cfg.get("append_missing_mask", True))
+            pred_chunk = int(t_sub_cfg.get("predict_chunk_size", 128))
+
+            # Optional standalone purged inner-tail linear shrinkage when caller did not pre-calibrate
+            if (
+                not bool(dataset.get("skip_inner_calibration", False))
+                and "output_alpha" not in dataset
+                and x_raw.shape[0] >= 240
+            ):
+                purge_gap = int(self.config.get("purge_gap_trading_days", 20))
+                val_tail = 120
+                n_inner_tr = x_raw.shape[0] - val_tail - purge_gap
+                if n_inner_tr >= 64:
+                    inner_scaler = X1ScalerState.fit(x_raw[:n_inner_tr], m_raw[:n_inner_tr], clip=clip)
+                    x_itr_s = inner_scaler.transform(x_raw[:n_inner_tr], m_raw[:n_inner_tr], keep_nan=True)
+                    x_itr_in = np.concatenate([x_itr_s, m_raw[:n_inner_tr]], axis=1) if append_mask else x_itr_s
+                    inner_est = _instantiate_tabpfn_regressor(self.config, device=resolved_device)
+                    inner_est.fit(x_itr_in, y_raw[:n_inner_tr])
+                    x_iva_s = inner_scaler.transform(x_raw[-val_tail:], m_raw[-val_tail:], keep_nan=True)
+                    x_iva_in = np.concatenate([x_iva_s, m_raw[-val_tail:]], axis=1) if append_mask else x_iva_s
+                    p_iva = _tabpfn_predict_chunked(inner_est, x_iva_in, chunk_size=pred_chunk)
+                    self.output_alpha, self.output_bias = _fit_x1_linear_shrinkage(
+                        p_iva, y_raw[-val_tail:].astype(np.float64)
+                    )
+                    del inner_est
+
             x_scaled = self.scaler.transform(x_raw, m_raw, keep_nan=True)
             x_fit = np.concatenate([x_scaled, m_raw], axis=1) if append_mask else x_scaled
             est = _instantiate_tabpfn_regressor(self.config, device=resolved_device)
             est.fit(x_fit, y_raw)
             self.tabpfn_estimator = est
-            preds = np.asarray(est.predict(x_fit), dtype=np.float64)
+            raw_preds = _tabpfn_predict_chunked(est, x_fit, chunk_size=pred_chunk)
+            preds = float(self.output_bias) + float(self.output_alpha) * raw_preds
             mse = float(np.mean((preds - y_raw.astype(np.float64)) ** 2))
             var = float(np.var(y_raw.astype(np.float64)))
             r2 = float(1.0 - mse / var) if var > 1e-12 else 0.0
-            return {"train_mse": mse, "train_r2": r2, "n_samples": float(x_raw.shape[0])}
+            return {
+                "train_mse": mse,
+                "train_r2": r2,
+                "output_alpha": float(self.output_alpha),
+                "output_bias": float(self.output_bias),
+                "n_samples": float(x_raw.shape[0]),
+            }
 
         # Offline pure-PyTorch context-attention backend
         seed = int(tcfg.get("seed", 42))
@@ -381,10 +473,13 @@ class X1CryptoRiskModel(BaseV2Model):
         if self.backend == "tabpfn":
             if self.tabpfn_estimator is None:
                 raise RuntimeError("TabPFN estimator is not initialized.")
-            append_mask = bool(self.config.get("tabpfn", {}).get("append_missing_mask", True))
+            t_sub_cfg = self.config.get("tabpfn", {})
+            append_mask = bool(t_sub_cfg.get("append_missing_mask", True))
+            pred_chunk = int(t_sub_cfg.get("predict_chunk_size", 128))
             x_scaled = self.scaler.transform(x_raw, m_raw, keep_nan=True)
             x_in = np.concatenate([x_scaled, m_raw], axis=1) if append_mask else x_scaled
-            preds = np.asarray(self.tabpfn_estimator.predict(x_in), dtype=np.float64)
+            preds = _tabpfn_predict_chunked(self.tabpfn_estimator, x_in, chunk_size=pred_chunk)
+            preds = float(self.output_bias) + float(self.output_alpha) * preds
             return np.where(np.isfinite(preds), preds, 0.0)
 
         if self.net is None:
@@ -395,6 +490,7 @@ class X1CryptoRiskModel(BaseV2Model):
         m_t = torch.tensor(m_raw, dtype=torch.float32, device=dev)
         with torch.no_grad():
             out = self.net(x_scaled, m_t, mask_self=False).cpu().numpy().astype(np.float64)
+        out = float(self.output_bias) + float(self.output_alpha) * out
         return np.where(np.isfinite(out), out, 0.0)
 
     def predict(
@@ -459,6 +555,9 @@ class X1CryptoRiskModel(BaseV2Model):
             "scaler": self.scaler.to_dict(),
             "feature_names": self.feature_names,
             "trained_through": self.trained_through.isoformat() if self.trained_through is not None else None,
+            "output_alpha": float(self.output_alpha),
+            "output_bias": float(self.output_bias),
+            "context_meta": dict(self.context_meta),
         }
         if self.backend == "tabpfn":
             from tabpfn import save_fitted_tabpfn_model
@@ -489,6 +588,9 @@ class X1CryptoRiskModel(BaseV2Model):
         obj.feature_names = list(meta.get("feature_names", X1_FEATURE_NAMES))
         tt = meta.get("trained_through")
         obj.trained_through = _to_utc_ts(tt) if tt else None
+        obj.output_alpha = float(meta.get("output_alpha", 1.0))
+        obj.output_bias = float(meta.get("output_bias", 0.0))
+        obj.context_meta = dict(meta.get("context_meta", {}))
 
         if obj.backend == "tabpfn":
             from tabpfn import load_fitted_tabpfn_model
