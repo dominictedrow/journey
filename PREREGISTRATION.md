@@ -20,8 +20,34 @@ Weekly `n_total` from IMF PortWatch (D-002). `capacity` is secondary and reporte
 
 ## Benchmark
 
-The trailing 4-week mean. Not last-value naive. Its measured WAPE is 3.9-7.3% across the
-headline chokepoints (RESEARCH §6), and it uses the telemetry this project forbids itself.
+**The strongest naive baseline for that series and horizon.** Not last-value naive, and not
+the trailing 4-week mean everywhere. Measured WAPE across the headline chokepoints is
+3.9-7.9%, and whichever baseline wins, it uses the telemetry this project forbids itself.
+
+For five of the six headline series that strongest baseline *is* the trailing 4-week mean.
+**Panama is the exception** and it is named here rather than discovered later: the trailing
+52-week mean beats the 4-week mean there at both horizons — 4.8 against 4.9 at h=2 and 4.9
+against 5.6 at h=4 — in the published table and in this repo's reproduction of it alike.
+RESEARCH §6 gives the reason in its own note: Panama weekly counts have almost no
+autocorrelation at 4 weeks, so with nothing to extrapolate the better estimator of the
+level is the one averaged over more weeks, and a 4-week window is largely averaging noise.
+
+This is not a cosmetic correction. Panama is co-primary (D-003, D-015), and clearing the
+4-week mean's 5.6% at h=4 by the equivalence margin below lands at 5.04%, which is still
+worse than the 4.9% a 52-week mean already achieves. Benchmarking Panama on the 4-week mean
+would let a model pass this pre-registration while losing to an average.
+
+The trailing 4-week mean is still computed and reported for every series and horizon, and
+remains the benchmark for Hansen's SPA test over the pool, so the amendment adds a stricter
+bar at Panama without removing any number that was previously promised.
+
+> **Amendment note (D-023), 2026-12-31.** This section was rewritten on the day S01 landed
+> the loader, **before any model was fitted and before any backtest was run** — the repo
+> still contains no model code, and `git log` is the timestamp. It is the amendment this
+> file's own preamble contemplates, made at the only point where it is free: the figures it
+> responds to were published in RESEARCH §6 by the S00 research pass and were not produced
+> by any model of ours. The original wording, "the trailing 4-week mean, not last-value
+> naive", is preserved in this note so the change is legible.
 
 ## Headline comparison
 

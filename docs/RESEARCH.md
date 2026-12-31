@@ -72,7 +72,14 @@ data, but that is port-based, not chokepoint-level; **no chokepoint-level valida
 canal authorities was found** [C for the figure, U for chokepoint accuracy].
 → Weekly `n_total` is the primary target, `capacity` secondary (D-002).
 
-**Known defects:** blackout days 2022-05-12, 2023-02-14, 2024-01-09. Receiver expansion in
+**Known defects:** blackout days 2022-05-12, 2023-02-14, 2024-01-09.
+> **Checked in S01 against the 2026-12-31 snapshot and not reproduced (D-021).** None of
+> the three is defective. Against the centred 29-day median of all-chokepoint totals they
+> run 1.041, 1.010 and 0.890, and Suez reads 67 transits on 2022-05-12 against 60/68/63/75
+> on the days either side. They are kept, not excluded. The days that *are* defective are
+> platform-wide AIS coverage gaps — 11 of them, clustered as **2021-10-11** (14 of 28
+> chokepoints below 60% of their own local median, Luzon Strait at zero), **2024-08-15 to
+> 18** and **2025-12-08 to 11**. Detector: `chokepoint.calendar.coverage_outliers`. Receiver expansion in
 Nov 2021 raised Malacca traffic. Hormuz anomalies flagged 27-28 Apr 2026, and a spike to 39
 transits on 29 Apr against 3-11 on neighbouring days. [C]
 
@@ -198,6 +205,22 @@ separately (D-007).
 
 Weekly means, data before 2023-10-01, forecast origins from early 2021. WAPE %, 2wk / 4wk
 ahead, on counts. Ignores publication lag and revisions, so real-time figures are worse.
+
+> **Reproduced from this repo's own loader in S01.** All 48 cells, at **0.054pp mean
+> absolute error and 0.200pp worst case**, against the 2026-12-31 snapshot
+> (`sha256 8e175da4...`). Test: `tests/test_research_baselines.py`; protocol and tolerances
+> pinned in `tests/baseline_pins.json`.
+>
+> Two things the protocol above did not record, recovered by sweeping for them (D-022):
+> **weeks start on Sunday** — Monday-start leaves 0.28pp mean error with six cells over
+> 0.5pp — and **"early 2021" is 2021-02-01**, giving **136 origins at h=2 and 134 at h=4**.
+> Those origin counts are the denominator for every significance test in S05 (D-016) and
+> are pinned.
+>
+> **Panama's bar is the 52-week mean, not the 4-week mean** (D-023). It is in the table
+> below and was simply not called out: 4.8 against 4.9 at h=2, 4.9 against 5.6 at h=4. The
+> note under the table about Panama's missing autocorrelation is the reason. Panama is
+> co-primary, so `PREREGISTRATION.md` and `CLAUDE.md` were amended before any model was fitted.
 
 | Chokepoint | Last week | 4-wk mean | 52-wk mean | Same week last year |
 |---|---|---|---|---|

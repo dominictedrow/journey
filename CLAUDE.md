@@ -31,8 +31,13 @@ Commit after each working piece, not only at the end.
   enforces it.
 - **Rolling origin, never a random split.** Refit at each origin. A random split on time
   series is leakage.
-- **Beat the right baseline.** The bar is a trailing 4-week mean at 4-8% WAPE
-  (`docs/RESEARCH.md` §6), not a last-value naive. Report the full baseline suite every time.
+- **Beat the right baseline.** The bar is the **strongest naive baseline for that series and
+  horizon** (`docs/RESEARCH.md` §6), never a last-value naive. That is the trailing 4-week
+  mean at 3.9-7.9% WAPE on five of the six headline series, and at **Panama it is the
+  trailing 52-week mean**, which wins at both horizons — 4.9% against 5.6% at h=4 (D-023).
+  Scoring Panama on the 4-week mean would let a model clear the pre-registered margin while
+  losing to an average. Report the full baseline suite every time, and state which baseline
+  was the benchmark.
 - **Score per regime** (RESEARCH §5). A model that looks good only because it learned the
   Red Sea step change has learned nothing useful.
 - **Hormuz after 2026-03-01 is out of headline scoring** (D-007). GPS jamming corrupts the
