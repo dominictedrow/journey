@@ -1,0 +1,36 @@
+{
+  "entries": [
+    {
+      "columns": [
+        "capacity",
+        "capacity_cargo",
+        "capacity_container",
+        "capacity_dry_bulk",
+        "capacity_general_cargo",
+        "capacity_roro",
+        "capacity_tanker",
+        "date",
+        "n_cargo",
+        "n_container",
+        "n_dry_bulk",
+        "n_general_cargo",
+        "n_roro",
+        "n_tanker",
+        "n_total",
+        "portid",
+        "portname"
+      ],
+      "date_max": "2026-12-27",
+      "date_min": "2019-01-01",
+      "fetched_at_utc": "2026-12-31T21:46:07Z",
+      "note": "Sources: Kpler; UN Global Platform; IMF PortWatch (portwatch.imf.org).",
+      "path": "data/snapshots/2026-12-31/portwatch_daily_chokepoints.parquet",
+      "rows": 81704,
+      "schema_version": "1",
+      "sha256": "8e175da41ad8e29b4650423d962557ca9e8a2c40c372e2164946c19bbaaaecf8",
+      "source": "portwatch_daily_chokepoints",
+      "url": "https://services9.arcgis.com/weJ1QsnbMYJlCHdG/arcgis/rest/services/Daily_Chokepoints_Data/FeatureServer/0/query"
+    }
+  ],
+  "schema_version": "1"
+}

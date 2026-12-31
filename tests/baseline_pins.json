@@ -1,0 +1,78 @@
+{
+  "_what_this_is": "Pinned expectations for the RESEARCH section 6 baseline table, with the tolerance each assertion runs at and the reason that tolerance is the number it is. A test that reads its tolerance from here cannot have the tolerance quietly widened to make it pass without the widening showing up in the diff of this file.",
+  "snapshot": {
+    "date": "2026-12-31",
+    "source": "portwatch_daily_chokepoints",
+    "sha256": "8e175da41ad8e29b4650423d962557ca9e8a2c40c372e2164946c19bbaaaecf8",
+    "rows": 81704,
+    "date_min": "2019-01-01",
+    "date_max": "2026-12-27",
+    "_note": "The canonical-frame hash, not a file hash. If this stops matching, PortWatch restated history: that is data, not a bug, so investigate and write a new row rather than editing this one."
+  },
+  "protocol": {
+    "target": "n_total",
+    "aggregation": "mean",
+    "week_starts_on": 6,
+    "train_cutoff": "2023-10-01",
+    "first_origin": "2021-02-01",
+    "horizons": [2, 4],
+    "metric": "WAPE_percent",
+    "_note": "Recovered, not documented. RESEARCH section 6 records only 'weekly means, data before 2023-10-01, forecast origins from early 2021'. A sweep over week anchors and origin starts found this combination reproduces the published table to 0.054pp mean absolute error against 0.28pp for Monday-start weeks (D-022). first_origin 2021-02-01 beat 2021-01-01 and 2021-03-01 on the same measure."
+  },
+  "tolerances": {
+    "per_cell_pp": 0.3,
+    "_per_cell_pp_why": "The worst of the 48 cells deviates by 0.200pp (Suez seasonal-naive at h=2). 0.3pp is 1.5x that, which absorbs rounding in the published table, since it is quoted to one decimal, plus small PortWatch restatements, while still failing on any real pipeline break: the smallest published figure is 3.9 and a 0.3pp error on it is under 8 percent relative.",
+    "mean_absolute_pp": 0.1,
+    "_mean_absolute_pp_why": "The observed mean absolute deviation across all 48 cells is 0.0537pp. This aggregate bound is the stronger of the two assertions and is what actually guards the pipeline: a change that shifted every cell by a tenth of a point would pass the per-cell bound and fail this one."
+  },
+  "published_table": {
+    "_source": "docs/RESEARCH.md section 6, computed by the S00 research pass. Values are WAPE percent as [2 week, 4 week].",
+    "chokepoint1": {
+      "name": "Suez Canal",
+      "last": [5.6, 5.8],
+      "mean4": [4.5, 5.0],
+      "mean52": [7.4, 7.8],
+      "snaive": [13.3, 13.4]
+    },
+    "chokepoint2": {
+      "name": "Panama Canal",
+      "last": [5.0, 6.1],
+      "mean4": [4.9, 5.6],
+      "mean52": [4.8, 4.9],
+      "snaive": [7.3, 7.3]
+    },
+    "chokepoint4": {
+      "name": "Bab el-Mandeb Strait",
+      "last": [5.3, 5.2],
+      "mean4": [4.2, 4.6],
+      "mean52": [6.7, 7.0],
+      "snaive": [11.5, 11.6]
+    },
+    "chokepoint5": {
+      "name": "Strait of Malacca",
+      "last": [4.4, 5.0],
+      "mean4": [3.9, 4.5],
+      "mean52": [8.6, 9.2],
+      "snaive": [13.8, 13.9]
+    },
+    "chokepoint6": {
+      "name": "Strait of Hormuz",
+      "last": [8.0, 9.2],
+      "mean4": [7.3, 7.9],
+      "mean52": [10.2, 10.4],
+      "snaive": [11.9, 11.8]
+    },
+    "chokepoint7": {
+      "name": "Cape of Good Hope",
+      "last": [8.1, 8.7],
+      "mean4": [6.7, 7.4],
+      "mean52": [9.1, 9.3],
+      "snaive": [12.3, 12.2]
+    }
+  },
+  "origin_counts": {
+    "horizon_2": 136,
+    "horizon_4": 134,
+    "_why_it_is_pinned": "The origin count is the denominator for every significance test in S05, and a silent change to it would change every p-value while leaving the WAPE figures looking plausible. D-016 requires it to appear in every results table; pinning it here makes a change to it a test failure rather than a footnote."
+  }
+}

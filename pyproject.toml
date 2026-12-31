@@ -14,6 +14,7 @@ dependencies = [
     "streamlit==1.69.0",
     # Project-specific. No torch: everything here is tabular.
     "httpx",
+    "pooch>=1.8",
     "scikit-learn",
     "scipy>=1.16",
     "statsmodels>=0.15",
@@ -23,7 +24,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-xdist", "ruff"]
+dev = ["pytest", "pytest-xdist", "ruff", "respx", "pytest-recording"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
