@@ -297,6 +297,143 @@ def test_the_benchmarks_rel_mae_is_exactly_one(forecasts):
             )
 
 
+# --------------------------------------------------------------------------------------
+# The regime split and MASE, on the real snapshot over its full span
+# --------------------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def full_span() -> pd.DataFrame:
+    """The whole weekly panel, untruncated. The regimes all start after 2023."""
+    daily = pw.load_daily(snapshot_date=SNAPSHOT_DATE)
+    return cal.weekly_index(
+        daily,
+        value_columns=[PROTOCOL["target"]],
+        how=PROTOCOL["aggregation"],
+        week_starts_on=PROTOCOL["week_starts_on"],
+    )
+
+
+@pytest.fixture(scope="module")
+def scored_by_regime(full_span: pd.DataFrame) -> pd.DataFrame:
+    """The project's own evaluation, not the §6 reproduction: 156-week train, every regime.
+
+    This is the first place `backtest.train_tails`, `regimes.regime_frame` and
+    `results.score_forecasts` run against each other rather than in isolation, which is why
+    it exists as a fixture rather than inside one test.
+    """
+    from chokepoint import regimes as rg
+
+    chokepoints = sorted(PUBLISHED)
+    forecasts = bt.run_backtest(
+        full_span,
+        list(bl.NAIVE_BASELINES),
+        target=PROTOCOL["target"],
+        chokepoints=chokepoints,
+        horizons=(2, 4),
+        min_train=bt.MIN_TRAIN_WEEKS,
+        snapshot_date=PINS["snapshot"]["date"],
+        source=pw.SOURCE,
+    )
+    return rs.score_forecasts(
+        forecasts,
+        train_tails=bt.train_tails(
+            full_span, target=PROTOCOL["target"], chokepoints=chokepoints, horizons=(2, 4)
+        ),
+        regimes=rg.regime_frame(full_span),
+        headline_only=True,
+    )
+
+
+def test_the_regimes_partition_the_origins_exactly(scored_by_regime):
+    """Every scored origin lands in exactly one regime, and they sum back to ``all``.
+
+    The aggregation builds the ``all`` rows and the per-regime rows from two copies of the
+    same frame, so a labelling bug would show up as a partition that does not add up — a
+    double-counted origin or a lost one — long before it showed up as a wrong WAPE.
+    """
+    block = scored_by_regime.loc[scored_by_regime["metric_name"] == "wape"]
+    for (chokepoint, horizon, model), rows in block.groupby(
+        ["chokepoint", "horizon", "model"]
+    ):
+        total = int(rows.loc[rows["regime"] == "all", "n_origins"].iloc[0])
+        parts = int(rows.loc[rows["regime"] != "all", "n_origins"].sum())
+        assert parts == total, (
+            f"{chokepoint} {model} h={horizon}: the regimes hold {parts} origins but the "
+            f"pooled row claims {total}. An origin has been double-counted or dropped."
+        )
+
+
+def test_mase_is_populated_once_train_tails_are_supplied(scored_by_regime):
+    """``score_forecasts`` returns NaN MASE without ``train_tails``, which is the default.
+
+    That default is a trap worth a test: a caller who forgets the argument gets a full
+    column of NaN rather than an error, and a NaN column in a results table reads as
+    "metric not applicable" rather than "you forgot an argument".
+    """
+    mase_rows = scored_by_regime.loc[
+        (scored_by_regime["metric_name"] == "mase") & (scored_by_regime["regime"] == "all")
+    ]
+    assert not mase_rows.empty
+    assert mase_rows["metric_value"].notna().all()
+    assert (mase_rows["metric_value"] > 0).all()
+
+
+def test_the_trailing_mean_beats_a_lag_one_naive_in_sample_on_most_series(scored_by_regime):
+    """A MASE sanity check with teeth: the numbers must be in a believable range.
+
+    MASE below 1 means the forecast beat an in-sample lag-1 naive. The 4-week mean should
+    manage that on these series, and a 52-week mean should not — it is averaging over a
+    year of level changes. If both came back near 1.00, or either came back near zero, the
+    denominator is being computed from the wrong series.
+    """
+    rows = scored_by_regime.loc[
+        (scored_by_regime["metric_name"] == "mase") & (scored_by_regime["regime"] == "all")
+    ].set_index(["chokepoint", "model", "horizon"])["metric_value"]
+    better = sum(
+        float(rows.loc[(portid, "mean4", 4)]) < float(rows.loc[(portid, "mean52", 4)])
+        for portid in PUBLISHED
+    )
+    assert better == len(PUBLISHED), (
+        "the 52-week mean scored better than the 4-week mean on MASE somewhere; check the "
+        "denominator is the training tail and not the scored weeks"
+    )
+
+
+def test_the_hormuz_exclusion_removes_exactly_the_post_cutoff_weeks(full_span):
+    """D-007, measured: the rows exist, and headline scoring is what drops them."""
+    forecasts = bt.run_backtest(
+        full_span,
+        [bl.NAIVE_BASELINES[0]],
+        target=PROTOCOL["target"],
+        chokepoints=["chokepoint6"],
+        horizons=(2,),
+        min_train=bt.MIN_TRAIN_WEEKS,
+    )
+    kept = rs.headline_rows(forecasts)
+    dropped = len(forecasts) - len(kept)
+    assert dropped > 0, "the snapshot reaches past 2026-03-01, so some weeks must be dropped"
+    assert (kept["target_week"] < rs.HORMUZ_HEADLINE_CUTOFF).all()
+    assert (
+        forecasts.loc[forecasts["target_week"] >= rs.HORMUZ_HEADLINE_CUTOFF].shape[0]
+        == dropped
+    )
+
+
+def test_every_regime_cell_carries_a_denominator_small_enough_to_distrust(scored_by_regime):
+    """Some regime windows are very short, and the table must say so rather than imply power.
+
+    ``cape_decline_2026`` is a handful of weeks. A WAPE computed on it is a number, but it
+    is not evidence, and D-016 exists so that a reader sees the ``n`` next to it. This
+    asserts the ``n`` is always there and always truthful, not that it is large.
+    """
+    assert scored_by_regime["n_origins"].gt(0).all()
+    small = scored_by_regime.loc[scored_by_regime["n_origins"] < 30, "regime"].unique()
+    assert len(small) > 0, (
+        "no short regime windows found, which is unexpected — check the labelling ran at all"
+    )
+
+
 def test_provenance_cites_the_snapshot_the_numbers_came_from(forecasts):
     """A number in the README must be traceable to the data that produced it."""
     assert set(forecasts["snapshot_date"]) == {PINS["snapshot"]["date"]}

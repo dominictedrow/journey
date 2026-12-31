@@ -10,16 +10,26 @@ predictor. The honest answer may be no, and that is a publishable result.
 
 ---
 
-## CURRENT CHECKPOINT: v0.3 / 2026-12-31 (S01, the loader works)
+## CURRENT CHECKPOINT: v0.4 / 2026-12-31 (S02, the harness scores the bar)
 
 | | |
 |---|---|
-| **Done** | PortWatch loader, canonical hashing, dated snapshots, committed manifest, weekly calendar. **The §6 baseline bar is reproduced from our own code to 0.054pp** |
-| **App state** | `fetch.py`, `portwatch.py`, `calendar.py`. No models, no harness, no metrics — all S02 |
-| **Tests** | 93 fast in 1.95s, 2 network. `ruff` clean, `pip check` clean |
+| **Done** | Leakage guard, rolling-origin harness, frozen result schemas, regime windows, six baselines, WAPE/MASE/RelMAE. **The §6 bar reproduces through the production path at 0.0537pp mean / 0.200pp worst, and the harness agrees with S01's hand walk to 1e-6pp** |
+| **App state** | `fetch.py`, `portwatch.py`, `calendar.py`, `backtest.py`, `results.py`, `regimes.py`, `baselines.py`, `metrics.py`. No covariates yet — all S03 |
+| **Tests** | 213 fast in 4.8s, 63 slow in 21s, 2 network. `ruff` clean, `pip check` clean |
 | **Data** | Snapshot `2026-12-31`, 81,704 rows, 2019-01-01 → 2026-12-27, `sha256 8e175da4…` |
-| **Last handoff** | [S01](docs/handoffs/2026-12-31_s01_portwatch_loader.md) |
+| **Last handoff** | [S02](docs/handoffs/2026-12-31_s02_harness_baselines_metrics.md) |
 | **Windows box** | Not needed before S10, which is gated and may never run |
+
+### The bar is not one bar — it degrades inside the events
+S02 scored the baselines per regime for the first time. Trailing 4-week mean WAPE at h=4:
+Suez 4.25 in baseline weeks against **7.99** inside the Red Sea diversion; Bab el-Mandeb 4.09
+against **10.49**; Panama 5.00 against **11.15** in the acute drought; Cape 7.94 against
+**16.16** in the 2026 decline. So the pooled 3.9-7.9% bar is partly an average over periods
+where persistence is easy, and the weeks exogenous data could plausibly help are the weeks the
+naive baseline is at 10-16%. The headroom inside an event is larger than the pooled bar
+suggests **and** those windows are small — n=8 at Cape, n=22 at the 2026 blockade — so nothing
+there will be significant alone. Both halves go in the write-up.
 
 ### The bar to beat — restated in S01, and it moved
 The bar is the **strongest naive baseline per series and horizon**, which is the trailing
@@ -41,16 +51,22 @@ Panama row is binding on S02 and S05.
 **136 forecast origins at h=2, 134 at h=4** — that is the denominator for every test in S05.
 
 ### Next exact task
-Start **S02**. Write `tests/test_backtest.py` **first**: the leakage guard that fails when a
-feature's availability date is later than the forecast origin (D-006). Then
-`src/chokepoint/results.py` — freeze the row schema before any builder starts — then
-`src/chokepoint/backtest.py`. Only then spawn the two builders for `baselines.py` and
-`metrics.py`. Nothing parallel touches the harness.
+Start **S03**, the covariate fetchers. Write `tests/test_features.py` **first**: the
+builder-facing contract that a feature frame is `(week_start, feature, value, available_at)` and
+that every covariate's `available_at` is its **publication date, shifted at construction time**
+(D-006). Then freeze a `features.py` assembly interface before spawning the 5-6 fetcher builders
+`docs/PLAN.md` names. The guard they must satisfy already exists and already fails correctly, so
+wire each fetcher through a one-origin `run_backtest` smoke test rather than trusting its own
+unit tests. Read `docs/RESEARCH.md` §11 before re-researching any source, and §11.4 for the
+contamination list — D-019 means a canal authority's own transit table is the target wearing a
+different hat, not a feature.
 
 ### Open questions for Dom
 - Project name is still provisional.
-- The idea scout is **built but not running**, and has never ticked. One `launchctl bootstrap`,
-  in the comment at the top of `scripts/com.chokepoint.scout.plist`.
+- The idea scout is **built but not running**, and has never ticked — two sessions on now. One
+  `launchctl bootstrap`, in the comment at the top of `scripts/com.chokepoint.scout.plist`.
+- `CLAUDE.md` and `docs/PLAN.md` disagreed over who owns `metrics.py`; S02 split it along the
+  real seam (D-024) rather than picking a winner. Worth a read before S03 hands out scope.
 - `connect-chrome` was blocked by auto mode during research, so MARAD advisories, UKMTO
   incidents and the SCA statistics endpoint are still unverified (RESEARCH §12).
 - Heavy PortWatch pulls may need an email to `copyright@imf.org`; see RESEARCH §1 and §9.1. One
@@ -60,7 +76,7 @@ feature's availability date is later than the forecast origin (D-006). Then
 
 ## Session map
 - [x] S01 PortWatch loader, snapshots, manifest, reproduce the naive baselines
-- [ ] S02 Baseline suite, rolling-origin harness, results schema
+- [x] S02 Baseline suite, rolling-origin harness, results schema
 - [ ] S03 Covariate fetchers (5-6 builders)
 - [ ] S04 Announcement parsers: ACP advisories and SCA circulars
 - [ ] S05 Panama models, oracle and placebos
@@ -71,6 +87,9 @@ feature's availability date is later than the forecast origin (D-006). Then
 - [ ] S10 GPU arm — gated, optional, needs a new decision row
 
 ## Prior checkpoints
+- **v0.3 / 2026-12-31 (S01, the loader works).** PortWatch loader, canonical hashing, dated
+  snapshots, committed manifest, weekly calendar; the §6 bar reproduced by hand to 0.054pp.
+  Handoff: [S01](docs/handoffs/2026-12-31_s01_portwatch_loader.md).
 - **v0.2 / 2026-12-31 (S00b, expanded plan).** Four research passes, ten-session plan, fleet
   model, pre-registration committed, idea scout built. Handoff:
   [S00b](docs/handoffs/2026-12-31_s00b_expanded_plan.md).
