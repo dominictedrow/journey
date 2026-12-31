@@ -49,6 +49,7 @@ __all__ = [
     "WEEK_START_MONDAY",
     "WEEK_START_SUNDAY",
     "coverage_outliers",
+    "week_start_of",
     "weekly_index",
 ]
 
@@ -93,6 +94,33 @@ DOCUMENTED_DEFECT_DAYS: dict[date, str] = {
 OUTLIER_RATIO = 0.6
 OUTLIER_MIN_CHOKEPOINTS = 6
 _MEDIAN_WINDOW = 29
+
+
+def week_start_of(
+    stamps: pd.Series | pd.DatetimeIndex,
+    *,
+    week_starts_on: int = WEEK_STARTS_ON,
+) -> pd.Series | pd.DatetimeIndex:
+    """The first day of the week each stamp belongs to, Sunday-anchored by default.
+
+    Public because it is the **one** place the project's week anchor is implemented
+    (D-022). The target panel, the regime windows and every S03 covariate have to agree
+    on which Sunday a Wednesday belongs to, and six modules each reaching for pandas'
+    ``freq="W"`` — which is Sunday-*ending*, not Sunday-starting — would not agree.
+
+    Arithmetic rather than resampling, so a series with gaps in it still lands in the
+    right bucket and the anchor stays an argument rather than a frequency alias.
+    """
+    if week_starts_on not in range(7):
+        raise ValueError(
+            f"week_starts_on must be 0 (Monday) to 6 (Sunday), not {week_starts_on!r}"
+        )
+    if isinstance(stamps, pd.DatetimeIndex):
+        offset = (stamps.day_of_week - week_starts_on) % 7
+        return (stamps - pd.to_timedelta(offset, unit="D")).normalize()
+    moments = pd.to_datetime(stamps)
+    offset = (moments.dt.day_of_week - week_starts_on) % 7
+    return (moments - pd.to_timedelta(offset, unit="D")).dt.normalize()
 
 
 def coverage_outliers(
@@ -207,12 +235,10 @@ def weekly_index(
     frame["_excluded"] = frame["date"].isin(excluded)
     kept = frame.loc[~frame["_excluded"]].copy()
 
-    # The first day of the week each date belongs to. Computed arithmetically rather than
-    # by resampling so that a group with a gap in it still lands in the right bucket, and
-    # so that the week start is a parameter rather than a pandas frequency alias.
+    # The first day of the week each date belongs to, from the one implementation of the
+    # project's week anchor.
     def _week_start(stamps: pd.Series) -> pd.Series:
-        offset = (stamps.dt.day_of_week - week_starts_on) % 7
-        return stamps - pd.to_timedelta(offset, unit="D")
+        return week_start_of(stamps, week_starts_on=week_starts_on)
 
     kept["week_start"] = _week_start(kept["date"])
 
