@@ -39,7 +39,9 @@ __all__ = [
     "VALIDATION_COLUMNS",
     "ValidationError",
     "acp_monthly_from_fytd",
+    "acp_operations_summary_urls",
     "compare_to_portwatch",
+    "parse_acp_operations_summary",
     "parse_turkish_straits_xls",
     "summarise",
     "turkish_straits_file_urls",
@@ -492,6 +494,90 @@ def acp_monthly_from_fytd(fytd: pd.DataFrame) -> pd.DataFrame:
             }
         )
     return _validation_frame(rows)
+
+
+_OPS_LINK = re.compile(r"mont?h?ly-canal-operations-summary|canal-operations-summary", re.IGNORECASE)
+_OPS_SUBJECT = re.compile(
+    r"Operations\s+Summary\s*[\u2013\u2014\-:]*\s*([A-Za-z]+)\s*,?\s*(\d{4})", re.IGNORECASE)
+_OPS_TOTAL = re.compile(r"Total:\s*([\d,]+)\s+([\d.]+)\s+100")
+_OPS_CLASS_ROW = re.compile(
+    r"(?:less than 91\W beam|to under 107\W beam|107\W beam and over\))\s+([\d,]+)\s+[\d.]+\s+[\d.]+",
+    re.IGNORECASE)
+#: The daily-average check confirms the month: a 30- vs 31-day mix-up moves it by 3.3%.
+#: 1% absorbs the ACP's own one-decimal printing from 2024 and the ~0.3% by which its
+#: printed average disagrees with its own total in June and July 2024.
+_OPS_DAILY_TOLERANCE = 0.01
+_OPS_ADVISORY = re.compile(r"Advisory\s+to\s+Shipping\s+No\.?\s*(A-\d+-\d{4})", re.IGNORECASE)
+#: Misspellings seen in the ACP's own subject lines and file names.
+_MONTH_ALIASES = {"JUNY": "JUNE", "FEBURARY": "FEBRUARY"}
+
+
+def acp_operations_summary_urls(index_html: str, *, base_url: str) -> list[str]:
+    """Monthly Canal Operations Summary PDF links on the ACP advisory index, in page order.
+
+    Harvested from the page, never guessed: the file names are irregular ("Montly",
+    "Juny", "ADV-46-26-Canal-Operations-Summary"). Advisories whose name merely mentions
+    operations (e.g. mooring operations) are not summaries and do not match.
+    """
+    collector = _LinkCollector()
+    collector.feed(index_html)
+    urls: list[str] = []
+    for href in collector.hrefs:
+        absolute = urljoin(base_url, href)
+        path = urlsplit(absolute).path
+        if path.lower().endswith(".pdf") and _OPS_LINK.search(path) and absolute not in urls:
+            urls.append(absolute)
+    return urls
+
+
+def parse_acp_operations_summary(text: str, *, note: str = "") -> pd.DataFrame:
+    """One Monthly Canal Operations Summary's text -> one :data:`VALIDATION_COLUMNS` row.
+
+    ``transits`` is the month's **total oceangoing transits**, all three beam classes. The
+    month comes from the subject line. Two checks against the document itself: the three
+    beam-class rows must sum exactly to the total (the row was read right), and total /
+    days-in-month must match the printed daily average within 1% (the month was read
+    right; see ``_OPS_DAILY_TOLERANCE``). A document failing either is refused, not
+    guessed at. ``chokepoint = "chokepoint2"``,
+    ``source = "acp_operations_summary"``.
+    """
+    subject = _OPS_SUBJECT.search(text)
+    if not subject:
+        raise ValidationError(f"{note}: no 'Operations Summary <Month> <Year>' subject")
+    month_name = _norm(subject.group(1))
+    month_name = _MONTH_ALIASES.get(month_name, month_name)
+    month = _month_of(month_name)
+    if month is None:
+        raise ValidationError(f"{note}: unreadable month {subject.group(1)!r}")
+    start = pd.Timestamp(int(subject.group(2)), month, 1)
+    end = start + pd.offsets.MonthEnd(0)
+    total = _OPS_TOTAL.search(text)
+    if not total:
+        raise ValidationError(f"{note}: no oceangoing 'Total:' row")
+    transits = float(total.group(1).replace(",", ""))
+    daily = float(total.group(2))
+    block = text[text.find("Oceangoing Transits:"):total.start()]
+    classes = [float(c.replace(",", "")) for c in _OPS_CLASS_ROW.findall(block)]
+    if len(classes) != 3 or sum(classes) != transits:
+        raise ValidationError(
+            f"{note}: beam-class rows {classes} do not sum to the total {transits:.0f}")
+    days = (end - start).days + 1
+    if abs(transits / (days * daily) - 1) > _OPS_DAILY_TOLERANCE:
+        raise ValidationError(
+            f"{note}: total {transits:.0f} over {days} days is {transits / days:.2f}/day, "
+            f"but the document says {daily}/day; wrong month or a misread row"
+        )
+    advisory = _OPS_ADVISORY.search(text)
+    label = advisory.group(1) if advisory else "advisory number unread"
+    return _validation_frame([{
+        "chokepoint": PANAMA,
+        "period_start": start,
+        "period_end": end,
+        "source": "acp_operations_summary",
+        "transits": transits,
+        "published_at": pd.NaT,
+        "note": f"{label}; {note}".rstrip("; "),
+    }])
 
 
 def compare_to_portwatch(validation: pd.DataFrame, daily: pd.DataFrame) -> pd.DataFrame:

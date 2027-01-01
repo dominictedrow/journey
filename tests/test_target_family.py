@@ -437,3 +437,70 @@ def test_d019_guard_pattern_catches_the_forms():
                  "from ..validation.target_family import summarise",
                  "from .. import validation"):
         assert _IMPORT.search(line), line
+
+
+# ------------------------------------------------------- ACP Monthly Canal Operations Summary
+# Synthetic text in the layout pypdf extracts from the real summaries, with made-up numbers
+# (the ACP's reuse terms are unverified, so no real document is committed).
+
+def _ops_text(month="March 2025", rows=(150, 500, 280), total=None, daily=None, days=31,
+              advisory="A-09-2025", dash=" \u2013 "):
+    total = sum(rows) if total is None else total
+    daily = round(total / days, 2) if daily is None else daily
+    return (
+        f"Panama Canal Authority\nAdvisory To Shipping No. {advisory}\n"
+        f"SUBJECT : All Shipping Agents Monthly\nCanal Operations Summary{dash}{month}\n"
+        "2. Traffic Statistics:\nDaily Average High Low\nOceangoing Transits 30.0 35 25\n"
+        "Oceangoing Transits: Total Daily Average Percentage\n"
+        f"Vessels of less than 91\u2019 beam {rows[0]:,} 5.00 16.0\n"
+        f"Vessels 91\u2019 beam to under 107\u2019 beam {rows[1]:,} 16.00 53.0\n"
+        f"Neopanamax Vessels (107\u2019 beam and over) {rows[2]:,} 9.00 31.0\n"
+        f"Total: {total:,} {daily} 100\n"
+        "Booking Slots: Available Used Percentage\n"
+        "Neopanamax (vessels of 107\u2019 beam and over) 186* 197*1 105.91\n"
+    )
+
+
+def test_acp_summary_parses_month_total_and_advisory():
+    row = tf.parse_acp_operations_summary(_ops_text(), note="x.pdf").iloc[0]
+    assert row["period_start"] == pd.Timestamp("2025-03-01")
+    assert row["period_end"] == pd.Timestamp("2025-03-31")
+    assert row["transits"] == 930.0 and row["source"] == "acp_operations_summary"
+    assert row["chokepoint"] == tf.PANAMA and row["note"].startswith("A-09-2025")
+
+
+def test_acp_summary_reads_thousands_one_decimal_averages_and_acp_misspellings():
+    row = tf.parse_acp_operations_summary(
+        _ops_text(month="Juny 2023", rows=(200, 600, 250), daily=35.0, days=30), note="j")
+    assert row.iloc[0]["period_start"] == pd.Timestamp("2023-06-01")
+    assert row.iloc[0]["transits"] == 1050.0
+
+
+def test_acp_summary_refuses_a_wrong_month_length():
+    # 930 transits at 30.0/day is a 31-day month; a subject saying June (30 days) is wrong.
+    with pytest.raises(tf.ValidationError, match="wrong month"):
+        tf.parse_acp_operations_summary(_ops_text(month="June 2025", daily=30.0), note="w")
+
+
+def test_acp_summary_refuses_rows_that_do_not_sum_to_the_total():
+    with pytest.raises(tf.ValidationError, match="do not sum"):
+        tf.parse_acp_operations_summary(_ops_text(total=931), note="s")
+
+
+def test_acp_summary_links_are_harvested_not_guessed():
+    html = (
+        '<a href="/wp-content/uploads/2023/01/ADV21-2023-Montly-Canal-Operations-Summary'
+        '-April-2023.pdf">a</a>'
+        '<a href="https://pancanal.com/wp-content/uploads/2026/12/ADV-46-26-Canal-Operations'
+        '-Summary-November-2026.pdf">b</a>'
+        '<a href="/wp-content/uploads/2025/01/ADV-02-2025-Additional-resources-during-mooring'
+        '-operations.pdf">c</a>'
+        '<a href="/en/monthly-canal-operations-summary/">not a pdf</a>'
+    )
+    urls = tf.acp_operations_summary_urls(html, base_url="https://pancanal.com/en/x/")
+    assert urls == [
+        ("https://pancanal.com/wp-content/uploads/2023/01/ADV21-2023-Montly-Canal-Operations"
+         "-Summary-April-2023.pdf"),
+        ("https://pancanal.com/wp-content/uploads/2026/12/ADV-46-26-Canal-Operations-Summary"
+         "-November-2026.pdf"),
+    ]

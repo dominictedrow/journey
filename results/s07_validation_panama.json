@@ -1,0 +1,464 @@
+{
+  "what": "PortWatch n_total (chokepoint2, Panama) summed over each calendar month vs the ACP's total oceangoing transits for the month",
+  "rule": "validation series only, never a feature (D-019)",
+  "index_cache": "index_2027-01-01.html",
+  "n_links": 55,
+  "portwatch_snapshot": "2026-12-31",
+  "parse_check": "month total / days must equal the document's printed daily average",
+  "dedup_rule": "one value per month; a later advisory supersedes an earlier one",
+  "duplicate_months": [],
+  "gap_months": [
+    "2024-02",
+    "2025-05",
+    "2025-10",
+    "2026-02"
+  ],
+  "files": [
+    {
+      "order": 0,
+      "url": "https://pancanal.com/wp-content/uploads/2026/12/ADV-46-26-Canal-Operations-Summary-November-2026.pdf",
+      "file": "ADV-46-26-Canal-Operations-Summary-November-2026.pdf",
+      "status": "parsed",
+      "month": "2026-11-01"
+    },
+    {
+      "order": 1,
+      "url": "https://pancanal.com/wp-content/uploads/2026/04/ADV-41-2026-Monthly-Canal-Operations-Summary-November-2026.pdf",
+      "file": "ADV-41-2026-Monthly-Canal-Operations-Summary-November-2026.pdf",
+      "status": "parsed",
+      "month": "2026-10-01"
+    },
+    {
+      "order": 2,
+      "url": "https://pancanal.com/wp-content/uploads/2026/10/ADV-38-2026-Monthly-Canal-Operations-Summary-September-2026.pdf",
+      "file": "ADV-38-2026-Monthly-Canal-Operations-Summary-September-2026.pdf",
+      "status": "parsed",
+      "month": "2026-09-01"
+    },
+    {
+      "order": 3,
+      "url": "https://pancanal.com/wp-content/uploads/2026/09/adv-34-2026-monthly-canal-operations-summary-august-2026.pdf",
+      "file": "adv-34-2026-monthly-canal-operations-summary-august-2026.pdf",
+      "status": "parsed",
+      "month": "2026-08-01"
+    },
+    {
+      "order": 4,
+      "url": "https://pancanal.com/wp-content/uploads/2026/08/ADV-26-2026-Monthly-Canal-Operations-Summary-July-2026.pdf",
+      "file": "ADV-26-2026-Monthly-Canal-Operations-Summary-July-2026.pdf",
+      "status": "parsed",
+      "month": "2026-07-01"
+    },
+    {
+      "order": 5,
+      "url": "https://pancanal.com/wp-content/uploads/2026/07/ADV-23-2026-Monthly-Canal-Operations-Summary-June-2026.pdf",
+      "file": "ADV-23-2026-Monthly-Canal-Operations-Summary-June-2026.pdf",
+      "status": "parsed",
+      "month": "2026-06-01"
+    },
+    {
+      "order": 6,
+      "url": "https://pancanal.com/wp-content/uploads/2026/06/ADV-19-2026-Monthly-Canal-Operations-Summary-May-2026.pdf",
+      "file": "ADV-19-2026-Monthly-Canal-Operations-Summary-May-2026.pdf",
+      "status": "parsed",
+      "month": "2026-05-01"
+    },
+    {
+      "order": 7,
+      "url": "https://pancanal.com/wp-content/uploads/2026/04/ADV-14-2026-Monthly-Canal-Operations-Summary-April-2026-.pdf",
+      "file": "ADV-14-2026-Monthly-Canal-Operations-Summary-April-2026-.pdf",
+      "status": "parsed",
+      "month": "2026-04-01"
+    },
+    {
+      "order": 8,
+      "url": "https://pancanal.com/wp-content/uploads/2026/04/ADV-09-2026-Monthly-Canal-Operations-Summary-March-2026.pdf",
+      "file": "ADV-09-2026-Monthly-Canal-Operations-Summary-March-2026.pdf",
+      "status": "parsed",
+      "month": "2026-03-01"
+    },
+    {
+      "order": 9,
+      "url": "https://pancanal.com/wp-content/uploads/2026/02/ADV-03-2026-Monthly-Canal-Operations-Summary-January-2026.pdf",
+      "file": "ADV-03-2026-Monthly-Canal-Operations-Summary-January-2026.pdf",
+      "status": "parsed",
+      "month": "2026-01-01"
+    },
+    {
+      "order": 10,
+      "url": "https://pancanal.com/wp-content/uploads/2026/01/ADV-01-2026-Monthly-Canal-Operations-Summary-December-2025.pdf",
+      "file": "ADV-01-2026-Monthly-Canal-Operations-Summary-December-2025.pdf",
+      "status": "parsed",
+      "month": "2025-12-01"
+    },
+    {
+      "order": 11,
+      "url": "https://pancanal.com/wp-content/uploads/2025/12/ADV-36-2025-Monthly-Canal-Operations-Summary-November-2025.pdf",
+      "file": "ADV-36-2025-Monthly-Canal-Operations-Summary-November-2025.pdf",
+      "status": "parsed",
+      "month": "2025-11-01"
+    },
+    {
+      "order": 12,
+      "url": "https://pancanal.com/wp-content/uploads/2025/01/ADV-30-2025-Monthly-Canal-Operations-Summary-September-2025.pdf",
+      "file": "ADV-30-2025-Monthly-Canal-Operations-Summary-September-2025.pdf",
+      "status": "parsed",
+      "month": "2025-09-01"
+    },
+    {
+      "order": 13,
+      "url": "https://pancanal.com/wp-content/uploads/2025/01/ADV-26-2025-Monthly-Canal-Operations-Summary-August-2025.pdf",
+      "file": "ADV-26-2025-Monthly-Canal-Operations-Summary-August-2025.pdf",
+      "status": "parsed",
+      "month": "2025-08-01"
+    },
+    {
+      "order": 14,
+      "url": "https://pancanal.com/wp-content/uploads/2025/01/ADV-24-2025-Monthly-Canal-Operations-Summary-July-2025.pdf",
+      "file": "ADV-24-2025-Monthly-Canal-Operations-Summary-July-2025.pdf",
+      "status": "parsed",
+      "month": "2025-07-01"
+    },
+    {
+      "order": 15,
+      "url": "https://pancanal.com/wp-content/uploads/2025/01/ADV-21-2025-Monthly-Canal-Operations-Summary-June-2025.pdf",
+      "file": "ADV-21-2025-Monthly-Canal-Operations-Summary-June-2025.pdf",
+      "status": "parsed",
+      "month": "2025-06-01"
+    },
+    {
+      "order": 16,
+      "url": "https://pancanal.com/wp-content/uploads/2025/01/ADV-18-2025-Monthly-Canal-Operations-Summary-May-2025-1.pdf",
+      "file": "ADV-18-2025-Monthly-Canal-Operations-Summary-May-2025-1.pdf",
+      "status": "refused: ADV-18-2025-Monthly-Canal-Operations-Summary-May-2025-1.pdf: beam-class rows [160.0, 541.0, 273.0] do not sum to the total 973"
+    },
+    {
+      "order": 17,
+      "url": "https://pancanal.com/wp-content/uploads/2025/01/ADV-11-2025-Monthly-Canal-Operations-Summary-April-2025-.pdf",
+      "file": "ADV-11-2025-Monthly-Canal-Operations-Summary-April-2025-.pdf",
+      "status": "parsed",
+      "month": "2025-04-01"
+    },
+    {
+      "order": 18,
+      "url": "https://pancanal.com/wp-content/uploads/2025/01/ADV-08-2025-Monthly-Canal-Operations-Summary-March.pdf",
+      "file": "ADV-08-2025-Monthly-Canal-Operations-Summary-March.pdf",
+      "status": "parsed",
+      "month": "2025-03-01"
+    },
+    {
+      "order": 19,
+      "url": "https://pancanal.com/wp-content/uploads/2025/03/ADV-05-2025-Monthly-Canal-Operations-Summary-Feburary-2025.pdf",
+      "file": "ADV-05-2025-Monthly-Canal-Operations-Summary-Feburary-2025.pdf",
+      "status": "parsed",
+      "month": "2025-02-01"
+    },
+    {
+      "order": 20,
+      "url": "https://pancanal.com/wp-content/uploads/2025/01/ADV-04-2025-Monthly-Canal-Operations-Summary-January-2025.pdf",
+      "file": "ADV-04-2025-Monthly-Canal-Operations-Summary-January-2025.pdf",
+      "status": "parsed",
+      "month": "2025-01-01"
+    },
+    {
+      "order": 21,
+      "url": "https://pancanal.com/wp-content/uploads/2025/01/ADV01-2025-Monthly-Canal-Operations-Summary-December-2024.pdf",
+      "file": "ADV01-2025-Monthly-Canal-Operations-Summary-December-2024.pdf",
+      "status": "parsed",
+      "month": "2024-12-01"
+    },
+    {
+      "order": 22,
+      "url": "https://pancanal.com/wp-content/uploads/2024/01/ADV45-2024-Monthly-Canal-Operations-Summary-November-2024.pdf",
+      "file": "ADV45-2024-Monthly-Canal-Operations-Summary-November-2024.pdf",
+      "status": "parsed",
+      "month": "2024-11-01"
+    },
+    {
+      "order": 23,
+      "url": "https://pancanal.com/wp-content/uploads/2024/11/ADV41-2024-Monthly-Canal-Operations-Summary-October-2024.pdf",
+      "file": "ADV41-2024-Monthly-Canal-Operations-Summary-October-2024.pdf",
+      "status": "parsed",
+      "month": "2024-10-01"
+    },
+    {
+      "order": 24,
+      "url": "https://pancanal.com/wp-content/uploads/2024/10/ADV38-2024-Monthly-Canal-Operations-Summary-September-2024.pdf",
+      "file": "ADV38-2024-Monthly-Canal-Operations-Summary-September-2024.pdf",
+      "status": "parsed",
+      "month": "2024-09-01"
+    },
+    {
+      "order": 25,
+      "url": "https://pancanal.com/wp-content/uploads/2024/09/ADV33-2024-Monthly-Canal-Operations-Summary-August-2024.pdf",
+      "file": "ADV33-2024-Monthly-Canal-Operations-Summary-August-2024.pdf",
+      "status": "parsed",
+      "month": "2024-08-01"
+    },
+    {
+      "order": 26,
+      "url": "https://pancanal.com/wp-content/uploads/2024/08/ADV27-2024-Monthly-Canal-Operations-Summary-July-2024.pdf",
+      "file": "ADV27-2024-Monthly-Canal-Operations-Summary-July-2024.pdf",
+      "status": "parsed",
+      "month": "2024-07-01"
+    },
+    {
+      "order": 27,
+      "url": "https://pancanal.com/wp-content/uploads/2024/01/ADV21-2024-Monthly-Canal-Operations-Summary-June-2024.pdf",
+      "file": "ADV21-2024-Monthly-Canal-Operations-Summary-June-2024.pdf",
+      "status": "parsed",
+      "month": "2024-06-01"
+    },
+    {
+      "order": 28,
+      "url": "https://pancanal.com/wp-content/uploads/2024/01/ADV-18-2024-Monthly-Canal-Operations-Summary-May-2024.pdf",
+      "file": "ADV-18-2024-Monthly-Canal-Operations-Summary-May-2024.pdf",
+      "status": "parsed",
+      "month": "2024-05-01"
+    },
+    {
+      "order": 29,
+      "url": "https://pancanal.com/wp-content/uploads/2024/01/ADV14-2024-Monthly-Canal-Operations-Summary-%E2%80%93-April-2024.pdf",
+      "file": "ADV14-2024-Monthly-Canal-Operations-Summary-%E2%80%93-April-2024.pdf",
+      "status": "parsed",
+      "month": "2024-04-01"
+    },
+    {
+      "order": 30,
+      "url": "https://pancanal.com/wp-content/uploads/2026/12/ADV11-2024-Monthly-Canal-Operations-Summary-March-2024.pdf",
+      "file": "ADV11-2024-Monthly-Canal-Operations-Summary-March-2024.pdf",
+      "status": "parsed",
+      "month": "2024-03-01"
+    },
+    {
+      "order": 31,
+      "url": "https://pancanal.com/wp-content/uploads/2024/01/ADV04-2024-Monthly-Canal-Operations-Summary-%E2%80%93-January-2024.pdf",
+      "file": "ADV04-2024-Monthly-Canal-Operations-Summary-%E2%80%93-January-2024.pdf",
+      "status": "parsed",
+      "month": "2024-01-01"
+    },
+    {
+      "order": 32,
+      "url": "https://pancanal.com/wp-content/uploads/2024/01/ADV02-2024-Monthly-Canal-Operations-Summary-%E2%80%93-December-2023.pdf",
+      "file": "ADV02-2024-Monthly-Canal-Operations-Summary-%E2%80%93-December-2023.pdf",
+      "status": "parsed",
+      "month": "2023-12-01"
+    },
+    {
+      "order": 33,
+      "url": "https://pancanal.com/wp-content/uploads/2023/01/ADV53-2023-Monthly-Canal-Operations-Summary-%E2%80%93-November-2023.pdf",
+      "file": "ADV53-2023-Monthly-Canal-Operations-Summary-%E2%80%93-November-2023.pdf",
+      "status": "parsed",
+      "month": "2023-11-01"
+    },
+    {
+      "order": 34,
+      "url": "https://pancanal.com/wp-content/uploads/2023/11/ADV49-2023-Monthly-Canal-Operations-Summary%E2%80%93October-2023.pdf",
+      "file": "ADV49-2023-Monthly-Canal-Operations-Summary%E2%80%93October-2023.pdf",
+      "status": "parsed",
+      "month": "2023-10-01"
+    },
+    {
+      "order": 35,
+      "url": "https://pancanal.com/wp-content/uploads/2023/01/ADV45-2023-Monthly-Canal-Operations-Summary-September-2023.pdf",
+      "file": "ADV45-2023-Monthly-Canal-Operations-Summary-September-2023.pdf",
+      "status": "parsed",
+      "month": "2023-09-01"
+    },
+    {
+      "order": 36,
+      "url": "https://pancanal.com/wp-content/uploads/2023/01/ADV40-2023-Montly-Canal-Operations-Summary-August-2023.pdf",
+      "file": "ADV40-2023-Montly-Canal-Operations-Summary-August-2023.pdf",
+      "status": "parsed",
+      "month": "2023-08-01"
+    },
+    {
+      "order": 37,
+      "url": "https://pancanal.com/wp-content/uploads/2023/01/ADV38-2023-Montly-Canal-Operations-Summary-July-2023.pdf",
+      "file": "ADV38-2023-Montly-Canal-Operations-Summary-July-2023.pdf",
+      "status": "parsed",
+      "month": "2023-07-01"
+    },
+    {
+      "order": 38,
+      "url": "https://pancanal.com/wp-content/uploads/2023/01/ADV33-2023-Montly-Canal-Operations-Summary-Juny-2023-REV.pdf",
+      "file": "ADV33-2023-Montly-Canal-Operations-Summary-Juny-2023-REV.pdf",
+      "status": "parsed",
+      "month": "2023-06-01"
+    },
+    {
+      "order": 39,
+      "url": "https://pancanal.com/wp-content/uploads/2023/01/ADV24-2023-Montly-Canal-Operations-Summary-May-2023.pdf",
+      "file": "ADV24-2023-Montly-Canal-Operations-Summary-May-2023.pdf",
+      "status": "parsed",
+      "month": "2023-05-01"
+    },
+    {
+      "order": 40,
+      "url": "https://pancanal.com/wp-content/uploads/2023/01/ADV21-2023-Montly-Canal-Operations-Summary-April-2023.pdf",
+      "file": "ADV21-2023-Montly-Canal-Operations-Summary-April-2023.pdf",
+      "status": "parsed",
+      "month": "2023-04-01"
+    },
+    {
+      "order": 41,
+      "url": "https://pancanal.com/wp-content/uploads/2023/01/ADV15-2023-Monthly-Canal-Operations-Summary-MARCH-2023.pdf",
+      "file": "ADV15-2023-Monthly-Canal-Operations-Summary-MARCH-2023.pdf",
+      "status": "parsed",
+      "month": "2023-03-01"
+    },
+    {
+      "order": 42,
+      "url": "https://pancanal.com/wp-content/uploads/2023/01/ADV10-2023-Monthly-Canal-Operations-Summary-FEBRUARY-2023.pdf",
+      "file": "ADV10-2023-Monthly-Canal-Operations-Summary-FEBRUARY-2023.pdf",
+      "status": "parsed",
+      "month": "2023-02-01"
+    },
+    {
+      "order": 43,
+      "url": "https://pancanal.com/wp-content/uploads/2023/01/ADV03-2023-Monthly-Canal-Operations-Summary-JANUARY-2023.pdf",
+      "file": "ADV03-2023-Monthly-Canal-Operations-Summary-JANUARY-2023.pdf",
+      "status": "parsed",
+      "month": "2023-01-01"
+    },
+    {
+      "order": 44,
+      "url": "https://pancanal.com/wp-content/uploads/2023/01/ADV01-2023-Monthly-Canal-Operations-Summary-DECEMBER-2022.pdf",
+      "file": "ADV01-2023-Monthly-Canal-Operations-Summary-DECEMBER-2022.pdf",
+      "status": "parsed",
+      "month": "2022-12-01"
+    },
+    {
+      "order": 45,
+      "url": "https://pancanal.com/wp-content/uploads/2022/03/ADV37-2022-Monthly-Canal-Operations-Summary-NOVEMBER-2022-1.pdf",
+      "file": "ADV37-2022-Monthly-Canal-Operations-Summary-NOVEMBER-2022-1.pdf",
+      "status": "parsed",
+      "month": "2022-11-01"
+    },
+    {
+      "order": 46,
+      "url": "https://pancanal.com/wp-content/uploads/2022/03/ADV35-2022-Monthly-Canal-Operations-Summary-OCTOBER-2022.pdf",
+      "file": "ADV35-2022-Monthly-Canal-Operations-Summary-OCTOBER-2022.pdf",
+      "status": "parsed",
+      "month": "2022-10-01"
+    },
+    {
+      "order": 47,
+      "url": "https://pancanal.com/wp-content/uploads/2022/03/ADV33-2022-Monthly-Canal-Operations-Summary-SEPTEMBER-2022.pdf",
+      "file": "ADV33-2022-Monthly-Canal-Operations-Summary-SEPTEMBER-2022.pdf",
+      "status": "parsed",
+      "month": "2022-09-01"
+    },
+    {
+      "order": 48,
+      "url": "https://pancanal.com/wp-content/uploads/2022/03/ADV30-2022-Monthly-Canal-Operations-Summary-AUGUST-2022.pdf",
+      "file": "ADV30-2022-Monthly-Canal-Operations-Summary-AUGUST-2022.pdf",
+      "status": "parsed",
+      "month": "2022-08-01"
+    },
+    {
+      "order": 49,
+      "url": "https://pancanal.com/wp-content/uploads/2022/03/ADV27-2022-Monthly-Canal-Operations-Summary-JULY-2022.pdf",
+      "file": "ADV27-2022-Monthly-Canal-Operations-Summary-JULY-2022.pdf",
+      "status": "parsed",
+      "month": "2022-07-01"
+    },
+    {
+      "order": 50,
+      "url": "https://pancanal.com/wp-content/uploads/2022/03/ADV22-2022-Monthly-Canal-Operations-Summary-JUNE-2022.pdf",
+      "file": "ADV22-2022-Monthly-Canal-Operations-Summary-JUNE-2022.pdf",
+      "status": "parsed",
+      "month": "2022-06-01"
+    },
+    {
+      "order": 51,
+      "url": "https://pancanal.com/wp-content/uploads/2022/03/ADV20-2022-Monthly-Canal-Operations-Summary-MAY-2022.pdf",
+      "file": "ADV20-2022-Monthly-Canal-Operations-Summary-MAY-2022.pdf",
+      "status": "parsed",
+      "month": "2022-05-01"
+    },
+    {
+      "order": 52,
+      "url": "https://pancanal.com/wp-content/uploads/2022/03/ADV17-2022-Monthly-Canal-Operations-Summary-APRIL-2022.pdf",
+      "file": "ADV17-2022-Monthly-Canal-Operations-Summary-APRIL-2022.pdf",
+      "status": "parsed",
+      "month": "2022-04-01"
+    },
+    {
+      "order": 53,
+      "url": "https://pancanal.com/wp-content/uploads/2022/03/ADV14-2022-Monthly-Canal-Operations-Summary-MARCH-2022.pdf",
+      "file": "ADV14-2022-Monthly-Canal-Operations-Summary-MARCH-2022.pdf",
+      "status": "parsed",
+      "month": "2022-03-01"
+    },
+    {
+      "order": 54,
+      "url": "https://pancanal.com/wp-content/uploads/2022/03/ADV09-2022-Monthly-Canal-Operations-Summary-FEBRUARY-2022.pdf",
+      "file": "ADV09-2022-Monthly-Canal-Operations-Summary-FEBRUARY-2022.pdf",
+      "status": "parsed",
+      "month": "2022-02-01"
+    }
+  ],
+  "summary": [
+    {
+      "chokepoint": "chokepoint2",
+      "source": "acp_operations_summary",
+      "n_periods": 54,
+      "first": "2022-02-01T00:00:00.000",
+      "last": "2026-11-30T00:00:00.000",
+      "median_ratio": 0.9309516805,
+      "median_abs_pct_diff": 6.9048319522,
+      "p90_abs_pct_diff": 10.1339408434,
+      "pearson_r": 0.9527500064,
+      "spearman_r": 0.9177596488,
+      "bias_pct": -7.3998153278
+    }
+  ],
+  "by_year": [
+    {
+      "year": 2022,
+      "n_months": 11,
+      "median_ratio": 0.9457,
+      "median_pct_diff": -5.4337
+    },
+    {
+      "year": 2023,
+      "n_months": 12,
+      "median_ratio": 0.9359,
+      "median_pct_diff": -6.4116
+    },
+    {
+      "year": 2024,
+      "n_months": 11,
+      "median_ratio": 0.9399,
+      "median_pct_diff": -6.006
+    },
+    {
+      "year": 2025,
+      "n_months": 10,
+      "median_ratio": 0.9363,
+      "median_pct_diff": -6.3718
+    },
+    {
+      "year": 2026,
+      "n_months": 10,
+      "median_ratio": 0.9033,
+      "median_pct_diff": -9.6668
+    }
+  ],
+  "validation_manifest_sha256": "47f0e060253b2a7930e55436b2f14622245790d4216e5ec188ae932bf04431b5",
+  "provenance": {
+    "portwatch": {
+      "manifest_hash": "8e175da41ad8e29b4650423d962557ca9e8a2c40c372e2164946c19bbaaaecf8",
+      "git_sha": "0fdca64acfabc2be5370868e2d2bb06e738d6e28-dirty",
+      "pkg_versions": "{\"lightgbm\": \"4.7.0\", \"numpy\": \"2.6.0\", \"pandas\": \"3.1.2\", \"scikit-learn\": \"1.10.0\", \"scipy\": \"1.18.1\", \"statsmodels\": \"0.15.0\"}"
+    },
+    "acp_operations_summary": {
+      "manifest_hash": "47f0e060253b2a7930e55436b2f14622245790d4216e5ec188ae932bf04431b5",
+      "git_sha": "0fdca64acfabc2be5370868e2d2bb06e738d6e28-dirty",
+      "pkg_versions": "{\"lightgbm\": \"4.7.0\", \"numpy\": \"2.6.0\", \"pandas\": \"3.1.2\", \"scikit-learn\": \"1.10.0\", \"scipy\": \"1.18.1\", \"statsmodels\": \"0.15.0\"}"
+    },
+    "generated_utc": "2027-01-01T21:52:54Z"
+  },
+  "licence": "Source: Autoridad del Canal de Panamá advisories to shipping; reuse terms unverified, so monthly counts are not redistributed. Only derived comparisons are published."
+}

@@ -24,6 +24,27 @@
     },
     {
       "columns": [
+        "chokepoint",
+        "note",
+        "period_end",
+        "period_start",
+        "published_at",
+        "source",
+        "transits"
+      ],
+      "date_max": "2026-11-01",
+      "date_min": "2022-02-01",
+      "fetched_at_utc": "2027-01-01T21:52:54Z",
+      "note": "ACP Monthly Canal Operations Summary, total oceangoing transits per month (reuse terms unverified; snapshot local only, never committed)",
+      "path": "data/snapshots/2027-01-01/acp_operations_summary.parquet",
+      "rows": 54,
+      "schema_version": "1",
+      "sha256": "47f0e060253b2a7930e55436b2f14622245790d4216e5ec188ae932bf04431b5",
+      "source": "acp_operations_summary",
+      "url": "https://pancanal.com/en/maritime-services/advisory-to-shipping/"
+    },
+    {
+      "columns": [
         "code",
         "date",
         "end_date",
