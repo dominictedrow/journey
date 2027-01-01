@@ -452,3 +452,38 @@ def test_the_saved_split_carries_the_current_tone_labels() -> None:
         current = tidy[label].astype("Float64")
         assert saved.equals(current), f"{label} in split.parquet is stale"
         assert split[f"{label}_bin"].astype(str).equals(tidy[f"{label}_bin"].astype(str))
+
+
+# --- D-029: multiple comparisons ---------------------------------------------------------------
+
+
+def test_holm_matches_the_textbook_step_down() -> None:
+    from skin_tone_labels.fairness import holm
+
+    # m = 4: sorted 0.01, 0.02, 0.03, 0.2 -> 0.04, 0.06, 0.06 (monotone), 0.2
+    assert holm([0.03, 0.01, 0.2, 0.02]) == pytest.approx([0.06, 0.04, 0.2, 0.06])
+    adjusted = holm([0.01, float("nan"), 0.04])
+    assert adjusted[0] == pytest.approx(0.02) and math.isnan(adjusted[1])
+    assert adjusted[2] == pytest.approx(0.04)
+
+
+def test_bootstrap_p_agrees_with_the_interval() -> None:
+    from skin_tone_labels.fairness import bootstrap_p
+
+    rng = np.random.default_rng(0)
+    clear = list(rng.normal(1.0, 0.3, size=4000))
+    straddling = list(rng.normal(0.0, 1.0, size=4000))
+    assert bootstrap_p(clear) < 0.01
+    assert bootstrap_p(straddling) > 0.5
+
+
+def test_contrast_table_carries_holm_columns(monkeypatch) -> None:
+    from skin_tone_labels import fairness
+
+    monkeypatch.setattr(fairness, "TONE_LABELS", (LABEL, "monk_india"))
+    audit = _with_second_label(_synthetic_audit(signals=(0.5, 0.3, 0.05)), swap=True)
+    row = contrast_table(audit, n_bootstrap=200).iloc[0]
+    for metric in ("balanced_accuracy", "macro_auc"):
+        assert row[f"{metric}_p_holm"] >= row[f"{metric}_p"]
+    assert bool(row["balanced_accuracy_moves_holm"]) is True
+    assert "accuracy_p_holm" not in row.index, "raw accuracy is outside the Holm family"

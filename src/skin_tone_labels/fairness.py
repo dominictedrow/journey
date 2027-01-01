@@ -50,6 +50,12 @@ TONE_LABELS: tuple[str, ...] = ("fst_self", "fst_derm_modal", "monk_us", "monk_i
 MISSINGNESS_REASONS: tuple[str, ...] = ("missing", "declined", "ungradable")
 METRICS: tuple[str, ...] = ("accuracy", "balanced_accuracy", "macro_auc")
 
+#: The Holm family (D-029): within one backbone, one sample and one label space, every label
+#: pair on the two fairness metrics. Raw accuracy is not a fairness metric here (D-018), so it
+#: gets a p-value but is kept out of the family rather than diluting it.
+HOLM_METRICS: tuple[str, ...] = ("balanced_accuracy", "macro_auc")
+ALPHA = 0.05
+
 N_BOOTSTRAP = 2000
 BOOTSTRAP_SEED = 20261231
 CI_LEVEL = 0.95
@@ -260,6 +266,31 @@ def shared_classes(audit: AuditFrame, *masks: np.ndarray) -> np.ndarray:
     return np.array(sorted(set.intersection(*present)), dtype=int) if present else np.array([])
 
 
+def bootstrap_p(values: list[float]) -> float:
+    """Two-sided bootstrap p-value for "the difference is zero": twice the smaller tail.
+
+    Consistent with the percentile interval: p < 0.05 exactly when the 95% interval excludes
+    zero, up to resampling granularity. NaN resamples are dropped as in ``_percentiles``.
+    """
+    usable = np.array([value for value in values if not math.isnan(value)])
+    if usable.size == 0:
+        return float("nan")
+    tail = min(float((usable <= 0).mean()), float((usable >= 0).mean()))
+    return min(1.0, 2 * tail)
+
+
+def holm(p_values: list[float]) -> list[float]:
+    """Holm step-down adjusted p-values. NaN entries stay NaN and do not count toward m."""
+    indexed = [(p, i) for i, p in enumerate(p_values) if not math.isnan(p)]
+    m = len(indexed)
+    adjusted = [float("nan")] * len(p_values)
+    running = 0.0
+    for rank, (p, i) in enumerate(sorted(indexed)):
+        running = max(running, min(1.0, (m - rank) * p))
+        adjusted[i] = running
+    return adjusted
+
+
 def _percentiles(values: list[float], level: float = CI_LEVEL) -> tuple[float, float]:
     """Percentile interval over the resamples that produced a defined value.
 
@@ -370,7 +401,8 @@ def bootstrap_gap_contrast(
     n_bootstrap: int = N_BOOTSTRAP,
     seed: int = BOOTSTRAP_SEED,
     classes: np.ndarray | None = None,
-) -> dict[str, tuple[float, float, float]]:
+    return_p: bool = False,
+):
     """Interval on the *difference between two labels' gaps*, paired on the same cases.
 
     This is the project's actual inferential claim and it needs its own interval. Reading two
@@ -431,6 +463,8 @@ def bootstrap_gap_contrast(
     for metric in METRICS:
         low, high = _percentiles(draws[metric])
         out[metric] = (point_a[metric] - point_b[metric], low, high)
+    if return_p:
+        return out, {metric: bootstrap_p(draws[metric]) for metric in METRICS}
     return out
 
 
@@ -464,10 +498,17 @@ def contrast_table(
                 "thin": bool(min(dark_a.sum(), dark_b.sum()) < THIN_STRATUM),
             }
             for suffix, classes in (("", None), ("_shared", shared)):
-                contrast = bootstrap_gap_contrast(
-                    audit, label_a, label_b, n_bootstrap=n_bootstrap, seed=seed, classes=classes
+                contrast, p_values = bootstrap_gap_contrast(
+                    audit,
+                    label_a,
+                    label_b,
+                    n_bootstrap=n_bootstrap,
+                    seed=seed,
+                    classes=classes,
+                    return_p=True,
                 )
                 for metric in METRICS:
+                    row[f"{metric}{suffix}_p"] = p_values[metric]
                     point, low, high = contrast[metric]
                     row[f"{metric}{suffix}"] = point
                     row[f"{metric}{suffix}_low"] = low
@@ -476,7 +517,17 @@ def contrast_table(
                         not math.isnan(low) and not math.isnan(high) and (low > 0 or high < 0)
                     )
             rows.append(row)
-    return pd.DataFrame(rows)
+    table = pd.DataFrame(rows)
+
+    # Holm within this backbone, sample and label space (D-029), fixed before any result.
+    for suffix in ("", "_shared"):
+        columns = [f"{metric}{suffix}_p" for metric in HOLM_METRICS]
+        flat = table[columns].to_numpy().ravel().tolist()
+        adjusted = np.array(holm(flat)).reshape(len(table), len(columns))
+        for j, metric in enumerate(HOLM_METRICS):
+            table[f"{metric}{suffix}_p_holm"] = adjusted[:, j]
+            table[f"{metric}{suffix}_moves_holm"] = adjusted[:, j] < ALPHA
+    return table
 
 
 # --------------------------------------------------------------------------------------
@@ -644,13 +695,27 @@ def main(argv: list[str] | None = None) -> int:
         contrasts.to_parquet(contrast_path(args.backbone), index=False)
         print("--- does the verdict move? gap(a) - gap(b), paired on the same 1,412 cases ---")
         for _, row in contrasts.iterrows():
-            marks = [metric for metric in METRICS if row[f"{metric}_moves"]]
-            verdict = f"MOVES on {', '.join(marks)}" if marks else "no"
             print(
-                f"  {row['label_a']:16s} vs {row['label_b']:16s}  "
-                f"bal.acc {format_interval(row['balanced_accuracy'], row['balanced_accuracy_low'], row['balanced_accuracy_high'])}  "
-                f"macroAUC {format_interval(row['macro_auc'], row['macro_auc_low'], row['macro_auc_high'])}  -> {verdict}"
+                f"  {row['label_a']:15s} vs {row['label_b']:15s} dark n "
+                f"{int(row['n_dark_a'])}/{int(row['n_dark_b'])}"
             )
+            for metric in HOLM_METRICS:
+                flags = [
+                    name
+                    for name, column in (
+                        ("all", f"{metric}_moves"),
+                        ("shared", f"{metric}_shared_moves"),
+                        ("holm", f"{metric}_moves_holm"),
+                        ("holm-shared", f"{metric}_shared_moves_holm"),
+                    )
+                    if row[column]
+                ]
+                survives = len(flags) == 4
+                print(
+                    f"    {metric:17s} {format_interval(row[metric], row[f'{metric}_low'], row[f'{metric}_high'])}"
+                    f"  shared {format_interval(row[f'{metric}_shared'], row[f'{metric}_shared_low'], row[f'{metric}_shared_high'])}"
+                    f"  clears: {','.join(flags) or '-'}{'  <- SURVIVES D-026+D-029' if survives else ''}"
+                )
         print(f"\nwrote {contrast_path(args.backbone)}")
     else:
         print(

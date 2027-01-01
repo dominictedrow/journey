@@ -110,8 +110,18 @@ def hard_labels(soft: pd.DataFrame) -> pd.Series:
     Metrics need one label per case, but the model is trained on the full soft target. The
     two are deliberately not the same thing, and the gap is part of what makes this model
     representative rather than good.
+
+    Ties for the top are broken toward the class with the **most soft-target mass over the
+    whole dataset** (D-028), i.e. the prevalence prior. Plain ``argmax`` broke them by column
+    order, and ``Other`` is the last column, so all 270 ties involving ``Other`` went to a
+    named condition and inflated the named classes in the evaluation truth (D-027). Mass is
+    a property of the soft targets alone, so the rule cannot depend on any model output.
     """
-    labels = soft.to_numpy().argmax(axis=1)
+    matrix = soft.to_numpy()
+    top = matrix.max(axis=1, keepdims=True)
+    tied = np.isclose(matrix, top, rtol=0.0, atol=1e-9)
+    mass = matrix.sum(axis=0)
+    labels = np.where(tied, mass, -np.inf).argmax(axis=1)
     return pd.Series(
         pd.Categorical([soft.columns[i] for i in labels], categories=list(soft.columns)),
         index=soft.index,

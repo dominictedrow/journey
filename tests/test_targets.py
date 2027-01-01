@@ -130,6 +130,20 @@ def test_hard_label_is_the_top_of_the_soft_target() -> None:
     assert list(labels) == ["A", "B", OTHER_CLASS]
 
 
+def test_hard_label_ties_go_to_the_class_with_more_total_mass() -> None:
+    """D-028: a tie is resolved by the prevalence prior, not by column order. Other is the
+    last column, so column order used to hand every Other-involving tie to a named class."""
+    tidy = fake_tidy(
+        ["{'A': 0.5, 'Rare': 0.5}"]  # A vs Other, tied
+        + ["{'Rare': 1.0}"] * 3  # makes Other the heaviest class overall
+        + ["{'A': 0.5, 'B': 0.5}"]  # A vs B, tied; A is heavier overall
+        + ["{'A': 1.0}"]
+    )
+    labels = hard_labels(soft_targets(tidy, ["A", "B"]))
+    assert labels.iloc[0] == OTHER_CLASS
+    assert labels.iloc[4] == "A"
+
+
 # --- the split --------------------------------------------------------------------------
 
 
