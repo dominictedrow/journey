@@ -213,11 +213,18 @@ def _china(raw: pd.DataFrame, weeks: pd.DatetimeIndex) -> pd.DataFrame:
     days = raw.loc[raw["kind"] == "cn_day"]
 
     published: dict[int, pd.Timestamp] = {}
+    last_year = (weeks.max() + pd.Timedelta(days=6)).year if len(weeks) else None
     for row in notices.itertuples():
         year = int(row.year)
+        papers = row.papers if isinstance(row.papers, str) else ""
+        if not papers.split() and last_year is not None and year > last_year:
+            # A schedule listed ahead of its notice (holiday-cn carried 2028 on 2027-01-01)
+            # describes no requested week, so it is skipped. A year that a requested week
+            # falls in still raises in _notice_dates: it would have no publication date.
+            continue
         listed = days.loc[days["year"] == year, "date"]
         first = listed.min() if len(listed) else pd.Timestamp(year, 1, 1)
-        original, unknown = _notice_dates(year, row.papers.split(), first)
+        original, unknown = _notice_dates(year, papers.split(), first)
         published[year] = max([original, *unknown])
 
     off = set(days.loc[days["is_off_day"].fillna(False), "date"])

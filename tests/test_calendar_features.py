@@ -126,3 +126,15 @@ def test_fetch_live(tmp_path, monkeypatch):
     out = cal.SOURCE.to_features(raw)
     assert _row(out, HOLIDAYS, "2020-01-26") == (7, "2020-01-27")
     assert _row(out, RAMADAN, "2019-05-05")[0] == 6
+
+
+def test_a_year_listed_ahead_of_its_notice_is_skipped_only_beyond_the_weeks(raw, frame):
+    """holiday-cn listed 2028 with no notice on 2027-01-01. A year past every requested
+    week is skipped; a year a requested week falls in still has no date, and raises."""
+    notice = raw.loc[(raw["kind"] == "cn_notice") & (raw["year"] == 2020)].copy()
+    ahead = pd.concat([raw, notice.assign(year=2022, papers="")], ignore_index=True)
+    pd.testing.assert_frame_equal(cal.SOURCE.to_features(ahead), frame)
+    inside = raw.copy()
+    inside.loc[(inside["kind"] == "cn_notice") & (inside["year"] == 2020), "papers"] = ""
+    with pytest.raises(features.FeatureError, match="cites no notice"):
+        cal.SOURCE.to_features(inside)

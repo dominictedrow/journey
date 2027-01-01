@@ -120,6 +120,23 @@ def _plain(markup: str) -> str:
     return text.strip()
 
 
+_VIEW_SOURCE_LINE = re.compile(r'(?is)<td class="line-content">(.*?)</td>')
+
+
+def _unwrap_view_source(page: str) -> str:
+    """The original HTML, if ``page`` is a browser view-source rendering of it.
+
+    At least one archived discussion (March 2019) is served as a view-source dump: the
+    page's own markup escaped inside ``<td class="line-content">`` cells. Parsed as it is,
+    an escaped ``</font>`` reads as the alert status. The cells are joined, their wrapper
+    tags dropped and the escaped markup decoded, which gives back the page as published.
+    """
+    if 'class="line-content"' not in page:
+        return page
+    lines = [re.sub(r"<[^>]*>", "", cell) for cell in _VIEW_SOURCE_LINE.findall(page)]
+    return html.unescape("\n".join(lines))
+
+
 def _strip_hidden(page: str) -> str:
     return re.sub(r"(?is)<!--.*?-->|<(script|style)\b.*?</\1>", " ", page)
 
@@ -234,7 +251,7 @@ def parse_headline_probability(synopsis: str) -> tuple[str, float] | None:
 
 def parse_discussion(page: str) -> dict[str, object]:
     """One discussion page -> ``published`` date plus whatever variables it states."""
-    page = _strip_hidden(page)
+    page = _strip_hidden(_unwrap_view_source(page))
     values: dict[str, float] = {}
     status = _status_string(page)
     if status is not None:

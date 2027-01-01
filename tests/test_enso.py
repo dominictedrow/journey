@@ -224,3 +224,22 @@ def test_fetch_follows_the_text_link_caches_issues_and_snapshots(
     assert sum("apr2024" in url for url in seen) == 2  # second run read the cache
     assert (tmp_path / "snapshots" / "2026-12-31" / "enso.parquet").is_file()
     assert not _one(enso.SOURCE.to_features(raw), "headline_prob_neutral").empty
+
+
+def test_a_view_source_dump_is_unwrapped_before_parsing():
+    """The March 2019 discussion is archived as a view-source rendering. An escaped tag
+    must not read as the alert status."""
+    from chokepoint.sources import enso as en
+
+    original = ('<p>Issued by CLIMATE PREDICTION CENTER 14 March 2019</p>'
+                '<td><b>ENSO Alert System Status:</b> <font>El Ni&ntilde;o Advisory</font></td>')
+    import html as _html
+    cells = "".join(
+        f'<tr><td class="line-number"></td><td class="line-content">'
+        f'<span class="html-tag">{_html.escape(line)}</span></td></tr>'
+        for line in original.split("</p>")
+    )
+    dump = f"<table>{cells}</table>"
+    parsed = en.parse_discussion(dump)
+    assert parsed["values"]["alert_el_nino"] == 2.0
+    assert parsed["published"] == pd.Timestamp("2019-03-14")

@@ -24,6 +24,66 @@
     },
     {
       "columns": [
+        "code",
+        "date",
+        "end_date",
+        "is_off_day",
+        "kind",
+        "name",
+        "papers",
+        "year"
+      ],
+      "date_max": "2029-01-16",
+      "date_min": "1996-06-01",
+      "fetched_at_utc": "2027-01-01T20:07:27Z",
+      "note": "holiday-cn notices, Umm al-Qura Ramadan months, FAS marketing years",
+      "path": "data/snapshots/2027-01-01/calendar_features.parquet",
+      "rows": 377,
+      "schema_version": "1",
+      "sha256": "8c62a5579b424ea92307d1d7d06336cd5109935b6023c6dd48f0b3b4f23a3e8b",
+      "source": "calendar_features",
+      "url": "https://github.com/NateScarlet/holiday-cn ; https://api.aladhan.com ; https://apps.fas.usda.gov/esrqs/"
+    },
+    {
+      "columns": [
+        "date",
+        "series",
+        "subsource",
+        "value",
+        "vintage"
+      ],
+      "date_max": "2026-12-31",
+      "date_min": "2018-01-01",
+      "fetched_at_utc": "2027-01-01T20:07:32Z",
+      "note": "missing sub-sources: eia_spot, steo",
+      "path": "data/snapshots/2027-01-01/economic.parquet",
+      "rows": 17932,
+      "schema_version": "1",
+      "sha256": "34df3fded00a1648f5ebb5c28db893d10afb2f93d587eae64108445238df0768",
+      "source": "economic",
+      "url": "https://www.eia.gov/opendata/"
+    },
+    {
+      "columns": [
+        "date",
+        "key",
+        "kind",
+        "text",
+        "url"
+      ],
+      "date_max": "2026-12-20",
+      "date_min": "2018-01-01",
+      "fetched_at_utc": "2027-01-01T20:11:55Z",
+      "note": "CPC ENSO discussions (HTML) plus current-vintage ONI and weekly SST lines",
+      "path": "data/snapshots/2027-01-01/enso.parquet",
+      "rows": 682,
+      "schema_version": "1",
+      "sha256": "a15068bb1ffcbefcd2e21eed7352422f6fe87704d9426b6042e5e23f56a84f9b",
+      "source": "enso",
+      "url": "https://www.cpc.ncep.noaa.gov/products/expert_assessment/ENSO_DD_archive.php"
+    },
+    {
+      "columns": [
         "available_at",
         "feature",
         "value",
@@ -39,6 +99,24 @@
       "sha256": "fca06357e8cbb175feccc230a9706935eedffd7b7244e0c8caa91e7849a5dfbd",
       "source": "features",
       "url": "assembled from chokepoint.sources; see data/MANIFEST.json rows per source"
+    },
+    {
+      "columns": [
+        "available_at",
+        "feature",
+        "value",
+        "week_start"
+      ],
+      "date_max": "2027-12-19",
+      "date_min": "2018-01-07",
+      "fetched_at_utc": "2027-01-01T20:22:07Z",
+      "note": "calendar_features: 2600 rows, 5 features (offline, from the raw snapshot); economic: 4662 rows, 10 features (offline, from the raw snapshot); enso: 3198 rows, 9 features (offline, from the raw snapshot); openmeteo: 15909 rows, 34 features (offline, from the raw snapshot)",
+      "path": "data/snapshots/2027-01-01/features_shared.parquet",
+      "rows": 26369,
+      "schema_version": "1",
+      "sha256": "691958ad3e18fa9761dcd5728b208249e656b1b2c3d1c7f149a4791c8c665620",
+      "source": "features_shared",
+      "url": "assembled from chokepoint.sources (shared families); see per-source rows"
     },
     {
       "columns": [
@@ -75,6 +153,25 @@
       "sha256": "2cec1e320457ce4a87563b5377dc211a4186e87d43f6c40407bab40e6dc10447",
       "source": "gatun_projection",
       "url": "https://evtms-rpts.pancanal.com/eng/h2o/Gatun_Water_Level_Projection.csv"
+    },
+    {
+      "columns": [
+        "date",
+        "geography",
+        "point",
+        "value",
+        "variable"
+      ],
+      "date_max": "2027-01-01",
+      "date_min": "2018-01-01",
+      "fetched_at_utc": "2027-01-01T20:19:26Z",
+      "note": "daily, models=era5 and era5_ocean, timezone=UTC",
+      "path": "data/snapshots/2027-01-01/openmeteo.parquet",
+      "rows": 88776,
+      "schema_version": "1",
+      "sha256": "511a458fa84f7b45c13e2c165e3321b44854925a6775a7fc1c30d8526f1e41f6",
+      "source": "openmeteo",
+      "url": "https://archive-api.open-meteo.com/v1/archive + https://marine-api.open-meteo.com/v1/marine"
     },
     {
       "columns": [
