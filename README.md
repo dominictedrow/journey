@@ -49,7 +49,7 @@ An audit stratifying by Monk-US evaluates a darkest subgroup of 206 cases. The s
 stratifying by Monk-India evaluates 51. They share 42. So "the labels agree closely enough
 that the choice cannot matter" is not available as a defence, and the open question is
 whether the fairness *verdict* moves with the label — which, as far as a focused search
-found, nobody has tested empirically. This repo tests it; the answer is below. Schumann et al. name it as future work; a
+found, nobody has tested empirically. This repo tests it; the answer is below, and it is more careful than a yes. Schumann et al. name it as future work; a
 [2025 npj Digital Medicine reliability study](https://doi.org/10.1038/s41746-025-01975-7)
 concludes that annotator variability "calls into question the utility of subjective skin tone
 scales for fairness evaluation" without running the experiment.
@@ -62,46 +62,53 @@ Fitzpatrick's 1975 scale was actually built to measure.
 
 ## The answer, measured
 
-A deliberately ordinary classifier (a linear probe on frozen CLIP ViT-B/32 features, eleven
-condition classes, out-of-fold) was audited four times over, changing only which skin-tone
-label defines the strata. Gaps are lightest minus darkest, so a positive gap means the model
-does better on lighter skin.
+A deliberately ordinary classifier (a linear probe on frozen image features, eleven condition
+classes, out-of-fold, three different backbones) was audited four times over, changing only
+which skin-tone label defines the strata. Gaps are lightest minus darkest, so a positive gap
+means the model does better on lighter skin.
 
-| Stratifying label | darkest n | balanced-accuracy gap |
-|---|---|---|
-| self-reported Fitzpatrick | 253 | **-0.127 [-0.245, -0.003]** |
-| dermatologist Fitzpatrick | 267 | +0.063 [-0.023, +0.134] |
-| Monk, US raters | 108 | +0.056 [-0.113, +0.151] |
-| Monk, India raters | 27 | +0.088 [-0.144, +0.139] |
+**What a single-label audit reports depends on the label.** On CLIP features, stratifying by
+US Monk ratings finds a disparity against darker skin in macro AUC,
++0.133 [+0.010, +0.237], and the other three labels find none. On DINOv2 features,
+dermatologist-estimated Fitzpatrick finds one in balanced accuracy, +0.087 [+0.010, +0.152],
+and the other three find none. Self-reported Fitzpatrick leans the opposite way on every model
+and metric. So on each model one label of four produces a reported disparity, and which one
+depends on the model.
 
-An auditor stratifying by self-reported Fitzpatrick finds a disparity favouring *darker* skin,
-with an interval clear of zero. An auditor stratifying by US Monk ratings finds one favouring
-*lighter* skin on macro AUC (+0.106 [+0.019, +0.178]). Same model, same cases, same code.
+**But the data cannot establish that the labels genuinely disagree.** The direct test is
+whether two labels' gaps differ, paired on the 1,412 cases that carry all four labels. Under a
+correction rule fixed before the final results existed (Holm across comparisons, agreement
+across two models, robustness to a label-space restriction and to duplicate images), **no
+label pair clears the bar**. The closest, self-reported vs dermatologist Fitzpatrick, is
+negative on every model but does not survive correction. The darkest strata on that common
+sample hold 247, 82, 35 and 9 cases, and that is the binding constraint.
 
-It is not an artifact of missing self-reports. Restricted to the 1,412 cases that carry all
-four labels, so that every label describes *identical* people, the balanced-accuracy gap is
-still **-0.119** by self-reported Fitzpatrick and **+0.108** by dermatologist Fitzpatrick.
+Read together: **at SCIN's scale, a skin-tone fairness audit is too underpowered to tell
+whether its own verdict depends on the label it used, and its verdict visibly changes with
+that label.** An audit that reports one label's gap with a tidy interval is reporting a number
+the same data does not reproduce under the next label.
 
-And the difference between those two is itself significant, which is the claim that actually
-matters: bootstrapping `gap(a) - gap(b)` paired on the same cases gives
-**-0.227 [-0.371, -0.041]** for the two Fitzpatrick labels. Two columns a reader would both
-call "Fitzpatrick skin type" disagree about the direction of the harm.
+This is a more modest result than an earlier version of this page stated. An independent audit
+of the code (S05) found a label-derivation bug, a tie-breaking bias in the evaluation labels,
+duplicate images across folds, and comparisons of macro metrics over different class sets.
+Correcting them shrank the earlier headline contrast from -0.227 to -0.151 and removed its
+significance. The full trail is in [docs/RESEARCH.md §10](docs/RESEARCH.md) and
+[DECISIONS.md](DECISIONS.md) (D-024 to D-029).
 
-This replicates across all three frozen backbones the study uses (CLIP, DINOv2, ResNet-50).
-The Fitzpatrick-vs-Fitzpatrick contrast is negative on every model and metric, and clears zero
-on at least one metric for each model. The Monk US vs Monk India contrast, the pair that
-agrees most (kappa 0.632), never clears zero on any of them. Where the labels measure the same
-construct the verdict is stable; where they measure different constructs it is not. That
-rules out "any two labels disagree, so this is just noise".
+## Try it
 
-What does *not* replicate is how many label pairs move: five of six on CLIP, two of six on the
-other two backbones. That broader count is a single-model result and is not claimed here.
+```bash
+conda run --no-capture-output -n ceo_stim streamlit run app/streamlit_app.py --server.port 8501
+```
+
+One dropdown picks the stratification label. The model, predictions and cases stay fixed, and
+the verdict moves. Tabs show the pre-registered contrast test, the four label distributions
+with their missingness reasons, and the agreement between labels.
 
 ## Status
 
-In progress. The data layer, the agreement analysis, the classifier and the fairness
-comparison are done and tested. Still to come: the audit pass, the interactive app, and the
-write-up. Every number on this page is reproduced from the public CSVs by this repository's
+In progress. The data layer, agreement analysis, classifier, fairness comparison, first audit
+round and interactive app are done and tested. The write-up is still to come. Every number on this page is reproduced from the public CSVs by this repository's
 own test suite.
 
 See [START_HERE.md](START_HERE.md) for the current checkpoint and

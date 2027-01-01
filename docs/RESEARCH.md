@@ -346,107 +346,97 @@ work, not against the derm scale-comparison papers.
 
 ---
 
-## 10. The fairness verdict, measured in this repo [C, computed in S04]
+## 10. The fairness verdict, measured in this repo [C, computed in S04, corrected in S05]
 
 §3 established that the four labels disagree about who is in the darkest stratum. §9.2
 established that nobody has published what that does to a fairness audit. This section is
-that measurement.
+that measurement, **after** the S05 audit's corrections (D-024 to D-028). Every number below
+comes from the regenerated split and retrained probes. The pre-audit numbers are in the S04
+handoff and are superseded.
 
-The audited model is the S03 linear probe on frozen CLIP ViT-B/32 features, eleven condition
-classes, out-of-fold on the fixed split. It is deliberately ordinary (D-001). Balanced
-accuracy and macro AUC are the metrics, never raw accuracy (D-018). Gaps are **lightest minus
-darkest**, so positive means the model does better on lighter skin.
+Audited model: the S03 linear probe on frozen features, three backbones (D-020). Metrics:
+balanced accuracy and macro AUC (D-018). Gaps are **lightest minus darkest**, so positive means
+the model does better on lighter skin. Every interval is a 95% bootstrap.
 
-### 10.1 The same model, four labels, four different gaps [C]
+### 10.1 What an auditor using one label would report [C]
 
-Full sample, all 3,061 condition-labelled cases. Darkest-stratum size in brackets.
+Full sample, all 3,061 condition-labelled cases. Darkest-stratum sizes: self-reported FST V-VI
+253, dermatologist FST V-VI 264, Monk-US 7-10 108, Monk-India 7-10 **27**.
 
-| Stratifying label | darkest n | balanced-accuracy gap | macro-AUC gap |
+| label | CLIP bal. acc | CLIP macro AUC | DINOv2 bal. acc | DINOv2 macro AUC |
+|---|---|---|---|---|
+| self-reported FST | -0.097 [-0.233, +0.025] | -0.063 [-0.124, +0.010] | -0.102 [-0.240, +0.024] | -0.055 [-0.116, +0.011] |
+| dermatologist FST | +0.088 [-0.004, +0.156] | +0.021 [-0.047, +0.104] | **+0.087 [+0.010, +0.152]** | +0.010 [-0.059, +0.085] |
+| Monk, US | +0.069 [-0.119, +0.183] | **+0.133 [+0.010, +0.237]** | +0.063 [-0.094, +0.132] | +0.025 [-0.090, +0.121] |
+| Monk, India | +0.056 [-0.178, +0.101] | +0.020 [-0.086, +0.346] | -0.005 [-0.316, +0.063] | -0.078 [-0.181, +0.236] |
+
+Both bold intervals also clear zero on the shared label space (D-026). On each working
+backbone, **exactly one of the four labels leads an auditor to report a disparity against
+darker skin, and it is a different label on each**: Monk-US on CLIP's macro AUC, dermatologist
+Fitzpatrick on DINOv2's balanced accuracy. The other three labels report no clear disparity.
+Self-reported Fitzpatrick points the *other* way (better on darker skin) in every cell: 3
+backbones × 2 samples × 2 metrics. Those 12 cells share cases and are not independent, so this
+is a description, not a test.
+
+### 10.2 Does the verdict *move*? The pre-registered test says: not established [C]
+
+Whether two labels' gaps *differ* is tested by the paired contrast `gap(a) - gap(b)` on the
+1,412 four-way-complete cases (D-022). D-029 fixed the bar before these results existed. A
+contrast moves the verdict only if it clears zero in both label spaces, survives Holm in both,
+on both CLIP and DINOv2, and keeps its sign on ResNet-50 and without the duplicate-image cases.
+
+**No contrast meets that bar, and none reaches "suggestive" either.** The closest candidates:
+
+| contrast (complete sample) | CLIP | DINOv2 | ResNet-50 (control) |
 |---|---|---|---|
-| self-reported Fitzpatrick | 253 | **-0.127 [-0.245, -0.003]** | -0.035 [-0.106, +0.045] |
-| dermatologist Fitzpatrick | 267 | +0.063 [-0.023, +0.134] | -0.009 [-0.065, +0.059] |
-| Monk, US raters | 108 | +0.056 [-0.113, +0.151] | **+0.106 [+0.019, +0.178]** |
-| Monk, India raters | 27 | +0.088 [-0.144, +0.139] | +0.056 [-0.036, +0.327] |
+| self vs derm FST, bal. acc | -0.180 [-0.379, -0.011], Holm p 0.36 | -0.062 [-0.288, +0.085] | -0.211 [-0.304, -0.102], Holm p < 0.001 |
+| self vs derm FST, macro AUC | -0.099 [-0.268, -0.010], Holm p 0.36 | -0.112 [-0.258, -0.011], Holm p 0.37 | -0.120 [-0.257, +0.011] |
+| self FST vs Monk-US, macro AUC | -0.286 [-0.513, -0.074], Holm p 0.02 | -0.150 [-0.396, +0.002] | -0.104 [-0.293, +0.123] |
 
-Two of these intervals exclude zero, **in opposite directions and on different metrics**. An
-auditor stratifying by self-reported Fitzpatrick reports a significant disparity favouring
-*darker* skin. An auditor stratifying by US Monk ratings reports a significant disparity
-favouring *lighter* skin. Same model, same cases, same code.
+The self-vs-dermatologist Fitzpatrick contrast is negative on all six backbone × metric cells,
+and three raw intervals clear zero. After Holm correction over the 12 contrasts per backbone,
+none does on a working backbone. The self-FST-vs-Monk-US contrast survives Holm on CLIP with
+all classes, but not on the shared space (p 0.32), so it fails D-026. ResNet-50's strong
+Fitzpatrick contrast is the noise-floor control and is not quoted as a finding (D-021).
 
-### 10.2 It is not missingness [C]
+Without the duplicate-image cases (D-025), the signs hold everywhere. CLIP's balanced-accuracy
+contrast is -0.151 [-0.350, -0.003].
 
-Self-report is absent for 1,597 of 3,061 cases (1,387 missing, 210 declined; D-013), so the
-obvious objection is that its strata are a self-selected subpopulation. Restricting to the
-1,412 four-way-complete cases (D-017), where every label covers *identical* cases:
+### 10.3 How fragile the earlier headline was [C]
 
-| Stratifying label | darkest n | balanced-accuracy gap |
-|---|---|---|
-| self-reported Fitzpatrick | 247 | -0.119 [-0.243, +0.010] |
-| dermatologist Fitzpatrick | 82 | +0.108 [-0.027, +0.188] |
-| Monk, US raters | 35 | -0.021 [-0.273, +0.119] |
-| Monk, India raters | 9 | -0.145 [-0.275, +0.065] |
+Through S04 this section led with a CLIP contrast of **-0.227 [-0.371, -0.041]**. Each S05
+correction moved it:
 
-The sign flip between the two Fitzpatrick labels survives on identical cases: -0.119 against
-+0.108. Missingness does not explain it. The two columns both called "Fitzpatrick" are
-measuring different constructs (§6, §3), and that difference is large enough to reverse the
-direction of the reported disparity.
+| state | CLIP self-vs-derm FST, bal. acc |
+|---|---|
+| S04 as published | -0.227 [-0.371, -0.041] |
+| after the D-012 tie-rule fix (D-024) | -0.227 [-0.371, -0.041], unchanged (measured) |
+| after the soft-target tie fix and regenerated split (D-028) | -0.180 [-0.379, -0.011] |
+| also without the 4 duplicate-image cases (D-025) | -0.151 [-0.350, -0.003] |
 
-### 10.3 Does the verdict *move*? The paired contrast [C]
+The direction never changed. The size fell by a third, and at no stage did it survive a
+multiple-comparison correction. A single-backbone, uncorrected interval just clear of zero is
+what this study would have published without an audit.
 
-Overlapping intervals in the tables above do not establish that the gaps differ from each
-other. The quantity that does is `gap(label_a) - gap(label_b)`, bootstrapped paired on the
-same cases (D-022). On the four-way-complete sample:
+### 10.4 What this means [C/S]
 
-| Label pair | balanced-accuracy contrast | verdict |
-|---|---|---|
-| self-report vs dermatologist FST | **-0.227 [-0.371, -0.041]** | moves |
-| dermatologist FST vs Monk US | **+0.129 [+0.024, +0.303]** | moves |
-| self-report vs Monk US | -0.098 [-0.283, +0.191] | moves on macro AUC only |
-| self-report vs Monk India | +0.026 [-0.296, +0.250] | moves on macro AUC only |
-| dermatologist FST vs Monk India | +0.253 [-0.082, +0.419] | moves on macro AUC only |
-| **Monk US vs Monk India** | +0.124 [-0.230, +0.345] | **does not move** |
+1. **Label choice changes what a single-label audit reports.** On each working backbone one
+   label of four produces a reported disparity and three do not. Which label does so depends on
+   the backbone. An auditor picking one label, as standard practice does, gets an answer
+   decided partly by that pick (§10.1).
+2. **SCIN cannot establish that the difference between labels is real.** With darkest
+   common-sample strata of 247, 82, 35 and 9 cases, the pre-registered paired test does not
+   clear Holm on either working backbone (§10.2). So the data cannot separate "the labels
+   measure the disparity differently" from "a thin stratum is noisy".
+3. Read together, these are the finding. **At SCIN's scale a skin-tone fairness audit is
+   underpowered to tell whether its own verdict depends on the label it used, and its verdict
+   does visibly change with that label.** Both cannot be ignored. An audit that reports one
+   label's gap with a clean interval is reporting a number the same data would not reproduce
+   under the next label. That is the measurement-validity result, stated without overreach
+   (D-006).
+4. What would settle it: darker strata several times larger (the contrast intervals are
+   roughly ±0.15 to ±0.2 now), or a second dataset with simultaneous labels. §7 explains why
+   none of the excluded datasets qualify.
 
-Five of the six pairs move the verdict on at least one metric. The headline is the first row:
-two labels that a reader would both call "Fitzpatrick skin type" produce reported disparities
-differing by 0.227 balanced accuracy, with an interval clear of zero, on identical cases and
-an identical model.
-
-The pair that does *not* move is the one §3 found agrees most (quadratic weighted kappa
-0.632, the highest in the dataset). So the two halves of this repo line up: where the labels
-agree, the verdict is stable; where they measure different constructs, it is not. That is a
-far better result than either half alone, because it rules out "any two labels give different
-answers, this is just noise".
-
-**Not quotable (D-023):** every macro-AUC contrast involving Monk India on the complete
-sample rests on a 9-case darkest stratum whose AUC interval runs [0.000, 0.650]. Those rows
-stay in the table with their denominators and are excluded from the claims above.
-
-### 10.4 Across three backbones: what replicates and what does not [C]
-
-D-020 runs three frozen backbones so that no conclusion rests on one model's quirks. The
-paired contrast between the two Fitzpatrick labels, on the 1,412 four-way-complete cases:
-
-| backbone | macro AUC of probe | balanced-accuracy contrast | macro-AUC contrast |
-|---|---|---|---|
-| CLIP ViT-B/32 | 0.753 | **-0.227 [-0.371, -0.041]** | -0.037 [-0.171, +0.062] |
-| DINOv2-small | 0.736 | -0.120 [-0.285, +0.032] | **-0.156 [-0.271, -0.037]** |
-| ResNet-50 | 0.593 | **-0.174 [-0.283, -0.032]** | -0.150 [-0.252, +0.014] |
-
-**What replicates:** the self-report vs dermatologist Fitzpatrick contrast is negative on all
-six (backbone, metric) cells and clears zero on at least one metric for every backbone. So
-the claim that the two "Fitzpatrick" columns give different fairness verdicts does not
-depend on the model. The Monk US vs Monk India contrast never clears zero, on any backbone
-or metric. On the full sample, self-reported Fitzpatrick gives a negative balanced-accuracy
-gap on all three (-0.127, -0.107, -0.087; the first two clear zero).
-
-**What does not replicate:** *which* metric clears zero varies by backbone, and so does the
-count of label pairs that move. CLIP moves 5 of 6 pairs, DINOv2 and ResNet-50 move 2 of 6,
-and some of those rest on the 9-case Monk-India stratum (D-023). So "most label pairs move
-the verdict" is a CLIP result and is not claimed. The claim is the narrower and more robust
-one: **the two Fitzpatrick labels disagree about the disparity on every model, and the two
-Monk rater pools agree on every model.**
-
-ResNet-50 is the noise-floor control (D-021). That its Fitzpatrick contrast still clears zero
-even though the probe barely works is consistent with the effect coming from who lands in
-which stratum, not from the model. It is supporting evidence only and is never quoted as a
-fairness finding of its own.
+**Not quotable (D-023):** every contrast involving Monk-India on the complete sample rests on a
+9-case darkest stratum.

@@ -9,39 +9,35 @@ much, and whether the fairness verdict changes depending on which one you pick.
 
 ---
 
-## CURRENT CHECKPOINT: v0.4 / 2026-12-31 (S04, the question has an answer)
+## CURRENT CHECKPOINT: v0.6 / 2026-12-31 (S05 audited, S06 app built)
 
 | | |
 |---|---|
-| **Done** | Stratified fairness metrics with bootstrap CIs, swappable label, and a paired contrast between labels |
-| **App state** | `load`, `harmonize`, `agreement`, `targets`, `features`, `classify`, `fairness`. No UI |
-| **Tests** | 161 pass (123 fast, 38 network/slow). `ruff check` clean |
-| **Last handoff** | [S04](docs/handoffs/2026-12-31_s04_fairness.md) |
+| **Done** | Audit round 1 with every finding verified and fixed; tie rule corrected and split regenerated; Holm plus replication rule (D-029); Streamlit app |
+| **App state** | Full pipeline, plus `verdict.py`, `view.py`, `app/streamlit_app.py` |
+| **Tests** | 182 pass (142 fast, 40 network/slow). `ruff check` clean |
+| **Last handoffs** | [S05](docs/handoffs/2026-12-31_s05_audit.md), [S06](docs/handoffs/2026-12-31_s06_app.md) |
 | **Windows box** | Not needed |
 
-### What S04 found
-On the same 1,412 cases with the same model, self-reported and dermatologist-estimated
-Fitzpatrick give fairness gaps that differ significantly: the paired contrast is
--0.227 [-0.371, -0.041] balanced accuracy on CLIP. It is negative on all three backbones and
-clears zero on at least one metric for each. Monk US vs Monk India, the pair S02 found agrees
-most, never moves on any backbone. So the verdict is stable where labels measure the same
-construct and moves where they measure different ones. Full tables are in RESEARCH §10.
-
-On the full sample the direction is striking. Self-reported Fitzpatrick reports a
-significant disparity favouring *darker* skin (-0.127 [-0.245, -0.003]), and US Monk reports
-one favouring *lighter* skin on macro AUC (+0.106 [+0.019, +0.178]).
+### Where the result stands now
+The S04 headline did not survive the audit. Under the pre-registered D-029 bar, **no label pair
+moves the verdict**. The self-vs-dermatologist Fitzpatrick contrast is negative on every model
+and metric but fails Holm on both working backbones. Single-label audits still disagree: on
+each working backbone exactly one of the four labels reports a disparity against darker skin,
+and it is a different label each time. The honest finding (RESEARCH §10.4): at SCIN's scale a
+fairness audit can't tell whether its verdict depends on the label, and its verdict visibly
+changes with the label.
 
 ### Next exact task
-Start **S05**: `code-reviewer` audit of `features.py`, `classify.py`, `fairness.py` and their
-tests against the four PLAN S05 targets. Verify each finding before fixing. Then write a
-decision row on multiple comparisons (6 pairs × 2 metrics × 3 backbones, none corrected yet).
+Start **S07**, the write-up, per the S06 handoff. Plots from the saved parquets. The verdict
+table comes from `python -m skin_tone_labels.verdict`.
 
 ### Open questions for Dom
-- S04 added the paired contrast (D-022), which wasn't in the plan. Without it the headline had
-  no test behind it.
-- Multiple-comparison correction: state one (e.g. Holm within backbone), or rest the claim on
-  cross-backbone replication? I lean towards both. It's your call before the write-up.
-- ResNet-50 (D-021) and the project name are still open from S03.
+- The headline is now modest. Is that the framing you want the write-up to lead with? (I think
+  it's the stronger paper: the audit trail is part of the contribution.)
+- Project name is still provisional.
+- `Other` is now 52.5% of evaluation labels (D-028). Balanced accuracy and macro AUC stay the
+  metrics.
 
 ---
 
@@ -50,12 +46,14 @@ decision row on multiple comparisons (6 pairs × 2 metrics × 3 backbones, none 
 - [x] S02 Agreement statistics (weighted kappa, Krippendorff alpha, Bland-Altman)
 - [x] S03 Condition classifier (linear probes on frozen features, 3 variants)
 - [x] S04 Stratified fairness metrics with bootstrap CIs, swappable stratification label
-- [ ] S05 Audit round 1
-- [ ] S06 Streamlit app: change the stratification label, watch the verdict move
+- [x] S05 Audit round 1
+- [x] S06 Streamlit app: change the stratification label, watch the verdict move
 - [ ] S07 Write-up, plots, limitations
 - [ ] Final: polish and ship
 
 ## Prior checkpoints
+- v0.4 / 2026-12-31 (S04): fairness metrics and paired contrast. Headline -0.227 on CLIP,
+  later shown fragile by S05. [handoff](docs/handoffs/2026-12-31_s04_fairness.md)
 - v0.3 / 2026-12-31 (S03): three frozen backbones, fixed split, out-of-fold predictions.
   CLIP 0.753 / DINOv2 0.736 / ResNet-50 0.593 macro AUC.
   [handoff](docs/handoffs/2026-12-31_s03_classifier.md)
