@@ -10,36 +10,34 @@ predictor. The honest answer may be no, and that is a publishable result.
 
 ---
 
-## CURRENT CHECKPOINT: v0.8 / 2026-12-31 (S06, audit round 1: no leakage, nested oracle, the null holds)
+## CURRENT CHECKPOINT: v0.9 / 2027-01-01 (S07, Panama vs Suez: a null at both canals)
 
 | | |
 |---|---|
-| **Done** | Three audits (`docs/audits/`), a slow test pinning `results/s05_panama.json`, stale D-023 tests and docs fixed, nested oracle re-run (D-041/D-042), ACP/SCA fixtures paraphrased, MIT LICENSE |
-| **Tests** | 490 fast, `ruff` clean; `test_harness_reproduces_the_bar.py` + `test_s05_results_pinned.py` 72 slow pass |
-| **Last handoff** | [S06](docs/handoffs/2026-12-31_s06_audit_round1.md) |
+| **Done** | Audit a1/b4/b5 closed (D-043/D-044), Suez bar fixed then scored (D-045/D-046), PortWatch validated at Bosporus (D-047), shared covariates pulled, `docs/img/panama_vs_suez` figure (D-048) |
+| **Tests** | 527 fast, `ruff` clean |
+| **Last handoff** | [S07](docs/handoffs/2027-01-01_s07_panama_vs_suez.md) |
 | **Windows box** | Not needed before S10 |
 
-### The result, after the audit: still a null against the bar (D-040)
-| WAPE % (h=2 / h=4) | mean52 (superseded bar) | **mean4 (the bar)** | `sarimax_exog` | `gbm_exog` | `gbm_exog` nested oracle |
-|---|---|---|---|---|---|
-| Panama, 259/257 origins | 8.98 / 9.35 | **5.24 / 5.67** | 7.05 / 6.57 | 6.13 / 6.86 | 6.52 / 6.79 |
+### The result: announced policy does not beat persistence at either canal
+| WAPE % (h=2 / h=4) | **mean4 (the bar)** | `sarimax_exog` | `gbm_exog` | `gbm_exog` nested oracle |
+|---|---|---|---|---|
+| Panama, 259/257 origins | **5.24 / 5.67** | 7.05 / 6.57 | 6.13 / 6.86 | 6.52 / 6.79 |
+| Suez, 259/257 origins | **4.97 / 6.03** | 9.65 / 10.36 | 6.19 / 7.54 | 6.19 / 7.11 |
 
-- **No leakage.** The headline table rebuilds from the forecasts with zero difference.
-  Against mean4 every covariate model loses. For `gbm_exog` at h=2 the 90% CI is [-32%, -2%],
-  n_eff 72-158 (not the 49-71 the S05 handoff gave, which was against mean52).
-- **The nested oracle loses too (D-042).** Given everything the real run knew plus the realised
-  covariates, no model in the pool beats mean4. `gbm_exog:oracle` 90% CI is [-42%, -7%] /
-  [-36%, -4%]. Caveat: in 6 of 8 cells it is worse than its real run, so it bounds what *these*
-  models extract, not what any model could.
-- The signal is real but small: `gbm_exog` beats the circular shifts (p = 0.048; only 18 of 20
-  shifts distinct). Draft-restricted weeks sit 3.0 transits/day **lower relative to trend than
-  unrestricted weeks** (-1.85 against +1.19; random-date p = 0.013, **5 episodes**).
+- Every exogenous-only point estimate is below zero at both canals, and no interval sits
+  wholly above it. One interval does not exclude an improvement: Panama `sarimax_exog` h=4,
+  [-35%, +3.6%]. Suez SPA p = 0.95 / 0.75.
+- Signal is real but small at both: `gbm_exog` beats the circular shifts (p = 0.048 each).
+- Suez covariates are SCA toll circulars only. They cannot see the Red Sea diversion.
+- **PortWatch undercounts Bosporus by a growing margin**: about -7% through 2022, -16% in
+  2025 and -22 to -31% in 2026 against the ministry's counts. The target's error is not
+  stationary.
 
 ### Next exact task
-Start **S07**, and first fix the three latent audit findings it would hit: a1 (monthly
-`_leadNm` routed as state in `models/design.py`), b4 (the D-007 Hormuz exclusion in
-`stats/tests.py`), b5 (the power sentence when the whole CI is positive). Then check which
-baseline is strongest on Suez's scored window before reading any Suez result (D-040).
+Pre-register the five-series generalisation (Bab el-Mandeb, Malacca, Cape, Gibraltar,
+Bosporus) on the shared covariates now pulled, commit it, then run it. Also still open from
+S07: the ACP (Panama) validation series was never fetched.
 
 ### Open questions for Dom
 - Unchanged: the SCA fixture (keep it or paraphrase it), the CDS account and GRIB decoder,
@@ -55,12 +53,15 @@ baseline is strongest on Suez's scored window before reading any Suez result (D-
 - [x] S04 Announcement parsers: ACP advisories and SCA circulars
 - [x] S05 Panama models, oracle and placebos
 - [x] S06 Audit round 1 (three reviewers)
-- [ ] S07 Generalise, and the Panama-vs-Suez comparison
+- [~] S07 Generalise, and the Panama-vs-Suez comparison (comparison done; five-series run open)
 - [ ] S08 Showcase hardening
 - [ ] S09 Streamlit app and write-up
 - [ ] S10 GPU arm — gated, optional, needs a new decision row
 
 ## Prior checkpoints
+- **v0.8 / 2026-12-31 (S06, audit round 1: no leakage, nested oracle, the null holds).**
+  Three audits, nested oracle (D-041/D-042), Panama still a null against mean4. Handoff:
+  [S06](docs/handoffs/2026-12-31_s06_audit_round1.md).
 - **v0.7 / 2026-12-31 (S05, Panama scored: no skill beyond persistence).** Design matrix,
   covariate models, comparison statistics, oracle, ablation and placebos, run on Panama.
   Against mean4 (D-040) every covariate model loses. Handoff:
