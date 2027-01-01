@@ -65,3 +65,35 @@ def test_table_bh_and_pool_tests_run():
 
 def test_bh_matches_hand_computation():
     assert st.bh_adjust([0.01, 0.04, 0.03]) == pytest.approx([0.03, 0.04, 0.04])
+
+
+def test_hormuz_after_the_cutoff_is_out_of_every_comparison_unless_asked():
+    """D-007 (audit b4): the stats path applies the same exclusion as score_forecasts."""
+    from chokepoint import results
+
+    f = _forecasts(n=120, improve=0.2).assign(chokepoint=results.HORMUZ)
+    f["target_week"] = np.tile(pd.date_range("2024-06-02", periods=120, freq="7D"), 2)
+    late = f["target_week"] >= results.HORMUZ_HEADLINE_CUTOFF
+    assert late.any() and (~late).any()
+    kept = st.aligned_errors(f, "m", "mean52", results.HORMUZ, 4)
+    assert kept.index.max() < results.HORMUZ_HEADLINE_CUTOFF
+    assert len(kept) == (~late).sum() // 2
+    everything = st.aligned_errors(f, "m", "mean52", results.HORMUZ, 4, headline=False)
+    assert len(everything) == 120
+    losses = st._loss_matrix(f, ["mean52", "m"], results.HORMUZ, 4)
+    assert len(losses) == len(kept)
+    c = st.compare(f, "m", "mean52", results.HORMUZ, 4)
+    assert c.n_origins == len(kept)
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "needle"),
+    [(-0.30, -0.02, "worse"), (-0.05, 0.08, "cannot rule out improvements smaller than 8.0%"),
+     (0.03, 0.12, "better")],
+)
+def test_the_power_sentence_has_three_cases(low, high, needle):
+    """Audit b5: an interval wholly above zero no longer reads as a bare upper bound."""
+    sentence = st.power_sentence(low, high)
+    assert needle in sentence
+    if low > 0:
+        assert "[3.0%, 12.0%]" in sentence and "cannot" not in sentence

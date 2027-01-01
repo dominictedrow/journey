@@ -37,7 +37,7 @@ from chokepoint import results as rs
 from chokepoint.backtest import run_backtest
 from chokepoint.features import parse_feature_name
 from chokepoint.models import EXOG_ONLY, covariate_pool
-from chokepoint.models.design import LEAD_PATTERN
+from chokepoint.models.design import LEAD_PATTERN, MONTHLY_LEAD_PATTERN
 
 __all__ = [
     "CONDITION_SEPARATOR",
@@ -53,7 +53,7 @@ __all__ = [
 EXHIBIT = "ablation"
 CONDITION_SEPARATOR = "|"
 
-#: ``(source, regex on the variable segment with any _leadNw suffix stripped, family)``.
+#: ``(source, regex on the variable segment with any _leadNw or _leadNm suffix stripped, family)``.
 #: Ordered: the first match wins. A feature no rule matches belongs to family ``<source>``.
 FAMILY_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
     ("acp_advisories", re.compile(r"^booking_slots_"), "acp.slots"),
@@ -66,7 +66,7 @@ FAMILY_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
 def family_of(name: str) -> str:
     """The family of one ``source.geography.variable`` feature name."""
     source, _geography, variable = parse_feature_name(str(name))
-    stem = LEAD_PATTERN.sub("", variable)
+    stem = MONTHLY_LEAD_PATTERN.sub("", LEAD_PATTERN.sub("", variable))
     for rule_source, pattern, family in FAMILY_RULES:
         if source == rule_source and pattern.search(stem):
             return family

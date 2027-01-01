@@ -15,6 +15,13 @@ The value in row ``s`` is the feature's row for week ``s``, whose ``available_at
 Under the oracle, every lead is usable: the harness then hands over the realised rows, and
 the shortest lead is the nearest thing the frame holds to the realised schedule.
 
+**Monthly lead features** (``..._lead3m``: CDS seasonal, EIA STEO; D-043): a forecast
+*for the month containing week* ``s``, issued ``N`` months earlier. Row ``s`` is the
+feature's row for week ``s``, kept only if its ``available_at`` is at most ``s - h`` weeks,
+and ``NaN`` otherwise. Unlike a weekly lead, the month length and the issue date vary, so
+the mask is per row rather than a fixed ``N >= h`` test. Under the oracle the masked column
+is unchanged and ``<name>__realised``, the unmasked row, is added beside it.
+
 **State features** (everything else, e.g. Gatun lake level): the latest value *published*
 by ``s - h`` weeks, an as-of join on ``available_at`` and never on ``week_start`` (D-006).
 Under the oracle, the value describing week ``s`` itself, whenever it was published.
@@ -43,17 +50,21 @@ import pandas as pd
 __all__ = [
     "LAG_COLUMNS",
     "LEAD_PATTERN",
+    "MONTHLY_LEAD_PATTERN",
     "REALISED_SUFFIX",
     "Design",
     "design_matrix",
     "drop_constant",
     "is_lag_column",
+    "lead_months",
     "lead_weeks",
     "usable_at",
     "with_presence",
 ]
 
 LEAD_PATTERN = re.compile(r"_lead(\d+)w$")
+#: A forecast for the month containing the row's week, issued N months earlier (D-043).
+MONTHLY_LEAD_PATTERN = re.compile(r"_lead(\d+)m$")
 LAG_COLUMNS: tuple[str, ...] = ("_y_last", "_y_mean4", "_y_mean52")
 PRESENT_SUFFIX = "__present"
 #: The oracle's concurrent value of a state feature, added beside its as-of column (D-041).
@@ -64,6 +75,12 @@ _WEEK = pd.Timedelta(days=7)
 def lead_weeks(feature: str) -> int | None:
     """``N`` for a ``..._leadNw`` feature, ``None`` for a state feature."""
     match = LEAD_PATTERN.search(str(feature))
+    return int(match.group(1)) if match else None
+
+
+def lead_months(feature: str) -> int | None:
+    """``N`` for a ``..._leadNm`` feature, ``None`` otherwise."""
+    match = MONTHLY_LEAD_PATTERN.search(str(feature))
     return int(match.group(1)) if match else None
 
 
@@ -120,6 +137,18 @@ def _realised_column(rows: pd.DataFrame, weeks: pd.DatetimeIndex) -> pd.Series:
     return rows.set_index("week_start")["value"].reindex(weeks)
 
 
+def _monthly_lead_column(
+    rows: pd.DataFrame, weeks: pd.DatetimeIndex, horizon: int
+) -> pd.Series:
+    # Week s's own row, if it was published by s - h. A later issue for the same month is
+    # not the same quantity under another lead, so nothing falls back to it.
+    indexed = rows.set_index("week_start")
+    value = indexed["value"].reindex(weeks)
+    published = indexed["available_at"].reindex(weeks)
+    known = published <= (weeks - horizon * _WEEK)
+    return value.where(known.to_numpy())
+
+
 def _state_column(rows: pd.DataFrame, weeks: pd.DatetimeIndex, horizon: int) -> pd.Series:
     # Latest published value as of s - h. If two rows share a publication date, the later
     # week is the fresher reading.
@@ -167,8 +196,8 @@ def design_matrix(
     **The oracle design nests the real one (D-041).** Under ``oracle`` every column of the
     real design is built exactly as the real run builds it: the as-of join on
     ``available_at`` never reaches past ``s - h``, so the extra rows the oracle is handed
-    cannot change it. The oracle then *adds* columns: ``<state>__realised``, the value for
-    week ``s`` itself, and every ``_leadNw`` feature too short for this horizon (N < h). So
+    cannot change it. The oracle then *adds* columns: ``<state>__realised`` and
+    ``<monthly lead>__realised``, the value for week ``s`` itself, and every ``_leadNw`` feature too short for this horizon (N < h). So
     the oracle holds everything the real run knows plus the future, and its score is a fair
     ceiling for the model rather than a swap of one information set for another.
     """
@@ -193,6 +222,10 @@ def design_matrix(
             continue
         if lead_weeks(name) is not None:
             columns[name] = _lead_column(block, weeks)
+        elif lead_months(name) is not None:
+            columns[name] = _monthly_lead_column(block, weeks, horizon)
+            if oracle:
+                columns[name + REALISED_SUFFIX] = _realised_column(block, weeks)
         else:
             columns[name] = _state_column(block, weeks, horizon)
             if oracle:

@@ -194,3 +194,54 @@ def test_exog_only_with_no_covariates_is_the_training_mean():
 def test_pool_refuses_unknown_names():
     with pytest.raises(KeyError):
         covariate_pool(names=["gbm"])
+
+
+MONTHLY = "cds_seasonal.panama_watershed.precip_mm_lead3m"
+
+
+def _monthly_rows(weeks: pd.DatetimeIndex) -> pd.DataFrame:
+    # A lead-3 forecast for each Sunday's month: issued on the 5th, two months before it.
+    rows = []
+    for w in weeks:
+        month = w.to_period("M").to_timestamp()
+        issue = month - pd.DateOffset(months=2) + pd.Timedelta(days=4)
+        rows.append((w, MONTHLY, float(month.month), issue))
+    return _frame(rows)
+
+
+@pytest.mark.parametrize("horizon", [2, 4])
+def test_monthly_lead_reads_its_own_week_masked_by_publication(horizon):
+    """D-043 (audit a1): a ``_leadNm`` row is the forecast for week s's month. It is kept
+    only if published by s - h, never replaced by a later issue's different lead."""
+    weeks = _weeks(60)
+    y = pd.Series(np.arange(60.0), index=weeks)
+    X = _monthly_rows(weeks)
+    design = dz.design_matrix(y, horizon, X=X)
+    col = design.train[MONTHLY]
+    published = X.set_index("week_start")["available_at"]
+    for week, value in col.items():
+        if published[week] <= week - horizon * WEEK:
+            assert value == week.month
+        else:
+            assert np.isnan(value)
+    assert col.notna().sum() > 0
+
+
+def test_the_oracle_nests_a_monthly_lead_and_adds_the_unmasked_row():
+    weeks = _weeks(60)
+    y = pd.Series(np.arange(60.0), index=weeks)
+    X = _monthly_rows(weeks)
+    # Make one week's issue late, so the mask bites and the oracle has something to add.
+    late = weeks[40]
+    X.loc[X["week_start"] == late, "available_at"] = late
+    real = dz.design_matrix(y, 2, X=X)
+    perfect = dz.design_matrix(y, 2, X=X, oracle=True)
+    pd.testing.assert_frame_equal(perfect.train[list(real.columns)], real.train)
+    assert np.isnan(real.train.loc[late, MONTHLY])
+    assert perfect.train.loc[late, MONTHLY + dz.REALISED_SUFFIX] == late.month
+
+
+def test_a_monthly_lead_is_not_a_state_or_weekly_lead_feature():
+    assert dz.lead_months(MONTHLY) == 3 and dz.lead_weeks(MONTHLY) is None
+    assert dz.lead_months(SLOTS) is None and dz.lead_months(LEVEL) is None
+    assert dz.lead_months("economic.us.brent_usd_lead0m") == 0

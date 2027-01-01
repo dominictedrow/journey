@@ -16,6 +16,18 @@ default for ``diebold_mariano_test`` when the horizon is passed, and one rule se
 the DM statistic and the interval, so they cannot disagree. Overlapping h-step forecasts
 make ``d`` an MA(h-1) at least, and the ``n ** (1/3)`` floor covers the autocorrelation the
 drought leaves on top of that.
+
+**Headline rows only, by default** (D-007, audit b4). Every function here drops Hormuz
+target weeks from 2026-03-01 through :func:`chokepoint.results.headline_rows`, the same
+filter ``score_forecasts`` applies. ``headline=False`` keeps them, for the separate Hormuz
+table and nothing else.
+
+**The power sentence** (D-044, audit b5). ``X`` is the upper end of the 90% interval for the
+relative improvement: the largest improvement the data do not rule out. The MDE at 80% power
+is reported beside it, in ``mde80``, and is not the ``X`` of the sentence. The sentence has
+three cases: the interval below zero (the model is worse), straddling zero (the
+pre-registered wording), and above zero (the model is better, and improvements beyond ``X``
+are still ruled out).
 """
 
 from __future__ import annotations
@@ -27,6 +39,8 @@ from dataclasses import asdict, dataclass
 import numpy as np
 import pandas as pd
 
+from chokepoint.results import headline_rows
+
 __all__ = [
     "DELTA",
     "Comparison",
@@ -37,6 +51,7 @@ __all__ = [
     "hac_se",
     "mcs",
     "nw_lags",
+    "power_sentence",
     "spa",
 ]
 
@@ -64,10 +79,21 @@ def hac_se(d: Sequence[float], lags: int) -> float:
     return float(math.sqrt(max(variance, 0.0) / n))
 
 
+def _scored(forecasts: pd.DataFrame, headline: bool) -> pd.DataFrame:
+    return headline_rows(forecasts) if headline else forecasts
+
+
 def aligned_errors(
-    forecasts: pd.DataFrame, model: str, benchmark: str, chokepoint: str, horizon: int
+    forecasts: pd.DataFrame,
+    model: str,
+    benchmark: str,
+    chokepoint: str,
+    horizon: int,
+    *,
+    headline: bool = True,
 ) -> pd.DataFrame:
     """``y_true``, model and benchmark predictions on the target weeks both forecast."""
+    forecasts = _scored(forecasts, headline)
     block = forecasts.loc[
         (forecasts["chokepoint"] == chokepoint) & (forecasts["horizon"] == int(horizon))
     ]
@@ -114,11 +140,12 @@ def compare(
     horizon: int,
     *,
     delta: float = DELTA,
+    headline: bool = True,
 ) -> Comparison:
     """One model against one benchmark, with the power sentence PREREGISTRATION requires."""
     from statsmodels.tsa.stattools import diebold_mariano_test
 
-    frame = aligned_errors(forecasts, model, benchmark, chokepoint, horizon)
+    frame = aligned_errors(forecasts, model, benchmark, chokepoint, horizon, headline=headline)
     n = len(frame)
     if n < 10:
         raise ValueError(f"{chokepoint} h={horizon}: only {n} aligned origins")
@@ -140,13 +167,7 @@ def compare(
     low, high = rel - _Z90 * se_rel, rel + _Z90 * se_rel
     equivalent = bool(low > -delta and high < delta)
     mde = _Z80 * se_rel
-    sentence = (
-        f"we can rule out improvements larger than {100 * max(high, 0):.1f}%; "
-        f"we cannot rule out improvements smaller than {100 * max(high, 0):.1f}%"
-        if high > 0
-        else f"the model is worse: the 90% interval for the improvement tops out at "
-        f"{100 * high:.1f}%"
-    )
+    sentence = power_sentence(low, high)
     total = frame["y_true"].abs().sum()
     return Comparison(
         chokepoint=chokepoint,
@@ -170,6 +191,25 @@ def compare(
     )
 
 
+def power_sentence(low: float, high: float) -> str:
+    """The sentence a 90% interval ``[low, high]`` for the relative improvement licenses."""
+    if high <= 0:
+        return (
+            f"the model is worse: the 90% interval for the improvement tops out at "
+            f"{100 * high:.1f}%"
+        )
+    if low > 0:
+        return (
+            f"the model is better: the 90% interval for the improvement is "
+            f"[{100 * low:.1f}%, {100 * high:.1f}%]; we can rule out no improvement, and "
+            f"improvements larger than {100 * high:.1f}%"
+        )
+    return (
+        f"we can rule out improvements larger than {100 * high:.1f}%; "
+        f"we cannot rule out improvements smaller than {100 * high:.1f}%"
+    )
+
+
 def bh_adjust(pvalues: Sequence[float]) -> np.ndarray:
     from statsmodels.stats.multitest import multipletests
 
@@ -183,6 +223,7 @@ def comparison_table(
     *,
     chokepoints: Sequence[str],
     horizons: Sequence[int] = (2, 4),
+    headline: bool = True,
 ) -> pd.DataFrame:
     """Every model against its series' bar, with BH across the series x horizon family.
 
@@ -190,7 +231,7 @@ def comparison_table(
     The BH family is fixed per model: one model's p-values across series and horizons.
     """
     rows = [
-        asdict(compare(forecasts, model, benchmark_for(cp, h), cp, h))
+        asdict(compare(forecasts, model, benchmark_for(cp, h), cp, h, headline=headline))
         for model in models
         for cp in chokepoints
         for h in horizons
@@ -203,8 +244,14 @@ def comparison_table(
 
 
 def _loss_matrix(
-    forecasts: pd.DataFrame, models: Sequence[str], chokepoint: str, horizon: int
+    forecasts: pd.DataFrame,
+    models: Sequence[str],
+    chokepoint: str,
+    horizon: int,
+    *,
+    headline: bool = True,
 ) -> pd.DataFrame:
+    forecasts = _scored(forecasts, headline)
     block = forecasts.loc[
         (forecasts["chokepoint"] == chokepoint) & (forecasts["horizon"] == int(horizon))
         & forecasts["model"].isin(list(models))
@@ -231,11 +278,14 @@ def spa(
     *,
     reps: int = 2000,
     seed: int = 0,
+    headline: bool = True,
 ) -> dict:
     """Hansen's SPA: does any model in the pool beat ``benchmark``? Stationary bootstrap."""
     from arch.bootstrap import SPA
 
-    losses = _loss_matrix(forecasts, [benchmark, *models], chokepoint, horizon)
+    losses = _loss_matrix(
+        forecasts, [benchmark, *models], chokepoint, horizon, headline=headline
+    )
     block = _block_size(losses)
     test = SPA(
         losses[benchmark].to_numpy(), losses[list(models)].to_numpy(), block_size=block,
@@ -260,11 +310,12 @@ def mcs(
     size: float = 0.10,
     reps: int = 2000,
     seed: int = 0,
+    headline: bool = True,
 ) -> dict:
     """The Model Confidence Set, with its **size** reported beside its membership."""
     from arch.bootstrap import MCS
 
-    losses = _loss_matrix(forecasts, models, chokepoint, horizon)
+    losses = _loss_matrix(forecasts, models, chokepoint, horizon, headline=headline)
     block = _block_size(losses)
     test = MCS(losses, size=size, reps=reps, block_size=block, bootstrap="stationary",
                seed=seed)
