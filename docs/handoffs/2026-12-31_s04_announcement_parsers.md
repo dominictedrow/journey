@@ -1,6 +1,6 @@
 # Handoff S04: announced policy as data, and what a held-out check found
 
-**Date:** 2026-12-31 | **Session:** S04 | **Commits:** `18bb33c`, `c69f2c7`, `c167603`, and this one | **Pushed:** yes, at session end
+**Date:** 2026-12-31 | **Session:** S04 | **Commits:** `18bb33c`, `c69f2c7`, `c167603`, and this one | **Pushed:** yes
 
 ## Done
 
@@ -132,11 +132,45 @@ and **must never go into a builder's brief**.
 two. Neither touched git, spawned an agent, edited outside its paths or installed anything.
 Builder A was sent back once, with failing held-out sentences, and stayed inside its files.
 
+## Addendum, same session: the full archives, and the first real feature frame
+
+Run after the handoff above, at Dom's "continue":
+
+- **Both archives fetched**, polite and cached: 629 ACP advisories (three categories,
+  2002-2026) in 925 s and all 322 SCA circulars in 928 s. The `network`/`slow`
+  ground-truth tests **pass on the live cache** once two bugs were fixed (`61efcae`):
+  - The FAT drive's `._*` sidecars were globbed as data.
+  - **SCA's fetch honoured `start`**, and `build_features.py` passes `start=2018`. Every
+    renewal of a pre-2018 lineage would have parsed to nothing, with no error. The fetch now
+    reads the whole history up to `end`, and a test that fails on the old code pins this.
+- **The first assembled frame exists**: `data/snapshots/2027-01-01/features.parquet`,
+  `sha256 fca06357…`, 46,403 rows, 129 features from `acp_advisories`, `sca_circulars` and
+  `gatun`. The other five sources were not run (ENSO's ~600 requests and Open-Meteo's
+  multi-year pull are their own politeness decision; CDS and EIA are still blocked). The
+  gatun projection features are refused at build time, as D-032 predicts, and **this fetch
+  archived their first vintage** (2027-01-01), so the accumulation S03 asked for has started.
+- **Checked by hand against the record:**
+  - Slots at lead 2 read 24 for February 2024, not A-48's 18, which shows only at leads of
+    seven weeks or more.
+  - The week of 14 Jan 2024 is the exact daily mean of 20 and 24.
+  - The Neopanamax draft at lead 2 reads **43.5 for the week of 25 June 2023**: A-22 had
+    announced it and A-30 later postponed it. The series records what was believed, not
+    what happened, which is the property the features exist for.
+- **Two things S05 must decide, not fill silently:**
+  - **There are no slot rows before November 2023**, because normal capacity is never
+    announced. Whether "nothing announced" means normal capacity is a modelling choice
+    with a leakage angle, and it needs a decision row.
+  - **3 of 259 advisories since 2018 have no parseable header**, all 2026, including two
+    lane-outage notices (ADV-06-2026 and ADV-15-26). They are skipped with a warning.
+- **`arch` is not installed.** S05's Hansen SPA and Model Confidence Set need it, and
+  adding it is a dependency decision. statsmodels 0.15 has Diebold-Mariano.
+- **`docs/PLAN.md` S05's headline sentence still says "beat the 4-week mean at Panama's
+  4.9% / 5.6%".** D-023 moved Panama's bar to the **52-week mean** (4.8 / 4.9). S05 must
+  use the 52-week mean.
+
 ## Next exact step
 
-Run the two full fetches once, politely. Then run the `network`/`slow` ground-truth tests,
-which must pass on the live cache, assemble the first real feature frame through
-`scripts/build_features.py`, and read `features.availability_report`. Then start **S05**,
+Done in the addendum: the fetches, the live tests and the first frame. Start **S05**,
 the Panama models, oracle and placebos. The announced-policy features now exist, and they
 are the only Panama covariates with point-in-time lead. The oracle should be run on them
 first.

@@ -16,7 +16,7 @@ predictor. The honest answer may be no, and that is a publishable result.
 |---|---|
 | **Done** | `announcements.py`, the contract both parsers share: an announcement table resolved point-in-time by "latest announced wins each day", with fixed-lead `_lead2w`/`_lead4w` rows. Hand-coded ground truth (88 ACP rows, 34 SCA rows) as package data. `sources/acp_advisories.py` and `sources/sca_circulars.py`, each scored on documents its author never saw |
 | **Tests** | 448 fast in ~30s, `ruff` clean, all eight sources importable |
-| **Data** | PortWatch snapshot unchanged. **Neither announcement archive has been fully fetched** — scores come from ~60 hand-cached documents |
+| **Data** | Full archives fetched: 629 ACP advisories, 322 SCA circulars. **First assembled feature snapshot** `2027-01-01`, 46,403 rows, 129 features, `sha256 fca06357…`; the live ground-truth tests pass on it |
 | **Last handoff** | [S04](docs/handoffs/2026-12-31_s04_announcement_parsers.md) |
 | **Windows box** | Not needed before S10 |
 
@@ -40,13 +40,17 @@ relative** (`PREREGISTRATION.md`). Panama's bar is the **52-week mean, 4.8 / 4.9
 the windows where persistence is already worst, and they are small.
 
 ### Next exact task
-1. Run `acp_advisories.SOURCE.fetch` and `sca_circulars.SOURCE.fetch` once, politely (~20
-   minutes, cached; SCA from 2016 or earlier so renewals have their lineage). Then run the
-   `network`/`slow` ground-truth tests, which must pass on the live cache.
-2. `scripts/build_features.py` → the first real assembled frame; read
-   `features.availability_report`.
-3. Start **S05** (Panama models, oracle, placebos). Run the oracle on the announced-policy
-   features first: they are the only Panama covariates with point-in-time lead (D-032).
+Start **S05**, the Panama models, oracle and placebos, on `data/snapshots/2027-01-01/features.parquet`
+(129 features: ACP, SCA and gatun). Run the oracle on the announced-policy features first:
+they are the only Panama covariates with point-in-time lead (D-032). Three things to settle
+before code:
+1. **Panama's bar is the 52-week mean** (D-023), although `docs/PLAN.md` S05 still says
+   the 4-week mean.
+2. **There are no slot rows before November 2023**, because normal capacity is never
+   announced. Whether "nothing announced" means normal capacity is a decision row, not a
+   silent fill.
+3. **`arch` is not installed**, and the SPA and Model Confidence Set need it. That is a
+   dependency decision.
 
 ### Open questions for Dom
 - **The SCA test fixture is 16 KB of trimmed real circular payloads.** That follows S03's

@@ -12,15 +12,69 @@
         "year"
       ],
       "date_max": "2026-12-28",
-      "date_min": "2006-08-12",
-      "fetched_at_utc": "2027-01-01T04:00:16Z",
-      "note": "629 advisories, index years 2002-2026",
+      "date_min": "2013-01-21",
+      "fetched_at_utc": "2027-01-01T04:19:02Z",
+      "note": "259 advisories, index years 2018-2026",
       "path": "data/snapshots/2027-01-01/acp_advisories.parquet",
-      "rows": 629,
+      "rows": 259,
       "schema_version": "1",
-      "sha256": "5449ad5f6dad7f124ce5c5cf4a8d066b57ccd7d62fce4892c80e04ca36c72b14",
+      "sha256": "db4fe0b7b34e999dafa6228569f87d84a74c0570298a5ad761a50e3e987f738c",
       "source": "acp_advisories",
       "url": "https://pancanal.com/en/maritime-services/advisory-to-shipping/"
+    },
+    {
+      "columns": [
+        "available_at",
+        "feature",
+        "value",
+        "week_start"
+      ],
+      "date_max": "2027-02-21",
+      "date_min": "2017-12-17",
+      "fetched_at_utc": "2027-01-01T04:19:33Z",
+      "note": "acp_advisories: 7514 rows, 22 features, 2018-04-01 to 2026-12-27; gatun: 509 rows, 9 features, 2017-12-31 to 2027-02-21; sca_circulars: 38380 rows, 98 features, 2017-12-17 to 2027-01-24",
+      "path": "data/snapshots/2027-01-01/features.parquet",
+      "rows": 46403,
+      "schema_version": "1",
+      "sha256": "fca06357e8cbb175feccc230a9706935eedffd7b7244e0c8caa91e7849a5dfbd",
+      "source": "features",
+      "url": "assembled from chokepoint.sources; see data/MANIFEST.json rows per source"
+    },
+    {
+      "columns": [
+        "date",
+        "level_ft"
+      ],
+      "date_max": "2026-12-30",
+      "date_min": "1965-01-01",
+      "fetched_at_utc": "2027-01-01T04:19:11Z",
+      "note": "",
+      "path": "data/snapshots/2027-01-01/gatun_history.parquet",
+      "rows": 22644,
+      "schema_version": "1",
+      "sha256": "1fe4fc8ff8547e156c2bde799e985af500b5b6fab96f03b299e8f7ad98304f6a",
+      "source": "gatun_history",
+      "url": "https://evtms-rpts.pancanal.com/eng/h2o/Download_Gatun_Lake_Water_Level_History.csv"
+    },
+    {
+      "columns": [
+        "date",
+        "projected_level_ft",
+        "projected_neopanamax_draft_ft",
+        "projected_panamax_draft_ft",
+        "projected_surcharge_pct",
+        "vintage_date"
+      ],
+      "date_max": "2027-03-02",
+      "date_min": "2027-01-01",
+      "fetched_at_utc": "2027-01-01T04:19:10Z",
+      "note": "vintage downloaded 2027-01-01",
+      "path": "data/snapshots/2027-01-01/gatun_projection.parquet",
+      "rows": 61,
+      "schema_version": "1",
+      "sha256": "2cec1e320457ce4a87563b5377dc211a4186e87d43f6c40407bab40e6dc10447",
+      "source": "gatun_projection",
+      "url": "https://evtms-rpts.pancanal.com/eng/h2o/Gatun_Water_Level_Projection.csv"
     },
     {
       "columns": [
@@ -66,7 +120,7 @@
       ],
       "date_max": "2026-12-23",
       "date_min": "1995-01-01",
-      "fetched_at_utc": "2027-01-01T04:15:44Z",
+      "fetched_at_utc": "2027-01-01T04:19:13Z",
       "note": "322 index rows harvested; payloads via https://www.suezcanal.gov.eg/SCAAPI/api/values/GetUpdatedCircularsAndArticles",
       "path": "data/snapshots/2027-01-01/sca_circulars.parquet",
       "rows": 322,
