@@ -65,6 +65,7 @@ __all__ = [
     "page_arcgis",
     "read_manifest",
     "record_manifest",
+    "redact",
     "snapshot_path",
     "write_snapshot",
 ]
@@ -86,7 +87,10 @@ SNAPSHOT_ROOT = DATA_DIR / "snapshots"
 MANIFEST_PATH = DATA_DIR / "MANIFEST.json"
 CACHE_DIR = DATA_DIR / "cache"
 
-USER_AGENT = "chokepoint-research/0.1 (+https://github.com/dominictedrow/journey)"
+# Deliberately generic. A User-Agent is sent to every third-party service this project
+# touches, and a repository URL carries an account name with it; the services here ask for
+# a contact string nowhere in their terms, so none is given.
+USER_AGENT = "chokepoint-research/0.1 (automated research client; polite, cached, backed off)"
 
 # IMF terms permit redistribution with attribution but prohibit automated bulk download
 # without permission, so the client is deliberately slow and incremental: one dataset per
@@ -100,6 +104,19 @@ DEFAULT_RETRIES = 5
 
 class FetchError(RuntimeError):
     """A fetch failed in a way that must not be papered over with partial data."""
+
+
+def redact(url: str) -> str:
+    """A URL with its query string replaced by ``?<query redacted>``.
+
+    Several sources here are keyed — EIA, USDA FAS, CDS — and a key travels in the query
+    string. An exception message gets printed into logs, pasted into a handoff and read by
+    whoever is debugging, and a manifest row is **committed to a public repository**, so
+    neither may carry a raw URL. Redaction happens at both boundaries rather than at every
+    call site, because the call sites are written by six different people.
+    """
+    head, separator, _ = url.partition("?")
+    return f"{head}?<query redacted>" if separator else head
 
 
 @dataclass(frozen=True)
@@ -256,7 +273,7 @@ def write_snapshot(
 
     entry = ManifestEntry(
         source=source,
-        url=url,
+        url=redact(url),
         fetched_at_utc=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         rows=len(frame),
         date_min=date_min,
@@ -403,7 +420,7 @@ def get_json(
             try:
                 response = client.get(url, params=params)
                 if response.status_code in (429, 500, 502, 503, 504):
-                    last = FetchError(f"{response.status_code} from {url}")
+                    last = FetchError(f"{response.status_code} from {redact(url)}")
                     continue
                 response.raise_for_status()
                 payload = response.json()
@@ -413,9 +430,9 @@ def get_json(
             if isinstance(payload, dict) and "error" in payload:
                 # An ArcGIS error body is not transient; retrying a bad `where` clause
                 # just asks the same wrong question five times.
-                raise FetchError(f"ArcGIS error from {url}: {payload['error']}")
+                raise FetchError(f"ArcGIS error from {redact(url)}: {payload['error']}")
             return payload
-        raise FetchError(f"giving up on {url} after {retries} attempts: {last}")
+        raise FetchError(f"giving up on {redact(url)} after {retries} attempts: {last}")
     finally:
         if owned:
             client.close()
@@ -460,7 +477,7 @@ def page_arcgis(
                 return
             offset += len(rows)
         raise FetchError(
-            f"page_arcgis hit the {max_pages}-page ceiling on {query_url}. "
+            f"page_arcgis hit the {max_pages}-page ceiling on {redact(query_url)}. "
             "Either the dataset grew enormously or the paging loop is not advancing; "
             "do not raise the ceiling without checking which."
         )

@@ -61,6 +61,8 @@ __all__ = [
     "SourceMeta",
     "as_feature_rows",
     "assemble",
+    "availability_report",
+    "drop_unusable",
     "feature_name",
     "parse_feature_name",
     "pivot_features",
@@ -498,6 +500,73 @@ def assemble(*frames: pd.DataFrame, name: str = "assembled features") -> pd.Data
             "and the comparison between them is a result, not a merge."
         )
     return validate_features(pd.concat(validated, ignore_index=True), name=name)
+
+
+def availability_report(frame: pd.DataFrame) -> pd.DataFrame:
+    """Per feature: how many rows, which weeks it covers, and when it was first knowable.
+
+    The table to read before believing any covariate did any work. ``first_available`` is
+    the one column that matters: a feature whose earliest publication date falls after the
+    last forecast origin contributed nothing to the run, however many rows it has.
+    """
+    validated = validate_features(frame)
+    if validated.empty:
+        return pd.DataFrame(
+            columns=[
+                "feature",
+                "rows",
+                "first_week",
+                "last_week",
+                "first_available",
+                "last_available",
+            ]
+        )
+    grouped = validated.groupby("feature", observed=True).agg(
+        rows=("value", "size"),
+        first_week=("week_start", "min"),
+        last_week=("week_start", "max"),
+        first_available=("available_at", "min"),
+        last_available=("available_at", "max"),
+    )
+    return grouped.reset_index()
+
+
+def drop_unusable(
+    frame: pd.DataFrame,
+    *,
+    last_cutoff: pd.Timestamp | str | date,
+    name: str = "feature frame",
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Split off the features no forecast origin in a run could have seen (D-032).
+
+    Returns ``(kept, dropped)``, where ``dropped`` is an :func:`availability_report` of the
+    features whose earliest publication date falls after ``last_cutoff``.
+
+    **This is not called for you, and it does not weaken the guard it relieves.** The
+    guard, ``backtest.assert_features_usable``, refuses such a feature precisely because a
+    silent drop would let a run report exogenous-only results produced without the
+    covariate it was meant to test, with a results table that looks identical either way
+    (D-025). So the caller asks for the split, in one place, and gets back a frame it is
+    expected to print.
+
+    What lands here is not a bug in most cases. It is the shape of a **single-vintage
+    forecast product**: the ACP water-level projection and EIA's STEO both serve only the
+    current issue, so in a fresh snapshot every row they carry is stamped with today and no
+    past origin could have had it. Those features become usable as vintages accumulate
+    under ``data/snapshots/`` (D-004), which is why each fetch archives its own. An
+    *announced* future week, by contrast, survives: availability is the test, never the
+    week it describes.
+    """
+    moment = pd.Timestamp(last_cutoff)
+    report = availability_report(frame)
+    if report.empty:
+        return validate_features(frame), report
+    unusable = report.loc[report["first_available"] > moment]
+    if unusable.empty:
+        return validate_features(frame), report.iloc[0:0]
+    validated = validate_features(frame, name=name)
+    kept = validated.loc[~validated["feature"].isin(set(unusable["feature"]))]
+    return validate_features(kept, name=name), unusable.reset_index(drop=True)
 
 
 def pivot_features(frame: pd.DataFrame) -> pd.DataFrame:

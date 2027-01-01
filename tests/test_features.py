@@ -659,3 +659,92 @@ def test_loading_an_unknown_source_says_what_is_known():
 
     with pytest.raises(KeyError, match="not a planned source"):
         sources.load("baltic_dry")
+
+
+# --------------------------------------------------------------------------------------
+# Single-vintage forecast products (D-032)
+# --------------------------------------------------------------------------------------
+
+
+def single_vintage_frame() -> pd.DataFrame:
+    """What a forecast product looks like when only today's issue has been archived.
+
+    The ACP water-level projection and EIA's STEO both serve the current vintage only, so
+    in a fresh snapshot every row of theirs is stamped with today. The rows are correct and
+    they are unusable: no past origin could have seen them.
+    """
+    future = sundays("2027-01-17", 4)
+    return pd.DataFrame(
+        {
+            "week_start": future,
+            "feature": "gatun.gatun_lake.projected_level_ft_lead2w",
+            "value": [82.1, 82.0, 81.8, 81.7],
+            "available_at": pd.Timestamp("2026-12-31"),
+        }
+    )
+
+
+def test_availability_report_names_the_first_origin_each_feature_could_serve():
+    frame = features.assemble(
+        simple_frame(feature="economic.global.brent_spot", periods=4, start="2026-11-01"),
+        single_vintage_frame(),
+    )
+    report = features.availability_report(frame)
+    assert set(report["feature"]) == {
+        "economic.global.brent_spot",
+        "gatun.gatun_lake.projected_level_ft_lead2w",
+    }
+    row = report.set_index("feature").loc["gatun.gatun_lake.projected_level_ft_lead2w"]
+    assert row["first_available"] == pd.Timestamp("2026-12-31")
+    assert row["rows"] == 4
+
+
+def test_drop_unusable_removes_a_single_vintage_product_and_says_so():
+    frame = features.assemble(
+        simple_frame(feature="economic.global.brent_spot", periods=4, start="2026-11-01"),
+        single_vintage_frame(),
+    )
+    kept, dropped = features.drop_unusable(frame, last_cutoff="2026-12-27")
+    assert set(kept["feature"]) == {"economic.global.brent_spot"}
+    assert list(dropped["feature"]) == ["gatun.gatun_lake.projected_level_ft_lead2w"]
+    assert dropped.iloc[0]["rows"] == 4
+    # And what is left now satisfies the guard that would otherwise have aborted the run.
+    folds = backtest.rolling_origins(
+        pd.DatetimeIndex(sundays("2026-01-04", 52)), horizon=2, min_train=40
+    )
+    backtest.assert_features_usable(kept, folds)
+
+
+def test_drop_unusable_is_not_called_for_you():
+    """It is explicit, and the guard it relieves stays in place.
+
+    An automatic drop is exactly the silent failure D-025 is about: the run would report
+    exogenous-only results produced without the covariate it was supposed to test, and the
+    results table would look identical. So the caller asks for the drop, in one place, and
+    gets back a frame it has to print.
+    """
+    frame = features.assemble(single_vintage_frame())
+    folds = backtest.rolling_origins(
+        pd.DatetimeIndex(sundays("2026-01-04", 52)), horizon=2, min_train=40
+    )
+    with pytest.raises(backtest.LeakageError):
+        backtest.assert_features_usable(frame, folds)
+
+
+def test_drop_unusable_keeps_an_announcement_that_lands_before_the_cutoff():
+    """An announced future week is usable; a forecast nobody had yet is not. Both have
+    ``week_start`` in the future, so the test is availability, never the week."""
+    weeks = sundays("2024-03-03", 4)
+    announced = features.validate_features(
+        pd.DataFrame(
+            {
+                "week_start": weeks,
+                "feature": "acp.panama.booking_slots",
+                "value": [24.0, 22.0, 22.0, 24.0],
+                "available_at": pd.Timestamp("2024-02-01"),
+            }
+        )
+    )
+    kept, dropped = features.drop_unusable(announced, last_cutoff="2024-02-25")
+    assert len(kept) == 4
+    assert dropped.empty

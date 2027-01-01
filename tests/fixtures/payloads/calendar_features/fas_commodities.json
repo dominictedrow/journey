@@ -1,0 +1,23 @@
+[
+ {
+  "commodityCode": 107,
+  "commodityName": "ALL WHEAT",
+  "marketingYearTypeId": 2,
+  "myStartDate": "1996-06-01T00:00:00",
+  "myEndDate": "1996-05-31T00:00:00"
+ },
+ {
+  "commodityCode": 401,
+  "commodityName": "CORN - UNMILLED",
+  "marketingYearTypeId": 4,
+  "myStartDate": "1996-09-01T00:00:00",
+  "myEndDate": "1996-08-31T00:00:00"
+ },
+ {
+  "commodityCode": 801,
+  "commodityName": "SOYBEANS",
+  "marketingYearTypeId": 4,
+  "myStartDate": "1996-09-01T00:00:00",
+  "myEndDate": "1996-08-31T00:00:00"
+ }
+]

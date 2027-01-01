@@ -1,0 +1,18 @@
+{
+ "year": 2008,
+ "papers": [
+  "http://www.gov.cn/zhengce/zhengceku/2008-03/28/content_1645.htm"
+ ],
+ "days": [
+  {
+   "name": "元旦",
+   "date": "2007-12-29",
+   "isOffDay": false
+  },
+  {
+   "name": "元旦",
+   "date": "2008-01-01",
+   "isOffDay": true
+  }
+ ]
+}

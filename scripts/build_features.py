@@ -32,7 +32,7 @@ from datetime import date, datetime
 import pandas as pd
 
 from chokepoint import features, sources
-from chokepoint.fetch import FetchError, write_snapshot
+from chokepoint.fetch import FetchError, load_snapshot, write_snapshot
 
 #: Earlier than any target week the project scores, so a covariate needing a long trailing
 #: window is not truncated by the fetch window itself.
@@ -42,6 +42,9 @@ DEFAULT_START = date(2018, 1, 1)
 PAUSE_SECONDS = 2.0
 
 SNAPSHOT_SOURCE = "features"
+
+#: The target panel's snapshot, read only to find the last week a backtest can score.
+PORTWATCH_SOURCE = "portwatch_daily_chokepoints"
 
 
 def build(
@@ -86,6 +89,53 @@ def build(
         print(f"    ok: {notes[name]}")
 
     return features.assemble(*parts), notes
+
+
+def _last_target_week() -> pd.Timestamp | None:
+    """The last week the target panel covers, if a PortWatch snapshot is on disk."""
+    try:
+        daily = load_snapshot(PORTWATCH_SOURCE)
+    except (FileNotFoundError, OSError):
+        return None
+    return pd.to_datetime(daily["date"]).max().normalize()
+
+
+def _report_availability(frame: pd.DataFrame) -> None:
+    """Print which features no forecast origin could have seen, and why that is expected.
+
+    Printed rather than raised, and printed **here** rather than discovered when
+    ``run_backtest`` aborts: ``backtest.assert_features_usable`` refuses a feature that is
+    out of reach at every origin, which is the correct behaviour and a confusing place to
+    first learn that a source serves only its current vintage (D-032).
+    """
+    cutoff = _last_target_week()
+    if cutoff is None:
+        print(
+            "\nNo PortWatch snapshot on disk, so nothing was checked against the target "
+            "panel's last week. Run the loader first to see which features a backtest "
+            "could actually use."
+        )
+        return
+    _, dropped = features.drop_unusable(frame, last_cutoff=cutoff)
+    if dropped.empty:
+        print(f"\nEvery feature is reachable at some origin on or before {cutoff.date()}.")
+        return
+    print(
+        f"\n{len(dropped)} feature(s) are published after the target panel ends "
+        f"({cutoff.date()}), so no forecast origin in a backtest on this snapshot can use "
+        "them. run_backtest will refuse the frame until they are split off with "
+        "features.drop_unusable:"
+    )
+    for _, row in dropped.iterrows():
+        print(
+            f"  - {row['feature']}: {row['rows']} rows, first available "
+            f"{row['first_available'].date()}"
+        )
+    print(
+        "  This is the expected shape of a single-vintage forecast product (the ACP "
+        "water-level projection, EIA STEO). Each fetch archives its vintage, so these "
+        "become usable as snapshots accumulate (D-004, D-032)."
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -134,6 +184,7 @@ def main(argv: list[str] | None = None) -> int:
         f"\n{len(frame)} rows, {frame['feature'].nunique()} features "
         f"({frame['week_start'].min().date()} to {frame['week_start'].max().date()})"
     )
+    _report_availability(frame)
     print(f"snapshot {entry.path}\nsha256   {entry.sha256}")
     failed = [name for name, note in notes.items() if note.startswith("FAILED")]
     if failed:

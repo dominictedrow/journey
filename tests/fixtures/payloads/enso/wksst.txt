@@ -1,0 +1,7 @@
+ Weekly SST data starts week centered on 2Sept1981
+
+                Nino1+2      Nino3        Nino34        Nino4
+ Week          SST SSTA     SST SSTA     SST SSTA     SST SSTA
+ 09DEC2026     29.0 6.4     29.9 4.8     30.2 3.6     29.9 1.4
+ 16DEC2026     28.8 6.0     30.1 4.9     30.2 3.6     29.9 1.4
+ 23DEC2026     28.4 5.2     30.1 4.9     30.2 3.6     29.7 1.4
