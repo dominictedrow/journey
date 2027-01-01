@@ -131,3 +131,24 @@ Get Dom's decision on **D-039**. Then start **S06** (audit round 1, three review
 these briefs: (1) the design matrix and harness for leakage, especially the as-of join and
 the oracle path; (2) `stats/tests.py` against the PREREGISTRATION wording; (3) the
 experiments modules. Add a slow test that pins `results/s05_panama.json`.
+
+## Addendum, same session: Dom resolved D-039
+
+Dom ruled that **the rule binds, and mean4 is Panama's bar** (D-040, which supersedes D-023's
+exception). The change:
+- `results.BENCHMARK` is now empty, so every series falls through to `mean4`.
+- `tests/test_backtest.py` now pins the new bar. It also pins that the pre-drought published
+  table departs from it at Panama and nowhere else.
+- `test_research_baselines.py` still pins the §6 fact that mean52 wins before 2023-10, unchanged.
+- PREREGISTRATION carries an amendment note saying this came after the results were seen,
+  and that it is the stricter reading.
+- The project CLAUDE.md rule and the PLAN S05 text now name mean4.
+
+`results/s05_panama.json` was regenerated. Its headline is now against mean4. The mean52
+comparison stays under `vs_mean52_superseded_bar` and `spa_vs_mean52_superseded_bar`.
+
+**Headline, as it now stands: a null.** Every covariate model loses to mean4. The oracle's
+90% upper bound on improvement is +2.7% (h=2) and +2.9% (h=4), well inside the 10% margin, so
+even perfect foresight of these covariates cannot deliver an improvement anyone would act on.
+
+Verified: 487 fast tests pass, `ruff` is clean, and the report was regenerated.

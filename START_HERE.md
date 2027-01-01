@@ -19,8 +19,8 @@ predictor. The honest answer may be no, and that is a publishable result.
 | **Last handoff** | [S05](docs/handoffs/2026-12-31_s05_panama_models_oracle_placebos.md) |
 | **Windows box** | Not needed before S10 |
 
-### The result, both ways, because D-039 is open
-| WAPE % (h=2 / h=4) | mean52 (named bar) | **mean4 (strongest here)** | `sarimax_exog` | `gbm_exog` | `gbm_exog` oracle |
+### The result: a null against the bar (D-040, Dom: the rule binds, mean4 is the bar)
+| WAPE % (h=2 / h=4) | mean52 (superseded bar) | **mean4 (the bar)** | `sarimax_exog` | `gbm_exog` | `gbm_exog` oracle |
 |---|---|---|---|---|---|
 | Panama, 259/257 origins | 8.98 / 9.35 | **5.24 / 5.67** | 7.05 / 6.57 | 6.13 / 6.86 | 5.93 / 6.52 |
 
@@ -33,13 +33,11 @@ predictor. The honest answer may be no, and that is a publishable result.
   slots are the family that matters.
 
 ### Next exact task
-**Dom decides D-039**: is Panama's bar the pre-registered *rule* (strongest baseline, which
-is mean4 on this window; recommended, gives a null) or the *named* mean52? Then start
-**S06**, audit round 1, with the three briefs in the S05 handoff, and add a slow test
-pinning `results/s05_panama.json`.
+Start **S06**, audit round 1, with the three briefs in the S05 handoff, and add a slow test
+pinning `results/s05_panama.json`. D-039 is resolved by D-040: the bar is mean4 on every
+headline series.
 
 ### Open questions for Dom
-- **D-039**, above. It decides the headline.
 - Unchanged: the SCA fixture (keep it or paraphrase it), the CDS account and GRIB decoder,
   the EIA key, `truststore`, the idea scout (never ticked; `launchctl bootstrap`),
   `connect-chrome`, and the project name.

@@ -526,10 +526,16 @@ def test_results_are_written_and_read_back_unchanged(weekly: pd.DataFrame, tmp_p
 # --------------------------------------------------------------------------------------
 
 
-def test_panama_is_benchmarked_on_the_52_week_mean():
-    """The amendment Dom signed off on, enforced in code rather than in prose (D-023)."""
-    assert rs.benchmark_for("chokepoint2", 2) == "mean52"
-    assert rs.benchmark_for("chokepoint2", 4) == "mean52"
+def test_panama_is_benchmarked_on_the_4_week_mean_since_d040():
+    """Dom's D-040 decision, enforced in code rather than in prose.
+
+    It replaces D-023's 52-week-mean exception. That exception was right on the §6 window
+    and inverted on the scored one. The §6 fact itself is still pinned in
+    test_research_baselines.py.
+    """
+    assert rs.benchmark_for("chokepoint2", 2) == "mean4"
+    assert rs.benchmark_for("chokepoint2", 4) == "mean4"
+    assert rs.BENCHMARK == {}
 
 
 @pytest.mark.parametrize(
@@ -540,25 +546,27 @@ def test_every_other_headline_series_is_benchmarked_on_the_4_week_mean(portid, h
     assert rs.benchmark_for(portid, horizon) == "mean4"
 
 
-def test_the_benchmark_table_agrees_with_the_pinned_published_table():
-    """Derive the benchmark from the published numbers rather than trusting the mapping.
+def test_the_benchmark_departs_from_the_published_table_only_where_d040_says():
+    """Derive the strongest baseline from the published numbers rather than trusting the mapping.
 
-    If ``BENCHMARK`` and ``baseline_pins.json`` ever disagree, one of them is a typo, and
-    the one that matters is whichever the scoring code reads.
+    Before D-040 the bar *was* the published table's strongest baseline. D-040 evaluates the
+    rule on the scored window instead, and the two disagree at exactly one series: Panama,
+    where the pre-drought table favours the 52-week mean and the scored window does not.
+    Any other disagreement is a typo in ``BENCHMARK`` or a restated pin, and fails here.
     """
     published = {
         portid: values
         for portid, values in PINS["published_table"].items()
         if not portid.startswith("_")
     }
+    departures = set()
     for portid, values in published.items():
         for index, horizon in enumerate((2, 4)):
             naive = {name: values[name][index] for name in ("last", "mean4", "mean52", "snaive")}
             strongest = min(naive, key=lambda name: naive[name])
-            assert rs.benchmark_for(portid, horizon) == strongest, (
-                f"{values['name']} h={horizon}: the published table says {strongest} is "
-                f"strongest, results.BENCHMARK says {rs.benchmark_for(portid, horizon)}"
-            )
+            if rs.benchmark_for(portid, horizon) != strongest:
+                departures.add((portid, horizon, strongest))
+    assert departures == {("chokepoint2", 2, "mean52"), ("chokepoint2", 4, "mean52")}
 
 
 def test_hormuz_headline_exclusion_is_a_scoring_decision_the_harness_applies():

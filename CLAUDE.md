@@ -32,12 +32,13 @@ Commit after each working piece, not only at the end.
 - **Rolling origin, never a random split.** Refit at each origin. A random split on time
   series is leakage.
 - **Beat the right baseline.** The bar is the **strongest naive baseline for that series and
-  horizon** (`docs/RESEARCH.md` §6), never a last-value naive. That is the trailing 4-week
-  mean at 3.9-7.9% WAPE on five of the six headline series, and at **Panama it is the
-  trailing 52-week mean**, which wins at both horizons — 4.9% against 5.6% at h=4 (D-023).
-  Scoring Panama on the 4-week mean would let a model clear the pre-registered margin while
-  losing to an average. Report the full baseline suite every time, and state which baseline
-  was the benchmark.
+  horizon, on the window being scored** (D-040), never a last-value naive. For every headline
+  series, Panama included, that is the **trailing 4-week mean**. D-023 once made the 52-week
+  mean Panama's bar on the pre-drought §6 window. On the scored window, which contains the
+  drought, it runs 8.98 / 9.35 WAPE against the 4-week mean's 5.24 / 5.67, so Dom ruled that
+  the rule binds. Before reading results on a new series or window, check which baseline is
+  strongest on that window. Report the full baseline suite every time, and state which
+  baseline was the benchmark.
 - **Score per regime** (RESEARCH §5). A model that looks good only because it learned the
   Red Sea step change has learned nothing useful.
 - **Hormuz after 2026-03-01 is out of headline scoring** (D-007). GPS jamming corrupts the

@@ -154,10 +154,14 @@ def stage_report(weekly, features) -> None:
     table["variant"] = np.where(table["model"].isin(EXOG_ONLY), "exog_only",
                                 "plus_lags_breaks_premise")
     report["headline"] = table.to_dict(orient="records")
-    vs4 = st.comparison_table(main, models, lambda cp, h: "mean4", chokepoints=[PANAMA],
-                              horizons=HORIZONS)
-    report["vs_mean4"] = vs4[["model", "horizon", "wape_model", "wape_bench",
-                              "rel_improvement", "ci90_low", "ci90_high"]].to_dict("records")
+    # D-040: the headline is against the rule's bar (mean4 on this window). The 52-week mean,
+    # D-023's superseded Panama bar, stays published under its own name.
+    vs52 = st.comparison_table(main, models, lambda cp, h: "mean52", chokepoints=[PANAMA],
+                               horizons=HORIZONS)
+    report["vs_mean52_superseded_bar"] = vs52[
+        ["model", "horizon", "wape_model", "wape_bench", "rel_improvement", "ci90_low",
+         "ci90_high", "dm_pvalue_bh"]
+    ].to_dict("records")
 
     regimes = rg.regime_frame(weekly)
     tails = bt.train_tails(weekly, chokepoints=[PANAMA], horizons=HORIZONS)
@@ -171,10 +175,8 @@ def stage_report(weekly, features) -> None:
     pool = [*BASELINE_NAMES, *models]
     report["spa"] = [st.spa(main, "mean4", [m for m in pool if m != "mean4"], PANAMA, h)
                      for h in HORIZONS]
-    report["spa_vs_bar"] = [
-        st.spa(main, rs.benchmark_for(PANAMA, h),
-               [m for m in pool if m != rs.benchmark_for(PANAMA, h)], PANAMA, h)
-        for h in HORIZONS
+    report["spa_vs_mean52_superseded_bar"] = [
+        st.spa(main, "mean52", [m for m in pool if m != "mean52"], PANAMA, h) for h in HORIZONS
     ]
     report["mcs90"] = [st.mcs(main, pool, PANAMA, h) for h in HORIZONS]
 

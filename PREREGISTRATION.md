@@ -165,3 +165,12 @@ Nothing below changes the sections above. It pins the choices they left open.
   at 200 shifts and `gbm_exog` at 20, because LightGBM refits at every origin. The random-date
   placebo uses 1000 season-matched draws of the Neopanamax draft-restriction episodes
   (announced draft below the locks' 50 ft design draft).
+
+> **Amendment note (D-040), 2026-12-31, made after the S05 results were seen, and decided
+> by Dom.** The Benchmark section's rule ("the strongest naive baseline for that series and
+> horizon") and its named Panama instance (the 52-week mean, D-023) disagreed on the S05
+> scored window. Dom ruled that **the rule binds, evaluated on the scored window**, so
+> Panama's bar is the trailing 4-week mean. This amendment is stricter, not looser: under
+> the named instance, `gbm_exog` at h=2 met the skill criterion on paper, and under the rule
+> nothing does. The 52-week mean comparison stays published in `results/s05_panama.json`
+> (`vs_mean52_superseded_bar` and `spa_vs_mean52_superseded_bar`), so the change is legible.

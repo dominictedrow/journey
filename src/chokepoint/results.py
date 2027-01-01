@@ -148,20 +148,20 @@ PANAMA = "chokepoint2"
 
 #: The benchmark every model is scored against, **per series and horizon**.
 #:
-#: Not the trailing 4-week mean everywhere. At Panama the trailing 52-week mean wins at
-#: both horizons — 4.8 against 4.9 at h=2 and 4.9 against 5.6 at h=4 — in the published
-#: ``docs/RESEARCH.md`` §6 table and in this repo's reproduction of it alike (D-023, signed
-#: off by Dom). The difference is not cosmetic: clearing the 4-week mean's 5.6% at h=4 by
-#: the pre-registered 10% relative margin lands at 5.04%, which an average already beats,
-#: so scoring Panama on the 4-week mean would let a model pass ``PREREGISTRATION.md`` while
-#: losing to an average.
+#: The rule is the strongest naive baseline **on the window being scored** (D-040, decided
+#: by Dom, superseding D-023's Panama exception). D-023 named the trailing 52-week mean at
+#: Panama because it wins on the ``docs/RESEARCH.md`` §6 window, which ends before
+#: 2023-10-01, at 4.8 against 4.9 at h=2 and 4.9 against 5.6 at h=4. That is still true
+#: and is pinned in ``tests/test_research_baselines.py``. But the S05 scored window runs
+#: through the 2023-24 drought and the 2026 episode. On that window the 52-week mean runs
+#: 8.98 / 9.35 WAPE against the 4-week mean's 5.24 / 5.67, so benchmarking on it would let
+#: a model "pass" while losing to every persistence baseline. That is the failure D-023
+#: itself warned against, in reverse.
 #:
 #: Keyed by ``(chokepoint, horizon)``; anything absent falls through to
-#: :data:`DEFAULT_BENCHMARK`.
-BENCHMARK: dict[tuple[str, int], str] = {
-    (PANAMA, 2): "mean52",
-    (PANAMA, 4): "mean52",
-}
+#: :data:`DEFAULT_BENCHMARK`. Empty since D-040. An exception needs a new decision row,
+#: checked on the scoring window before any result is read.
+BENCHMARK: dict[tuple[str, int], str] = {}
 
 DEFAULT_BENCHMARK = "mean4"
 

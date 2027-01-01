@@ -188,7 +188,7 @@ a day's work on their own.
   row first (CLAUDE.md, Environment).
 - `src/chokepoint/experiments/oracle.py` — the **perfect-foresight covariate oracle**. Feed
   LightGBM the *realised future* covariate values. If it still cannot beat the strongest
-  naive baseline (the 52-week mean at Panama, D-036), the covariates carry no signal and no modelling fixes it. This is a constructive
+  naive baseline on the scored window (D-040), the covariates carry no signal and no modelling fixes it. This is a constructive
   upper bound and the strongest single exhibit the project has.
 - `src/chokepoint/experiments/ablation.py` — leave-one-covariate-out. Refit dropping each
   covariate family in turn, inside the existing backtest loop. The table every reviewer looks
@@ -218,8 +218,8 @@ a day's work on their own.
 
 Exogenous-only and exogenous-plus-lags run side by side, and the plus-lags variant is labelled
 as the one that breaks the project's constraint (D-001). The headline number: does
-exogenous-only beat the **52-week mean** at Panama's 4.8% / 4.9% WAPE (D-023, D-036; this
-sentence originally said the 4-week mean)? Report it whichever way it
+exogenous-only beat the **4-week mean**, the strongest baseline on the scored window (D-040, which
+supersedes D-023/D-036's 52-week mean)? Report it whichever way it
 falls (D-009).
 
 ~250 origins sounds like plenty, but h=4 loss differentials overlap and the effective n is
