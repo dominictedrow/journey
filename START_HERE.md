@@ -10,81 +10,53 @@ predictor. The honest answer may be no, and that is a publishable result.
 
 ---
 
-## CURRENT CHECKPOINT: v0.5 / 2026-12-31 (S03, six covariates and a lead-time finding)
+## CURRENT CHECKPOINT: v0.6 / 2026-12-31 (S04, announced policy as data, scored held-out)
 
 | | |
 |---|---|
-| **Done** | The covariate contract, frozen and committed before the fleet started, and six source modules written against it in parallel. **The two covariate families with real lead time turn out not to be point-in-time from one snapshot** — see below |
-| **App state** | `fetch.py`, `portwatch.py`, `calendar.py`, `backtest.py`, `results.py`, `regimes.py`, `baselines.py`, `metrics.py`, `features.py`, and `sources/{gatun,enso,openmeteo,cds_seasonal,economic,calendar_features}.py`. No announcement parsers yet — all S04 |
-| **Tests** | 363 fast in ~12s, `ruff` clean, `pip check` clean |
-| **Data** | Snapshot `2026-12-31`, 81,704 rows, 2019-01-01 → 2026-12-27, `sha256 8e175da4…`. No feature snapshot yet |
-| **Last handoff** | [S03](docs/handoffs/2026-12-31_s03_covariate_fetchers.md) |
-| **Windows box** | Not needed before S10, which is gated and may never run |
+| **Done** | `announcements.py`, the contract both parsers share: an announcement table resolved point-in-time by "latest announced wins each day", with fixed-lead `_lead2w`/`_lead4w` rows. Hand-coded ground truth (88 ACP rows, 34 SCA rows) as package data. `sources/acp_advisories.py` and `sources/sca_circulars.py`, each scored on documents its author never saw |
+| **Tests** | 448 fast in ~30s, `ruff` clean, all eight sources importable |
+| **Data** | PortWatch snapshot unchanged. **Neither announcement archive has been fully fetched** — scores come from ~60 hand-cached documents |
+| **Last handoff** | [S04](docs/handoffs/2026-12-31_s04_announcement_parsers.md) |
+| **Windows box** | Not needed before S10 |
 
-### A single-vintage forecast product is not point-in-time (D-032)
-The ACP water-level projection and EIA's STEO serve **only the current issue** and carry no
-issue date, so every row either produces is stamped with the day it was downloaded and no
-past forecast origin could have seen it. `assert_features_usable` refuses both, correctly.
-`features.drop_unusable` splits them off **explicitly** — the caller asks and prints the
-result, because an automatic drop is the vacuous-guard failure of D-025 — and
-`scripts/build_features.py` reports it at build time. Three consequences:
-
-1. They become usable as vintages accumulate under `data/snapshots/` (D-004). **Worth
-   starting that accumulation now**, even though nothing uses it this session.
-2. **The announced-policy channel is untouched**: an ACP advisory and an SCA circular carry a
-   real announcement date, so their rows are available before the weeks they describe. The
-   lead-time thesis (D-003, D-015) therefore rests on the **S04 parsers** — which raises
-   S04's weight in the whole project.
-3. CDS seasonal reforecasts to 1981 are the one forecast family with a point-in-time
-   training set, so the CDS blocker below is more than a nice-to-have.
-
-### The bar to beat — unchanged since S01, and still the only thing any claim is measured against
-The **strongest naive baseline per series and horizon** (D-023), not the trailing 4-week mean
-everywhere. Beating it by less than **10% relative** is not an improvement anyone would act on
-(`PREREGISTRATION.md`). **136 forecast origins at h=2, 134 at h=4.**
-
-| Chokepoint | Benchmark | WAPE 2wk / 4wk |
+### Parser scores: precision is 1.0 everywhere, and the in-sample numbers were not the real ones
+| parser | in-sample | held-out, fresh |
 |---|---|---|
-| Malacca | 4-week mean | 3.9 / 4.5 |
-| Bab el-Mandeb | 4-week mean | 4.2 / 4.6 |
-| Suez | 4-week mean | 4.5 / 5.0 |
-| **Panama** | **52-week mean** | **4.8 / 4.9** (the 4-week mean gets 4.9 / 5.6) |
-| Cape | 4-week mean | 6.7 / 7.4 |
-| Hormuz | 4-week mean | 7.3 / 7.9 |
+| ACP | P 1.0 / R 0.989 (86/87) | **P 1.0 / R 0.90** (9/10, six 2019-20 advisories) |
+| SCA | P 1.0 / R 1.0 (33/33) | **P 1.0 / R 1.0** (4/4, plus a pilotage "surcharge of 50%" trap, correctly ignored) |
 
-And it is **not one bar**: inside the events the same 4-week mean runs 7.99 at Suez, 11.15 at
-Panama and 16.16 at Cape (S02). The weeks exogenous data could plausibly help are the weeks
-persistence is already at 10-16%, and those windows are small. Both halves go in the write-up.
+The first ACP held-out check scored **recall 0.57 with a wrong number** — a Panamax draft
+assigned to the Neopanamax locks — against 0.99 in-sample. The builder got the failing
+sentences, not the answers, fixed the rules generally, and a *second* fresh set gave the row
+above. Held-out sets live in `src/chokepoint/data/*_holdout.csv` and **never go into a
+builder brief**.
+
+### The bar to beat — unchanged since S01
+The **strongest naive baseline per series and horizon** (D-023), beaten by at least **10%
+relative** (`PREREGISTRATION.md`). Panama's bar is the **52-week mean, 4.8 / 4.9 WAPE** at
+2 / 4 weeks; Suez's is the 4-week mean, 4.5 / 5.0. Inside the events the 4-week mean runs
+7.99 at Suez and 11.15 at Panama (S02) — the windows where announced policy could help are
+the windows where persistence is already worst, and they are small.
 
 ### Next exact task
-Start **S04**, the announcement parsers. Read `docs/RESEARCH.md` §11.2 first: the SCA index is
-a SharePoint `dsQueryResponse` paged by ASP.NET `__doPostBack`, six rows at a time, and **the
-URL slug is not a function of the circular number** — harvest `ServerUrl` from the index rows,
-never brute-force it. The ~25-row hand-coded advisory CSV is the parser's labelled test set,
-not the feature source (D-014); the 2023-10-30 announcement of 22/20/18 slots that was later
-eased is its hardest case, and announcement date, effective date and realised outcome stay
-three separate fields. S04's builders get this session's brief plus one addition: an
-announcement's `available_at` is its **announcement** date and its `week_start` is the week it
-takes effect — the row shape
-`tests/test_features.py::test_an_announced_feature_survives_the_cutoff_filter` already pins.
+1. Run `acp_advisories.SOURCE.fetch` and `sca_circulars.SOURCE.fetch` once, politely (~20
+   minutes, cached; SCA from 2016 or earlier so renewals have their lineage). Then run the
+   `network`/`slow` ground-truth tests, which must pass on the live cache.
+2. `scripts/build_features.py` → the first real assembled frame; read
+   `features.availability_report`.
+3. Start **S05** (Panama models, oracle, placebos). Run the oracle on the announced-policy
+   features first: they are the only Panama covariates with point-in-time lead (D-032).
 
-### Open questions for Dom — three of these block code
-- **CDS seasonal needs a free account, an API token, the dataset licence accepted on the web,
-  and a GRIB/netCDF decoder** (`cfgrib`+`eccodes`, or netCDF + `xarray`/`h5netcdf`). None is
-  installed; adding one is a D-027-class decision. The request path is written and fails
-  cleanly at the decode step.
-- **Neither EIA feed is verified.** A `DEMO_KEY` probe on STEO returned 403 and the series ids
-  are from a builder's memory. Set `EIA_API_KEY` and run `pytest tests/test_economic.py -m network`.
-- **`truststore` is an undeclared dependency.** `esrqs.fas.usda.gov` omits its intermediate
-  certificate, so the FAS fetch works only because `truststore` is installed as another
-  package's dependency. Declare it in `pyproject.toml`, or accept that those features fail
-  elsewhere.
-- The idea scout is **built but has still never ticked — three sessions now**. One
-  `launchctl bootstrap`, in the comment at the top of `scripts/com.chokepoint.scout.plist`.
-- `connect-chrome` is still blocked by auto mode, so MARAD advisories, UKMTO incidents and the
-  SCA statistics endpoint remain unverified (RESEARCH §12). One approved browser session
-  settles all three, and the SCA statistics endpoint would give Suez an independent ground
-  truth.
+### Open questions for Dom
+- **The SCA test fixture is 16 KB of trimmed real circular payloads.** That follows S03's
+  precedent of committing response shapes, but it is closer to the line than paraphrase. Keep
+  or replace?
+- Unchanged from S03, and still blocking code: the **CDS account + GRIB/netCDF decoder**, the
+  **EIA key**, and **`truststore`** as an undeclared dependency.
+- The idea scout has **never ticked — four sessions now**. One `launchctl bootstrap`, in the
+  comment at the top of `scripts/com.chokepoint.scout.plist`.
+- `connect-chrome` is still blocked by auto mode (MARAD, UKMTO, the SCA statistics endpoint).
 - Project name is still provisional.
 
 ---
@@ -93,7 +65,7 @@ takes effect — the row shape
 - [x] S01 PortWatch loader, snapshots, manifest, reproduce the naive baselines
 - [x] S02 Baseline suite, rolling-origin harness, results schema
 - [x] S03 Covariate fetchers (six builders)
-- [ ] S04 Announcement parsers: ACP advisories and SCA circulars
+- [x] S04 Announcement parsers: ACP advisories and SCA circulars
 - [ ] S05 Panama models, oracle and placebos
 - [ ] S06 Audit round 1 (three reviewers)
 - [ ] S07 Generalise, and the Panama-vs-Suez comparison
@@ -102,6 +74,10 @@ takes effect — the row shape
 - [ ] S10 GPU arm — gated, optional, needs a new decision row
 
 ## Prior checkpoints
+- **v0.5 / 2026-12-31 (S03, six covariates and a lead-time finding).** The covariate contract
+  and six source modules. The ACP water-level projection and EIA's STEO serve only the current
+  issue, so they are not point-in-time from one snapshot (D-032), which put the lead-time thesis
+  on the S04 parsers. Handoff: [S03](docs/handoffs/2026-12-31_s03_covariate_fetchers.md).
 - **v0.4 / 2026-12-31 (S02, the harness scores the bar).** Leakage guard, rolling-origin
   harness, frozen result schemas, regime windows, six baselines, WAPE/MASE/RelMAE; the §6 bar
   reproduced through the production path at 0.0537pp mean / 0.200pp worst, agreeing with S01's

@@ -496,6 +496,10 @@ def weekly_at_lead(
 GROUND_TRUTH_FILES: dict[str, str] = {
     "acp_advisories": "acp_ground_truth.csv",
     "sca_circulars": "sca_ground_truth.csv",
+    # Held out from the parser authors. Never put these in a builder's brief: a held-out
+    # set shown to the person writing the rules becomes an in-sample set (S04 handoff).
+    "acp_advisories_holdout": "acp_holdout.csv",
+    "sca_circulars_holdout": "sca_holdout.csv",
 }
 
 #: Fields scored per matched row. The key is (source_id, measure, effective_from).

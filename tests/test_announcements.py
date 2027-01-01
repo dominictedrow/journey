@@ -364,3 +364,17 @@ def test_scoring_counts_a_row_for_a_none_document_as_spurious():
     extra = frame([("SCA-429", "2025-02-10", "rebate_pct.container", 5, "2025-03-01", NaT)])
     report = ann.score_against_ground_truth(pd.concat([perfect, extra]), truth)
     assert report["row_precision"] < 1.0 and report["spurious"]
+
+
+@pytest.mark.parametrize(
+    ("source", "vocabulary"),
+    [
+        ("acp_advisories_holdout", list(ann.ACP_MEASURES)),
+        ("sca_circulars_holdout", ann.SCA_MEASURE_PATTERN),
+    ],
+)
+def test_holdout_sets_load_and_obey_the_contract(source, vocabulary):
+    truth = ann.load_ground_truth(source)
+    rows = truth.loc[truth["measure"] != "none"].drop(columns="outcome")
+    assert len(rows) >= 4
+    ann.validate_announcements(rows, measures=vocabulary, name=source)

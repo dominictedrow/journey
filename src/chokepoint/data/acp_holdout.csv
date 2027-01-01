@@ -1,0 +1,18 @@
+source_id,announced_on,measure,value,effective_from,effective_to,action,revises,outcome,note
+A-03-2019,2019-01-22,draft_neopanamax_ft,48.0,2019-02-27,,set,,,holdout-1 (rules were then fixed against these failures)
+A-05-2019,2019-02-12,draft_neopanamax_ft,47.0,2019-03-13,,set,,,holdout-1 (rules were then fixed against these failures)
+A-15-2020,2020-04-15,draft_neopanamax_ft,45.5,2020-04-15,2020-04-30,set,,,holdout-1 (rules were then fixed against these failures)
+A-15-2020,2020-04-15,draft_neopanamax_ft,45.0,2020-05-01,,set,,,holdout-1 (rules were then fixed against these failures)
+A-18-2020,2020-05-28,draft_neopanamax_ft,45.5,2020-05-28,,set,,,holdout-1 (rules were then fixed against these failures)
+A-26-2019,2019-07-11,draft_neopanamax_ft,44.0,2019-07-11,,set,,,holdout-1 (rules were then fixed against these failures)
+A-26-2019,2019-07-11,draft_panamax_ft,39.5,2019-07-11,,set,,,holdout-1 (rules were then fixed against these failures)
+A-08-2019,2019-03-12,draft_neopanamax_ft,45.0,2019-04-10,,set,,,"holdout-2 (fresh; scored once, after the fix)"
+A-13-2019,2019-05-03,draft_neopanamax_ft,43.0,2019-05-28,,set,,,"holdout-2 (fresh; scored once, after the fix)"
+A-13-2019,2019-05-03,draft_panamax_ft,38.5,2019-05-28,,set,,,"holdout-2 (fresh; scored once, after the fix)"
+A-21-2019,2019-06-14,draft_neopanamax_ft,44.0,2019-06-14,2019-06-25,set,,,"holdout-2 (fresh; scored once, after the fix)"
+A-21-2019,2019-06-14,draft_panamax_ft,39.5,2019-06-14,2019-06-25,set,,,"holdout-2 (fresh; scored once, after the fix)"
+A-21-2019,2019-06-14,draft_neopanamax_ft,43.0,2019-06-26,,set,,,"holdout-2 (fresh; scored once, after the fix)"
+A-21-2019,2019-06-14,draft_panamax_ft,38.5,2019-06-26,,set,,,"holdout-2 (fresh; scored once, after the fix)"
+A-21-2020,2020-06-12,draft_neopanamax_ft,46.0,2020-06-15,,set,,,"holdout-2 (fresh; scored once, after the fix)"
+A-28-2019,2019-07-25,draft_neopanamax_ft,45.0,2019-07-25,,set,,,"holdout-2 (fresh; scored once, after the fix)"
+A-32-2020,2020-09-01,draft_neopanamax_ft,49.0,2020-09-02,,set,,,"holdout-2 (fresh; scored once, after the fix)"

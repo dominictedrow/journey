@@ -1,0 +1,6 @@
+source_id,announced_on,measure,value,effective_from,effective_to,action,revises,outcome,note
+SCA-481,2026-05-21,route_rebate_max_pct.container.c2_2016,60,2026-05-21,2026-12-31,set,,,holdout-1 (fresh; scored once)
+SCA-513,2026-11-15,route_rebate_max_pct.container.c2_2016,60,2026-11-15,2027-06-30,set,,,holdout-1 (fresh; scored once)
+SCA-514,2026-11-15,route_exemption_pct.container.c8_2023,15,2026-11-15,2027-06-30,set,,,holdout-1 (fresh; scored once)
+SCA-515,2026-11-15,route_rebate_max_pct.vehicle_carrier.c10_2023,55,2026-11-15,2027-06-30,set,,,holdout-1 (fresh; scored once)
+SCA-496,2026-07-01,none,,,,,,,pilotage dues; its 'surcharge of 50%' for night service is not a transit surcharge
