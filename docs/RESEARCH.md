@@ -129,6 +129,16 @@ PortWatch magnitude: ~33 transits and 935 kt/day in 2022 → trough 19.5 and 514
 (−41%, −45%). PortWatch's own event window is 2023-11-03 → 2024-08-05.
 Suggested labels: onset 2023-03-01; acute 2023-11-03 → 2024-08-05; normal from 2024-09-01.
 
+**Corrected in S04 from the advisories themselves.** The 2023 steps in the table above are
+*effective* dates that were mostly announced four weeks ahead (A-08-2023 on 28 Feb for 28 Mar,
+A-09 on 9 Mar for 7 Apr, ...), and several were moved: A-17-2023 brought A-14's and A-16's
+steps forward, and A-22, A-25/A-26 and A-30-2023 postponed the 44.0 and 43.5 ft steps, the
+last indefinitely. The 2026 list below is missing **A-25-2026's second step, 47.5 ft from
+3 Sep**, which A-29-2026 (20 Aug) postponed to 1 Oct and A-33-2026 then postponed
+indefinitely; A-29 also cut slots to 9 Neopanamax and 25, then 23, Panamax. The index has
+**1,136 rows**, not 1,006 — duplicates across categories included — and at least two index
+labels point at the wrong PDF (A-22-2024 serves A-43-2024; A-43-2024 serves A-11-2026).
+
 **2026 episode** [C]: A-18 (4 Jun) 49.5 ft from 3 Jul; A-22 (1 Jul) 49.0 from 24 Jul, 48.5
 from 15 Aug; A-25 (5 Aug) 48.0 from 26 Aug; A-33 (4 Sep) 47.5 step postponed; A-36 (28 Sep)
 back to 49.0, 33 slots from 15 Oct; A-42 (9 Nov) 50 ft, 34 slots; A-44 (2 Dec) 49.0 again
@@ -886,6 +896,18 @@ form submission on a public page. The SharePoint REST API is closed (`/_api/web/
 exist; `PC_1_2019`, `PC_1_2021`, `PC_1_2023`, `PC_1_2025`, `PC_1_2026`, `PC_2_*`, `PC_3_*` all
 404) — harvest `ServerUrl` from the index rows, never brute-force. No robots.txt (404s), no
 published terms: scrape politely, cache locally, do not rehost the HTML.
+
+**Corrected in S04 (D-035).** The item pages do **not** carry the decision text in their HTML:
+they are AngularJS shells with `{{a.ArticleText}}` placeholders. The text and the amendment
+graph come from a public JSON GET that `Style Library/Scripts/NavigationCircularsScript.js`
+calls: `/SCAAPI/api/values/GetUpdatedCircularsAndArticles?circularSPID=<index row ID>&lang=English&publishingDate=<MM/dd/yyyy>`
+(`lang=en` returns empty lists). `DependencyType` 1 = amended, 2 = renewed, 3 = cancelled or
+suspended. **The graph is incomplete on the site itself** — the 2024-06-05 renewal of circular
+2/2016 carries no links — so the text is parsed and the graph only fills `revises`. Paging
+the index works by posting `__EVENTTARGET=<...>$_aspNetContentPager` with the page number as
+`__EVENTARGUMENT`, no date filter needed: 54 pages, 322 unique IDs, matching
+`ListContentViewer_TotalItemsCount`. The index `PublishingDate` can differ by a day from the
+date in the `Title`.
 
 **SCA monthly transit statistics are *not* machine-readable today.** The statistics page
 returns 200 / 132 KB but is an AngularJS + Google charts shell with zero `<table>` tags and no
