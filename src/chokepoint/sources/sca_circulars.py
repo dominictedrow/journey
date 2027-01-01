@@ -931,17 +931,19 @@ class ScaCircularsSource:
     ) -> pd.DataFrame:
         """Harvest the index, fetch each in-range circular's JSON, snapshot the raw frame.
 
-        ``start``/``end`` bound the PublishingDate. A renewal's value comes from earlier
-        documents in its lineage, so a ``start`` after a lineage's base circular leaves
-        that lineage's renewals to the text fallback (usually nothing): start early.
+        Every circular published on or before ``end`` is retrieved, **whatever ``start``
+        says**. A renewal's value comes from earlier documents in its lineage (a 2024
+        renewal of circular 2/2016 states no percentage), so honouring a late ``start``
+        would silently parse those renewals to nothing — and ``build_features.py``'s
+        default start is 2018. Later documents never change how an earlier one parses, so
+        reading the whole history costs nothing but cached requests; ``to_features``
+        decides which weeks are emitted. ``start`` is kept for the source interface.
         """
         owned = client is None
         client = client or _client()
         try:
             index = harvest_index(client)
-            in_range = index.loc[
-                index["publishing_date"].between(pd.Timestamp(start), pd.Timestamp(end))
-            ].copy()
+            in_range = index.loc[index["publishing_date"] <= pd.Timestamp(end)].copy()
             in_range["payload"] = [
                 json.dumps(fetch_payload(row, client=client), sort_keys=True)
                 for row in in_range.to_dict("records")
@@ -952,7 +954,7 @@ class ScaCircularsSource:
         in_range["fetched_on"] = pd.Timestamp(_today())
         raw = in_range.reindex(columns=list(RAW_COLUMNS)).reset_index(drop=True)
         if raw.empty:
-            raise FetchError(f"SCA: no circulars published between {start} and {end}")
+            raise FetchError(f"SCA: no circulars published on or before {end}")
         fetch.write_snapshot(
             raw,
             source=NAME,

@@ -2,6 +2,28 @@
   "entries": [
     {
       "columns": [
+        "announced_on",
+        "category",
+        "index_no",
+        "source_id",
+        "text",
+        "title",
+        "url",
+        "year"
+      ],
+      "date_max": "2026-12-28",
+      "date_min": "2006-08-12",
+      "fetched_at_utc": "2027-01-01T04:00:16Z",
+      "note": "629 advisories, index years 2002-2026",
+      "path": "data/snapshots/2027-01-01/acp_advisories.parquet",
+      "rows": 629,
+      "schema_version": "1",
+      "sha256": "5449ad5f6dad7f124ce5c5cf4a8d066b57ccd7d62fce4892c80e04ca36c72b14",
+      "source": "acp_advisories",
+      "url": "https://pancanal.com/en/maritime-services/advisory-to-shipping/"
+    },
+    {
+      "columns": [
         "capacity",
         "capacity_cargo",
         "capacity_container",
@@ -30,6 +52,28 @@
       "sha256": "8e175da41ad8e29b4650423d962557ca9e8a2c40c372e2164946c19bbaaaecf8",
       "source": "portwatch_daily_chokepoints",
       "url": "https://services9.arcgis.com/weJ1QsnbMYJlCHdG/arcgis/rest/services/Daily_Chokepoints_Data/FeatureServer/0/query"
+    },
+    {
+      "columns": [
+        "brief",
+        "fetched_on",
+        "file_leaf_ref",
+        "id",
+        "payload",
+        "publishing_date",
+        "server_url",
+        "title"
+      ],
+      "date_max": "2026-12-23",
+      "date_min": "1995-01-01",
+      "fetched_at_utc": "2027-01-01T04:15:44Z",
+      "note": "322 index rows harvested; payloads via https://www.suezcanal.gov.eg/SCAAPI/api/values/GetUpdatedCircularsAndArticles",
+      "path": "data/snapshots/2027-01-01/sca_circulars.parquet",
+      "rows": 322,
+      "schema_version": "1",
+      "sha256": "084023cc9d5ace843bc118414be3352b685b1682b8fa7d0eb7efdae9f48ee478",
+      "source": "sca_circulars",
+      "url": "https://www.suezcanal.gov.eg/English/Navigation/NavigationCirculars/Pages/default.aspx"
     }
   ],
   "schema_version": "1"

@@ -464,7 +464,8 @@ def test_parser_against_the_hand_coded_ground_truth():
     which the document never prints.
     """
     cache = fetch.CACHE_DIR / "acp"
-    paths = sorted(cache.glob("*.txt")) if cache.is_dir() else []
+    # The FAT drive writes ._* AppleDouble sidecars next to every file; they are not data.
+    paths = sorted(p for p in cache.glob("*.txt") if not p.name.startswith("._")) if cache.is_dir() else []
     if not paths:
         pytest.skip(f"no cached advisory texts in {cache}; run SOURCE.fetch first")
     parsed = acp.parse_texts({p.name: p.read_text(encoding="utf-8") for p in paths})

@@ -416,6 +416,24 @@ def test_fetch_snapshots_raw_and_reuses_the_payload_cache(payload_dir, circulars
     features.validate_features(sca.SOURCE.to_features(raw), source="sca_circulars")
 
 
+def test_fetch_ignores_a_late_start_because_a_lineage_needs_its_history(
+    payload_dir, circulars, isolated
+):
+    """Periodical 3/2026 suspends Circular 3/2025, and a renewal states no percentage of
+    its own: dropping documents published before ``start`` strands the lineage.
+    build_features' default start is 2018, and 2/2016 is renewed every six months."""
+    log: list[httpx.Request] = []
+    with httpx.Client(transport=_site(payload_dir, circulars, log)) as client:
+        raw = sca.SOURCE.fetch(start=date(2026, 1, 1), end=date(2026, 12, 31), client=client)
+    assert "432" in set(raw["id"].astype(str))  # published 2025-05-13
+    parsed = sca.parse_payloads(
+        raw.assign(publishing_date=pd.to_datetime(raw["publishing_date"])),
+        {str(i): json.loads(p) for i, p in zip(raw["id"], raw["payload"])},
+    )
+    suspension = parsed.loc[parsed["source_id"] == "SCA-470"]
+    assert list(suspension["action"]) == ["cancel"]
+
+
 # --------------------------------------------------------------------------------------
 # Ground truth against the real cache (needs a prior `SOURCE.fetch`)
 # --------------------------------------------------------------------------------------
@@ -425,6 +443,7 @@ def test_fetch_snapshots_raw_and_reuses_the_payload_cache(payload_dir, circulars
 @pytest.mark.slow
 def test_ground_truth_score_on_the_cached_archive():
     cache = fetch.CACHE_DIR / "sca"
+    # The FAT drive writes ._* AppleDouble sidecars next to every file; they are not data.
     indexes = sorted(cache.glob("index_*.json")) if cache.is_dir() else []
     if not indexes:
         pytest.skip(f"no harvested SCA index under {cache}; run sca_circulars.SOURCE.fetch first")
@@ -433,7 +452,7 @@ def test_ground_truth_score_on_the_cached_archive():
     payloads = {
         path.stem: json.loads(path.read_text(encoding="utf-8"))
         for path in cache.glob("*.json")
-        if not path.stem.startswith("index_")
+        if not path.stem.startswith(("index_", "._"))
     }
     truth = ann.load_ground_truth("sca_circulars")
     wanted = {s.removeprefix("SCA-") for s in truth["source_id"]}
