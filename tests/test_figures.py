@@ -41,3 +41,21 @@ def test_plot_writes_a_png(tmp_path):
     dest = tmp_path / "f.png"
     figures.plot_panama_vs_suez(figures.panama_vs_suez_values(ROOT / "results"), dest)
     assert dest.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_all_series_values_skip_missing_reports_and_read_the_rest(tmp_path):
+    for _label, fname, _h in figures.ALL_SERIES[:2]:
+        (tmp_path / fname).write_text((ROOT / "results" / fname).read_text())
+    values = figures.all_series_values(tmp_path)
+    assert values["series"] == ["Panama", "Suez"]
+    assert len(values["rows"]) == 2 * len(figures.ALL_SERIES_MODELS) * 2
+    dest = tmp_path / "all.png"
+    figures.plot_all_series(values, dest)
+    assert dest.read_bytes()[:4] == b"\x89PNG"
+
+
+def test_committed_all_series_sidecar_matches_results_if_present():
+    sidecar = ROOT / "docs" / "img" / "all_series.json"
+    if not sidecar.is_file():
+        pytest.skip("all_series figure not generated yet")
+    assert json.loads(sidecar.read_text()) == figures.all_series_values(ROOT / "results")

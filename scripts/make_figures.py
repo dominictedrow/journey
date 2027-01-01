@@ -16,6 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def main() -> int:
     sidecar = figures.write_panama_vs_suez(ROOT)
     print(f"wrote {sidecar.relative_to(ROOT)} and its PNG")
+    sidecar = figures.write_all_series(ROOT)
+    print(f"wrote {sidecar.relative_to(ROOT)} and its PNG")
     return 0
 
 
