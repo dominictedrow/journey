@@ -135,3 +135,33 @@ and horizon, surviving the SPA test over the pool and Benjamini-Hochberg across 
 the effect not reproduced by the circular-shift or random-date placebos.
 
 Anything less is reported as a null.
+
+## S05 specification, fixed before the first covariate backtest
+
+Written 2026-12-31 and committed **before** any covariate model was scored on real data. The
+only real-data forecasts made before this commit were a four-model smoke test at one origin
+(7 Jan 2024), run to check that the design matrix assembles; no WAPE was computed from it.
+Nothing below changes the sections above. It pins the choices they left open.
+
+- **Series and horizons.** Panama (`chokepoint2`), `n_total`, h = 2 and 4, PortWatch snapshot
+  2026-12-31, rolling origin, expanding window, 156-week minimum train, every origin (step 1).
+- **Benchmark.** The trailing 52-week mean at both horizons (D-023, D-036). The trailing 4-week
+  mean is reported beside it and is the SPA benchmark, as above.
+- **Covariates.** Feature snapshot 2027-01-01, the `acp_advisories` and `gatun` families. The
+  gatun projection features are refused by the pre-flight (D-032) and are dropped explicitly,
+  with the drop printed. SCA features describe Suez and are not given to the Panama models.
+- **Exogenous-only** means `sarimax_exog` (OLS on covariates) and `gbm_exog` (LightGBM),
+  defined in D-037. Both are headline models. The model count is stated beside every p-value,
+  and BH runs per model across the series x horizon family. `sarimax_lags` and `gbm_lags` are
+  the plus-lags variants that break the premise (D-001), reported beside them and labelled so.
+- **No tuning.** LightGBM hyperparameters are the constants in `models/gbm.py`, and the SARIMAX
+  order is (1,0,1) as in the baseline pool. Neither changes after results exist without a new
+  decision row.
+- **Sign convention.** Code reports `rel_improvement = 1 - WAPE_model / WAPE_bench`, positive
+  when the model is better, so "the interval lies below -Δ" in the skill criterion above reads
+  `ci90_low > +Δ` in `stats/tests.py`.
+- **Exhibits run on the same protocol.** The oracle uses the same four models. The ablation and
+  the circular-shift placebo use the two exogenous-only models; the placebo uses `sarimax_exog`
+  at 200 shifts and `gbm_exog` at 20, because LightGBM refits at every origin. The random-date
+  placebo uses 1000 season-matched draws of the Neopanamax draft-restriction episodes
+  (announced draft below the locks' 50 ft design draft).

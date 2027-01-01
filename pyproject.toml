@@ -23,6 +23,8 @@ dependencies = [
     "pyarrow",
     # S04: ACP advisory PDFs. Pure Python, no compiled deps (D-035).
     "pypdf>=5",
+    # S05: Hansen SPA, Model Confidence Set, optimal block length (D-038).
+    "arch==9.0.0",
 ]
 
 [project.optional-dependencies]
