@@ -26,7 +26,7 @@ Rules this module fixes once, so no table can quietly differ from another:
   declined / ungradable counts for its own stratifying label beside the strata.
 - Gaps are **lightest minus darkest**, so a positive gap means the model does better on the
   lighter stratum. Fixed here so no table flips the sign.
-- Raw accuracy is reported but is not a fairness metric here: ``Other`` is 44.7% of cases and
+- Raw accuracy is reported but is not a fairness metric here: ``Other`` is 52.5% of cases (D-028) and
   its prevalence differs by stratum, so a stratum can score well on accuracy by holding more
   easy negatives. Balanced accuracy and macro AUC are the metrics (D-018).
 """
