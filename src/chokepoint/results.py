@@ -173,7 +173,10 @@ HORMUZ = "chokepoint6"
 
 
 def benchmark_for(chokepoint: str, horizon: int) -> str:
-    """The name of the baseline that is the bar for this series and horizon (D-023)."""
+    """The name of the baseline that is the bar for this series and horizon (D-040).
+
+    ``BENCHMARK`` is empty since D-040, so every series gets :data:`DEFAULT_BENCHMARK`.
+    """
     return BENCHMARK.get((chokepoint, int(horizon)), DEFAULT_BENCHMARK)
 
 

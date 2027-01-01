@@ -10,32 +10,34 @@ predictor. The honest answer may be no, and that is a publishable result.
 
 ---
 
-## CURRENT CHECKPOINT: v0.7 / 2026-12-31 (S05, Panama scored: no skill beyond persistence)
+## CURRENT CHECKPOINT: v0.8 / 2026-12-31 (S06, audit round 1: no leakage, the oracle needs rebuilding)
 
 | | |
 |---|---|
-| **Done** | Design matrix (D-037), `sarimax_exog`/`gbm_exog` and their plus-lags twins, `stats/tests.py` (HAC CI, MDE, DM-HLN, TOST, BH, SPA, MCS), oracle, ablation, circular-shift and random-date placebos. All run on Panama; numbers in `results/s05_panama.json` |
-| **Tests** | 487 fast in ~44s, `ruff` clean |
-| **Last handoff** | [S05](docs/handoffs/2026-12-31_s05_panama_models_oracle_placebos.md) |
+| **Done** | Three audits (`docs/audits/`), a slow test pinning `results/s05_panama.json`, stale D-023 tests and docs fixed, D-041 recorded |
+| **Tests** | 487 fast, `ruff` clean; `test_harness_reproduces_the_bar.py` + `test_s05_results_pinned.py` 72 slow pass |
+| **Last handoff** | [S06](docs/handoffs/2026-12-31_s06_audit_round1.md) |
 | **Windows box** | Not needed before S10 |
 
-### The result: a null against the bar (D-040, Dom: the rule binds, mean4 is the bar)
-| WAPE % (h=2 / h=4) | mean52 (superseded bar) | **mean4 (the bar)** | `sarimax_exog` | `gbm_exog` | `gbm_exog` oracle |
+### The result, after the audit: still a null against the bar (D-040)
+| WAPE % (h=2 / h=4) | mean52 (superseded bar) | **mean4 (the bar)** | `sarimax_exog` | `gbm_exog` | `gbm_exog` oracle *as built* |
 |---|---|---|---|---|---|
 | Panama, 259/257 origins | 8.98 / 9.35 | **5.24 / 5.67** | 7.05 / 6.57 | 6.13 / 6.86 | 5.93 / 6.52 |
 
-- Against mean4 every covariate model loses. For `gbm_exog` at h=2 the 90% CI is [-32%, -2%],
-  so any improvement is ruled out. SPA p is 0.91 / 0.96. **Even the oracle loses to mean4.**
-- Against mean52 the covariate models "win" by 21-32%, but last value, ETS and SARIMA win by more.
-  mean52 is the best baseline only before 2023-10. The scored window contains the drought.
-- The signal is real but small. `gbm_exog` beats all 20 circular shifts (p = 0.048), draft
-  restrictions sit 3.0 transits/day below trend (random-date p = 0.013, **5 episodes**), and
-  slots are the family that matters.
+- **No leakage.** The headline table rebuilds from the forecasts with zero difference.
+  Against mean4 every covariate model loses. For `gbm_exog` at h=2 the 90% CI is [-32%, -2%],
+  n_eff 72-158 (not the 49-71 the S05 handoff gave, which was against mean52).
+- **The oracle is not yet an upper bound (D-041).** It *replaces* lagged state covariates
+  with realised ones instead of adding them, so "even the oracle loses" is withdrawn until a
+  nested oracle is run.
+- The signal is real but small: `gbm_exog` beats the circular shifts (p = 0.048; only 18 of 20
+  shifts distinct). Draft-restricted weeks sit 3.0 transits/day **lower relative to trend than
+  unrestricted weeks** (-1.85 against +1.19; random-date p = 0.013, **5 episodes**).
 
 ### Next exact task
-Start **S06**, audit round 1, with the three briefs in the S05 handoff, and add a slow test
-pinning `results/s05_panama.json`. D-039 is resolved by D-040: the bar is mean4 on every
-headline series.
+Get Dom's answers on D-041 (nested oracle), the verbatim ACP/SCA fixtures (audit c2) and the
+LICENSE holder (c4). Then build the nested oracle and re-run `run_s05.py oracle report`.
+Before S07: fix a1 (monthly leads), b4 (Hormuz exclusion in `stats`), b5 (power sentence).
 
 ### Open questions for Dom
 - Unchanged: the SCA fixture (keep it or paraphrase it), the CDS account and GRIB decoder,
@@ -50,13 +52,17 @@ headline series.
 - [x] S03 Covariate fetchers (six builders)
 - [x] S04 Announcement parsers: ACP advisories and SCA circulars
 - [x] S05 Panama models, oracle and placebos
-- [ ] S06 Audit round 1 (three reviewers)
+- [x] S06 Audit round 1 (three reviewers)
 - [ ] S07 Generalise, and the Panama-vs-Suez comparison
 - [ ] S08 Showcase hardening
 - [ ] S09 Streamlit app and write-up
 - [ ] S10 GPU arm — gated, optional, needs a new decision row
 
 ## Prior checkpoints
+- **v0.7 / 2026-12-31 (S05, Panama scored: no skill beyond persistence).** Design matrix,
+  covariate models, comparison statistics, oracle, ablation and placebos, run on Panama.
+  Against mean4 (D-040) every covariate model loses. Handoff:
+  [S05](docs/handoffs/2026-12-31_s05_panama_models_oracle_placebos.md).
 - **v0.6 / 2026-12-31 (S04, announced policy as data).** Announcement table resolved
   point-in-time, ACP and SCA parsers scored on held-out documents (precision 1.0), full
   archives fetched, first feature snapshot `2027-01-01`. Handoff:

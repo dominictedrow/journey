@@ -247,13 +247,12 @@ def test_the_scored_table_reports_its_own_denominator(wape_table, forecasts):
 
 @pytest.mark.parametrize("horizon", [2, 4])
 def test_panama_really_is_the_series_where_the_52_week_mean_wins(wape_table, horizon):
-    """The amendment Dom signed off on, re-measured by the code that will score the models.
+    """The §6 fact behind D-023, re-measured by the code that scores the models.
 
-    ``tests/test_research_baselines.py`` already pins this against the hand walk. Pinning it
-    here too is the point: ``results.benchmark_for`` sends Panama's models to the 52-week
-    mean, and if the production path ever disagreed about which baseline is actually
-    strongest there, the benchmark table would be enforcing a bar that is not the strongest
-    one — which is the exact failure D-023 was written to prevent.
+    On the pre-2023-10 window the 52-week mean really is Panama's strongest baseline. D-040
+    withdrew it as Panama's *bar*: on the scored window, which contains the drought, the
+    4-week mean is strongest, and the rule is "strongest on the window being scored". The
+    measured fact stays pinned here. The bar itself is pinned in ``tests/test_backtest.py``.
     """
     panama = rs.PANAMA
     mean52 = float(wape_table.loc[(panama, "mean52", horizon)])
@@ -262,13 +261,20 @@ def test_panama_really_is_the_series_where_the_52_week_mean_wins(wape_table, hor
         f"Panama h={horizon}: the 52-week mean ({mean52:.2f}%) no longer beats the 4-week "
         f"mean ({mean4:.2f}%). D-023 and the benchmark table need withdrawing."
     )
-    assert rs.benchmark_for(panama, horizon) == "mean52"
+    # D-040: the bar is the rule's (mean4), not this window's winner.
+    assert rs.benchmark_for(panama, horizon) == "mean4"
 
 
 @pytest.mark.parametrize("horizon", [2, 4])
 def test_the_benchmark_table_names_the_strongest_baseline_everywhere(wape_table, horizon):
-    """What ``results.benchmark_for`` claims, checked against what the harness measured."""
+    """What ``results.benchmark_for`` claims, checked against what the harness measured.
+
+    Panama is exempt: on this pre-drought window its strongest baseline is mean52, which
+    D-040 deliberately does not make its bar (see the test above).
+    """
     for portid in PUBLISHED:
+        if portid == rs.PANAMA:
+            continue
         measured = {
             model: float(wape_table.loc[(portid, model, horizon)]) for model in MODELS
         }

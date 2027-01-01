@@ -227,6 +227,9 @@ ahead, on counts. Ignores publication lag and revisions, so real-time figures ar
 > Those origin counts are the denominator for every significance test in S05 (D-016) and
 > are pinned.
 >
+> **Superseded by D-040:** on the scored window the 4-week mean is Panama's bar too. The
+> paragraph below is the pre-drought §6 fact and stays true of this table.
+>
 > **Panama's bar is the 52-week mean, not the 4-week mean** (D-023). It is in the table
 > below and was simply not called out: 4.8 against 4.9 at h=2, 4.9 against 5.6 at h=4. The
 > note under the table about Panama's missing autocorrelation is the reason. Panama is

@@ -16,7 +16,7 @@ each series achieves:
 | Malacca | trailing 4-week mean | 3.9% / 4.5% |
 | Bab el-Mandeb | trailing 4-week mean | 4.2% / 4.6% |
 | Suez | trailing 4-week mean | 4.5% / 5.0% |
-| **Panama** | **trailing 52-week mean** | **4.8% / 4.9%** |
+| Panama | trailing 52-week mean on this window (see below) | 4.8% / 4.9% |
 | Cape of Good Hope | trailing 4-week mean | 6.7% / 7.4% |
 | Hormuz | trailing 4-week mean | 7.3% / 7.9% |
 
@@ -27,12 +27,12 @@ error of 0.054 percentage points against the published table it came from. The p
 the tolerance behind each assertion are pinned in
 [`tests/baseline_pins.json`](tests/baseline_pins.json).
 
-**Panama's benchmark is a 52-week mean, not a 4-week mean**, and the difference is the whole
-reason to state a benchmark per series rather than one for all of them. Panama weekly counts
-have almost no autocorrelation at four weeks, so with nothing to extrapolate the better
-estimator of the level is the one averaged over more weeks — and a model that cleared
-Panama's 4-week mean by this project's pre-registered margin would still lose to the
-52-week average.
+**The bar is the strongest naive baseline on the window being scored**, and Panama shows why
+the window matters. On this pre-October-2023 table the 52-week mean wins there, because Panama
+weekly counts have almost no autocorrelation at four weeks. On the window the models are
+actually scored on, which contains the 2023-24 drought, the 52-week mean falls to 9.0% / 9.4%
+and the trailing 4-week mean is strongest at 5.2% / 5.7%. So the 4-week mean is Panama's bar
+too ([DECISIONS.md](DECISIONS.md), D-040).
 
 Persistence is hard to beat. The honest likely result of this project is **"exogenous data
 add little skill over persistence,"** and that is worth establishing properly rather than
@@ -63,15 +63,17 @@ against AIS. The closest public work is traffic-based and short-horizon — and 
 
 ## Status
 
-Early, and the numbers above are the only ones in it so far. The PortWatch loader, the
-content-addressed snapshot layer and the weekly calendar are in place and tested; no model
-has been fitted yet. See [START_HERE.md](START_HERE.md) for the current checkpoint and
+Panama is scored, and the first result is a **null**: no exogenous-only model beats the
+trailing 4-week mean at 2 or 4 weeks. The numbers are in
+[`results/s05_panama.json`](results/s05_panama.json) and are re-derived from the pinned
+snapshots by [`tests/test_s05_results_pinned.py`](tests/test_s05_results_pinned.py). They
+are under audit (see [`docs/audits/`](docs/audits/)), so they are not yet the headline table. See [START_HERE.md](START_HERE.md) for the current checkpoint and
 [docs/RESEARCH.md](docs/RESEARCH.md) for verified endpoints, field names, event windows and
 the full baseline table.
 
 ```bash
 python -m chokepoint.portwatch --snapshot   # fetch, snapshot, record the manifest
-pytest -m "not slow and not network"        # 93 tests, under 2 seconds
+pytest -m "not slow and not network"        # ~490 tests, under a minute
 ```
 
 Every snapshot is recorded in [`data/MANIFEST.json`](data/MANIFEST.json) with the SHA-256 of
@@ -98,8 +100,9 @@ Authority (navigation circulars), Open-Meteo (CC BY 4.0), Copernicus Climate Dat
 (ECMWF SEAS5 seasonal forecasts), NOAA CPC (ENSO observations and diagnostic discussions),
 US EIA (energy prices and the Short-Term Energy Outlook), Federal Reserve Bank of New York
 (GSCPI), Caldara & Iacoviello (Geopolitical Risk Index), policyuncertainty.com (Trade Policy
-Uncertainty), OECD (composite leading indicators), GDELT, UCDP (CC BY 4.0), USDA FAS (export
-sales).
+Uncertainty), OECD (composite leading indicators), USDA FAS (export sales), holiday-cn (Chinese public
+holidays) and AlAdhan (Ramadan dates). Not every source listed here feeds the current Panama
+run; the run's feature list is recorded in its results file.
 
 No ship-traffic count is used as a predictor, from any source. Canal authority transit
 tables, port vessel-arrival statistics and AIS-derived trade nowcasts are the quantity being

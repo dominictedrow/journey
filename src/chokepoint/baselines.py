@@ -139,8 +139,8 @@ class LastValue:
 class TrailingMean:
     """The mean of the last ``window`` weeks, held flat across the horizon. ``mean4``/``mean52``.
 
-    ``mean4`` is the bar on five of the six headline series at 3.9-7.9% WAPE, and
-    ``mean52`` is the bar at Panama, where it wins at both horizons (D-023). Both are here
+    ``mean4`` is the bar on every headline series (D-040). ``mean52`` wins at Panama on the
+    pre-drought §6 window (D-023), but not on the scored window, which contains the drought. Both are here
     as one class with a window because they are one estimator: weekly transit counts have
     little usable autocorrelation at two to four weeks, so the only question a trailing mean
     answers is how many weeks of noise to average over before the level itself has moved.
