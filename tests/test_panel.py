@@ -33,10 +33,26 @@ def test_suez_gets_sca_only_and_panama_never_gets_sca():
     assert len(kept["feature"].unique()) == 2
 
 
-def test_a_series_without_a_covariate_set_is_refused_not_run_on_nothing():
+def test_s07b_series_get_own_weather_and_the_placeless_families_only():
     weekly = _weekly().assign(portid="chokepoint5")
+    rows = []
+    for name in ("openmeteo.malacca.wind_gust_max", "openmeteo.suez.wind_gust_max",
+                 "openmeteo.panama_watershed.precipitation_sum", "economic.global.gscpi",
+                 "enso.nino34.oni_current_vintage", "calendar_features.china.holiday_days",
+                 "sca_circulars.suez.surcharge_pct_lng_lead2w"):
+        rows += [(w, name, 1.0, w) for w in weekly["week_start"]]
+    frame = pd.DataFrame(rows, columns=["week_start", "feature", "value", "available_at"])
+    kept, _ = panel.series_features(frame, weekly, "chokepoint5")
+    assert set(kept["feature"]) == {
+        "openmeteo.malacca.wind_gust_max", "economic.global.gscpi",
+        "enso.nino34.oni_current_vintage", "calendar_features.china.holiday_days"}
+    assert set(panel.SERIES_FAMILIES) == {f"chokepoint{i}" for i in range(1, 9)}
+
+
+def test_a_series_without_a_covariate_set_is_refused_not_run_on_nothing():
+    weekly = _weekly().assign(portid="chokepoint9")
     with pytest.raises(panel.PanelError, match="no covariate set"):
-        panel.series_features(_features(weekly["week_start"]), weekly, "chokepoint5")
+        panel.series_features(_features(weekly["week_start"]), weekly, "chokepoint9")
     only_panama = _features(weekly["week_start"])
     only_panama = only_panama.loc[~only_panama["feature"].str.startswith("sca_")]
     with pytest.raises(panel.PanelError, match="holds nothing"):

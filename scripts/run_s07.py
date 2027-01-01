@@ -1,4 +1,4 @@
-"""S07: a series other than Panama on the S05 protocol, per PREREGISTRATION's S07 section.
+"""S07: a series other than Panama on the S05 protocol, per PREREGISTRATION's S07 sections.
 
     conda run --no-capture-output -n ceo_stim python scripts/heavy.py \
         python scripts/run_s07.py --series chokepoint1 main
@@ -7,7 +7,10 @@
 
 Stages write ``results/runs/s07_<series>_<stage>.parquet`` (gitignored), so the report
 rebuilds without refitting. ``run_s07_bar.py`` must have fixed the series' benchmark first
-(D-040).
+(D-040). The pinned ``features.parquet`` and ``features_shared.parquet`` are assembled into
+one frame (``features.assemble`` refuses a name claimed twice), and
+``panel.series_features`` then keeps only the series' own families, so Suez sees exactly
+the frame it was scored on.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from chokepoint import features as ft
 from chokepoint import panel
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -27,7 +31,13 @@ from run_s05 import FEATURE_SNAPSHOT, _entropies
 ROOT = Path(__file__).resolve().parents[1]
 RUNS = ROOT / "results" / "runs"
 STAGES = ("main", "oracle", "ablation", "placebo")
-SLUG = {"chokepoint1": "suez", "chokepoint2": "panama"}
+SHARED_SNAPSHOT = FEATURE_SNAPSHOT.with_name("features_shared.parquet")
+SLUG = dict(ft.CHOKEPOINT_GEOGRAPHY)
+
+
+def load_features() -> pd.DataFrame:
+    return ft.assemble(pd.read_parquet(FEATURE_SNAPSHOT), pd.read_parquet(SHARED_SNAPSHOT),
+                       name="s07 features")
 
 
 def _path(series: str, stage: str) -> Path:
@@ -41,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     series = args.series
     weekly = panel.weekly_series(series)
-    features, dropped = panel.series_features(pd.read_parquet(FEATURE_SNAPSHOT), weekly, series)
+    features, dropped = panel.series_features(load_features(), weekly, series)
     if len(dropped):
         print("dropped as unreachable at every origin (D-032):")
         print(dropped.to_string(index=False))

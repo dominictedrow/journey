@@ -211,3 +211,61 @@ below changes the sections above.
   time at both canals. The skill criterion is the one above, per series. A null at both is
   reported as a null at both; a difference between them is reported only if one series meets
   the criterion and the other does not.
+
+## S07b specification: five more series on the shared covariates, fixed before any of them is run
+
+Written 2027-01-01 and committed **before** any covariate model was fitted on Bosporus,
+Bab el-Mandeb, Malacca, Cape, Gibraltar or Hormuz. The only real-data forecasts on these
+series before this commit are the **baseline-only** run in `results/s07_bar.json`, which
+fixed each bar under D-040. Nothing below changes the sections above.
+
+- **Series.** Bosporus (`chokepoint3`), Bab el-Mandeb (`chokepoint4`), Malacca
+  (`chokepoint5`), Cape of Good Hope (`chokepoint7`) and Gibraltar (`chokepoint8`) are the
+  headline five. Hormuz (`chokepoint6`) runs on the same protocol and is reported
+  separately, with the D-007 exclusion from 2026-03-01 applied by `results.headline_rows`.
+  `n_total`, h = 2 and 4, PortWatch snapshot 2026-12-31. The S05 protocol is unchanged:
+  rolling origin, expanding window, 156-week minimum train, every origin.
+- **Benchmark.** The strongest of the four naive baselines on the scored window, per series
+  and horizon, from `results/s07_bar.json`. That is the **trailing 4-week mean for every
+  series at both horizons.** ETS beats it at Gibraltar (3.71 / 3.87 against 3.75 / 4.07) and
+  at Hormuz (9.05 / 10.57 against 9.37 / 10.85), and comes within 0.01pp of it at Malacca
+  h=2, so for those series it is quoted beside every result. SPA over the whole pool, ETS
+  included, is the check on it. The full baseline suite is reported.
+- **Covariates: one rule for every series, chosen without looking at any of them.** Feature
+  snapshot 2027-01-01, `features_shared.parquet`. A series gets (a) its **own** Open-Meteo
+  point (`openmeteo.<place>.`: wave height max and weekly mean, wind gust max, mean daily max
+  wind speed), and (b) every feature that describes no single place: `economic.` (GPR index,
+  acts and threats; trade policy uncertainty; GSCPI; OECD CLI for global, US, China, Europe
+  and Asia), `enso.` (CPC alert status and probabilities, ONI, weekly Niño-3.4 SST and
+  anomaly), and `calendar_features.` (China holidays and make-up workdays, Ramadan days, US
+  grain marketing years). About 28 features, fewer after D-032's unreachable-feature drop.
+  No series gets another place's weather, and no per-series selection is made, because a
+  per-series choice made now would still be a choice among features I know something about.
+  EIA (no key) and CDS seasonal (no account) are absent. **Nothing here is announced policy
+  with lead time**: every feature is a state observed by the origin, or a calendar known
+  in advance. So this run tests D-015's other half, whether weather and macro data
+  carry skill where no canal authority announces anything.
+- **What the covariates cannot see.** No covariate describes the Red Sea attacks directly.
+  The GPR indices are the only global-risk series, and they are not specific to any
+  chokepoint. This is stated beside every Bab el-Mandeb and Cape result.
+- **Bosporus truth drifts.** S07's validation found PortWatch's Bosporus count falling from
+  about -7% against the ministry's count through 2022 to -22 to -31% in 2026. A model that
+  tracked that drift would be learning measurement error. It is stated beside every
+  Bosporus result, and no correction is applied.
+- **Models.** The S05 four, per series (D-045): `sarimax_exog` and `gbm_exog` (headline),
+  `sarimax_lags` and `gbm_lags` (D-001, labelled as breaking the premise). Same constants,
+  same (1,0,1) order, no tuning. Pooled LightGBM is **not** run here (D-049).
+- **Regimes.** Per `regimes.REGIME_WINDOWS`: `red_sea_diversion` at Bab el-Mandeb and Cape,
+  `red_sea_blockade_2026` at Bab el-Mandeb, `cape_decline_2026` at Cape, `hormuz_war` at
+  Hormuz, and `baseline` everywhere.
+- **Exhibits on the same protocol.** The nested oracle (D-042). Leave-one-family-out over
+  the four source families `openmeteo`, `economic`, `enso` and `calendar_features`. The
+  circular-shift placebo, `sarimax_exog` at 200 shifts and `gbm_exog` at 20, with distinct
+  shifts reported. No random-date placebo: none of these series has an episode class fixed
+  in advance.
+- **Reading across series.** Benjamini-Hochberg across the headline family: the five series
+  × two horizons × the two exogenous-only models, 20 cells (Hormuz is not in it). A series
+  shows skill only if a cell meets the skill criterion above after that correction. A null
+  at all five is reported as a null at all five, and it does not become "weather has no
+  signal" unless the oracle also loses at every series. A difference between series is
+  reported only if one meets the criterion and another does not.

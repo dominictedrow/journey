@@ -17,8 +17,8 @@ running a covariate model on nothing.
 Per series, not pooled
 ----------------------
 PREREGISTRATION's pool names "pooled LightGBM"; every run here fits per series, as S05 did
-(audit b8). With covariates for two series only, there is nothing to pool across. This is
-recorded in D-045.
+(audit b8, D-045). S07b keeps that, so its protocol is Panama's and Suez's exactly; a pooled
+model waits for its own specification (D-049).
 """
 
 from __future__ import annotations
@@ -44,7 +44,9 @@ __all__ = [
     "BASELINE_NAMES",
     "HORIZONS",
     "PORTWATCH_SNAPSHOT",
+    "S07B_SERIES",
     "SERIES_FAMILIES",
+    "SHARED_FAMILIES",
     "PanelError",
     "common",
     "report",
@@ -59,9 +61,17 @@ BASELINE_NAMES: tuple[str, ...] = ("last", "mean4", "mean52", "snaive", "ets", "
 
 #: chokepoint -> feature-name prefixes its models are given. Fixed per session in
 #: PREREGISTRATION before the series' first covariate run.
+#: S07b (PREREGISTRATION): one rule for the other six series, its own Open-Meteo point plus
+#: every family that describes no single place.
+SHARED_FAMILIES: tuple[str, ...] = ("economic.", "enso.", "calendar_features.")
+S07B_SERIES: tuple[str, ...] = (
+    "chokepoint3", "chokepoint4", "chokepoint5", "chokepoint6", "chokepoint7", "chokepoint8",
+)
 SERIES_FAMILIES: dict[str, tuple[str, ...]] = {
     "chokepoint1": ("sca_circulars.suez.",),
     "chokepoint2": ("acp_advisories.panama.", "gatun."),
+    **{cp: (f"openmeteo.{ft.CHOKEPOINT_GEOGRAPHY[cp]}.", *SHARED_FAMILIES)
+       for cp in S07B_SERIES},
 }
 
 
