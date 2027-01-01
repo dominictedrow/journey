@@ -27,6 +27,8 @@ dependencies = [
     "arch==9.0.0",
     # S07: legacy BIFF .xls Turkish Straits workbooks, validation only (D-047).
     "xlrd==2.0.2",
+    # S07: static figures with sidecar JSON (D-048).
+    "matplotlib==3.11.2",
 ]
 
 [project.optional-dependencies]
