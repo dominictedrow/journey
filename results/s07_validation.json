@@ -1,0 +1,383 @@
+{
+  "what": "PortWatch n_total (chokepoint3, Bosporus) summed over each calendar month vs the Istanbul Strait 'Gemi Adedi / Number Of Vessels' total, all vessel types",
+  "rule": "validation series only, never a feature (D-019)",
+  "partial": false,
+  "listing_url": "https://denizcilikistatistikleri.uab.gov.tr/istatistikler/turk-bogazlari-gemi-gecis-istatistikleri/",
+  "listing_cache": "listing_2027-01-01.html",
+  "n_links": 38,
+  "portwatch_snapshot": "2026-12-31",
+  "dedup_rule": "one value per month, from the file covering the most months of that year; ties to the first in page order",
+  "n_disagreeing_months": 0,
+  "disagreements": [],
+  "files": [
+    {
+      "order": 0,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/hyedkwtd/2025-4-ceyrek-6980554585f2b.xls",
+      "file": "hyedkwtd_2025-4-ceyrek-6980554585f2b.xls",
+      "status": "parsed",
+      "months": 12,
+      "first": "2025-01-01",
+      "last": "2025-12-31"
+    },
+    {
+      "order": 1,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/izxliyxe/2024-4-ceyrek.xls",
+      "file": "izxliyxe_2024-4-ceyrek.xls",
+      "status": "parsed",
+      "months": 12,
+      "first": "2024-01-01",
+      "last": "2024-12-31"
+    },
+    {
+      "order": 2,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/u3dpn5wo/2023-4-ceyrek.xls",
+      "file": "u3dpn5wo_2023-4-ceyrek.xls",
+      "status": "parsed",
+      "months": 12,
+      "first": "2023-01-01",
+      "last": "2023-12-31"
+    },
+    {
+      "order": 3,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/vzkpicp4/2022-4-ceyrek.xls",
+      "file": "vzkpicp4_2022-4-ceyrek.xls",
+      "status": "parsed",
+      "months": 12,
+      "first": "2022-01-01",
+      "last": "2022-12-31"
+    },
+    {
+      "order": 4,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/kgha0vuu/2021-4-ceyrek-61f7f4f644e4f.xls",
+      "file": "kgha0vuu_2021-4-ceyrek-61f7f4f644e4f.xls",
+      "status": "parsed",
+      "months": 12,
+      "first": "2021-01-01",
+      "last": "2021-12-31"
+    },
+    {
+      "order": 5,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/j1ildpp2/2020-iv-ceyrek-6017b8ccdf7af.xlsx",
+      "file": "j1ildpp2_2020-iv-ceyrek-6017b8ccdf7af.xlsx",
+      "status": "parsed",
+      "months": 12,
+      "first": "2020-01-01",
+      "last": "2020-12-31"
+    },
+    {
+      "order": 6,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/3dne3ldi/2019.xlsx",
+      "file": "3dne3ldi_2019.xlsx",
+      "status": "parsed",
+      "months": 12,
+      "first": "2019-01-01",
+      "last": "2019-12-31"
+    },
+    {
+      "order": 7,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/kjnnalid/2026-1-ceyrek.xls",
+      "file": "kjnnalid_2026-1-ceyrek.xls",
+      "status": "parsed",
+      "months": 3,
+      "first": "2026-01-01",
+      "last": "2026-03-31"
+    },
+    {
+      "order": 8,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/x5eizfnc/2026-2-ceyrek.xls",
+      "file": "x5eizfnc_2026-2-ceyrek.xls",
+      "status": "parsed",
+      "months": 6,
+      "first": "2026-01-01",
+      "last": "2026-06-30"
+    },
+    {
+      "order": 9,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/i5xnvdos/2026-3-ceyrek.xls",
+      "file": "i5xnvdos_2026-3-ceyrek.xls",
+      "status": "parsed",
+      "months": 9,
+      "first": "2026-01-01",
+      "last": "2026-09-30"
+    },
+    {
+      "order": 10,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/ttbgfezg/2025-1-ceyrek.xls",
+      "file": "ttbgfezg_2025-1-ceyrek.xls",
+      "status": "parsed",
+      "months": 3,
+      "first": "2025-01-01",
+      "last": "2025-03-31"
+    },
+    {
+      "order": 11,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/bqfdgxzs/2025-2-ceyrek.xls",
+      "file": "bqfdgxzs_2025-2-ceyrek.xls",
+      "status": "parsed",
+      "months": 6,
+      "first": "2025-01-01",
+      "last": "2025-06-30"
+    },
+    {
+      "order": 12,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/nqudmsou/2025-3-ceyrek.xls",
+      "file": "nqudmsou_2025-3-ceyrek.xls",
+      "status": "parsed",
+      "months": 9,
+      "first": "2025-01-01",
+      "last": "2025-09-30"
+    },
+    {
+      "order": 13,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/mbipckem/2025-4-ceyrek.xls",
+      "file": "mbipckem_2025-4-ceyrek.xls",
+      "status": "parsed",
+      "months": 12,
+      "first": "2025-01-01",
+      "last": "2025-12-31"
+    },
+    {
+      "order": 14,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/3ffg1qhq/2024-1-ceyrek.xls",
+      "file": "3ffg1qhq_2024-1-ceyrek.xls",
+      "status": "parsed",
+      "months": 3,
+      "first": "2024-01-01",
+      "last": "2024-03-31"
+    },
+    {
+      "order": 15,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/kkqnwkvk/2024-2-ceyrek-66ab3f850b7b6.xls",
+      "file": "kkqnwkvk_2024-2-ceyrek-66ab3f850b7b6.xls",
+      "status": "parsed",
+      "months": 6,
+      "first": "2024-01-01",
+      "last": "2024-06-30"
+    },
+    {
+      "order": 16,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/nxtkh230/2024-3-ceyrek.xls",
+      "file": "nxtkh230_2024-3-ceyrek.xls",
+      "status": "parsed",
+      "months": 9,
+      "first": "2024-01-01",
+      "last": "2024-09-30"
+    },
+    {
+      "order": 17,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/frlnhpp5/2024-4-ceyrek-67a0758240e3f.xls",
+      "file": "frlnhpp5_2024-4-ceyrek-67a0758240e3f.xls",
+      "status": "parsed",
+      "months": 12,
+      "first": "2024-01-01",
+      "last": "2024-12-31"
+    },
+    {
+      "order": 18,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/w4xbjopc/2023-1-ceyrek.xlsx",
+      "file": "w4xbjopc_2023-1-ceyrek.xlsx",
+      "status": "parsed",
+      "months": 3,
+      "first": "2023-01-01",
+      "last": "2023-03-31"
+    },
+    {
+      "order": 19,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/2vtho1um/2023-2-ceyrek.xls",
+      "file": "2vtho1um_2023-2-ceyrek.xls",
+      "status": "parsed",
+      "months": 6,
+      "first": "2023-01-01",
+      "last": "2023-06-30"
+    },
+    {
+      "order": 20,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/5qmdiffl/2023-3-ceyrek.xls",
+      "file": "5qmdiffl_2023-3-ceyrek.xls",
+      "status": "parsed",
+      "months": 9,
+      "first": "2023-01-01",
+      "last": "2023-09-30"
+    },
+    {
+      "order": 21,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/jbqixdqg/2023-4-ceyrek-65bb40a1ebb0c.xls",
+      "file": "jbqixdqg_2023-4-ceyrek-65bb40a1ebb0c.xls",
+      "status": "parsed",
+      "months": 12,
+      "first": "2023-01-01",
+      "last": "2023-12-31"
+    },
+    {
+      "order": 22,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/5jwozv1f/2022-1-ceyrek-62d93903ced45.xls",
+      "file": "5jwozv1f_2022-1-ceyrek-62d93903ced45.xls",
+      "status": "parsed",
+      "months": 3,
+      "first": "2022-01-01",
+      "last": "2022-03-31"
+    },
+    {
+      "order": 23,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/02ujiex1/2022-2-ceyrek.xls",
+      "file": "02ujiex1_2022-2-ceyrek.xls",
+      "status": "parsed",
+      "months": 6,
+      "first": "2022-01-01",
+      "last": "2022-06-30"
+    },
+    {
+      "order": 24,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/cbabpg0i/2022-3-ceyrek.xls",
+      "file": "cbabpg0i_2022-3-ceyrek.xls",
+      "status": "parsed",
+      "months": 9,
+      "first": "2022-01-01",
+      "last": "2022-09-30"
+    },
+    {
+      "order": 25,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/3zmovxps/2021-1-ceyrek-60912a40d82a1.xls",
+      "file": "3zmovxps_2021-1-ceyrek-60912a40d82a1.xls",
+      "status": "parsed",
+      "months": 3,
+      "first": "2021-01-01",
+      "last": "2021-03-31"
+    },
+    {
+      "order": 26,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/uraaxjj5/2021-2-ceyrek.xls",
+      "file": "uraaxjj5_2021-2-ceyrek.xls",
+      "status": "parsed",
+      "months": 6,
+      "first": "2021-01-01",
+      "last": "2021-06-30"
+    },
+    {
+      "order": 27,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/w4pktkw0/2021-3-ceyrek.xls",
+      "file": "w4pktkw0_2021-3-ceyrek.xls",
+      "status": "parsed",
+      "months": 9,
+      "first": "2021-01-01",
+      "last": "2021-09-30"
+    },
+    {
+      "order": 28,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/z01c5rnp/2021-4-ceyrek-61f7f51506583.xls",
+      "file": "z01c5rnp_2021-4-ceyrek-61f7f51506583.xls",
+      "status": "parsed",
+      "months": 12,
+      "first": "2021-01-01",
+      "last": "2021-12-31"
+    },
+    {
+      "order": 29,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/mvnijrh5/2020-i-ceyrek.xlsx",
+      "file": "mvnijrh5_2020-i-ceyrek.xlsx",
+      "status": "parsed",
+      "months": 3,
+      "first": "2020-01-01",
+      "last": "2020-03-31"
+    },
+    {
+      "order": 30,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/5wbfzvi1/2020-ii-ceyrek.xlsx",
+      "file": "5wbfzvi1_2020-ii-ceyrek.xlsx",
+      "status": "parsed",
+      "months": 6,
+      "first": "2020-01-01",
+      "last": "2020-06-30"
+    },
+    {
+      "order": 31,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/dpofeykf/2020-iii-ceyrek.xlsx",
+      "file": "dpofeykf_2020-iii-ceyrek.xlsx",
+      "status": "parsed",
+      "months": 9,
+      "first": "2020-01-01",
+      "last": "2020-09-30"
+    },
+    {
+      "order": 32,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/zafepijr/2020-iv-ceyrek-6017b90893596.xlsx",
+      "file": "zafepijr_2020-iv-ceyrek-6017b90893596.xlsx",
+      "status": "parsed",
+      "months": 12,
+      "first": "2020-01-01",
+      "last": "2020-12-31"
+    },
+    {
+      "order": 33,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/xz0pn5rw/2019-i-ceyrek.xls",
+      "file": "xz0pn5rw_2019-i-ceyrek.xls",
+      "status": "parsed",
+      "months": 3,
+      "first": "2019-01-01",
+      "last": "2019-03-31"
+    },
+    {
+      "order": 34,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/5msdt3py/2019-ii-ceyrek.xls",
+      "file": "5msdt3py_2019-ii-ceyrek.xls",
+      "status": "parsed",
+      "months": 6,
+      "first": "2019-01-01",
+      "last": "2019-06-30"
+    },
+    {
+      "order": 35,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/y15o5rgj/2019-iii-ceyrek.xls",
+      "file": "y15o5rgj_2019-iii-ceyrek.xls",
+      "status": "parsed",
+      "months": 9,
+      "first": "2019-01-01",
+      "last": "2019-09-30"
+    },
+    {
+      "order": 36,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/i2fdwucx/2019-iv-ceyrek.xlsx",
+      "file": "i2fdwucx_2019-iv-ceyrek.xlsx",
+      "status": "parsed",
+      "months": 12,
+      "first": "2019-01-01",
+      "last": "2019-12-31"
+    },
+    {
+      "order": 37,
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/media/denizcilikistatistikleri/5ktjv1c0/yillara-gore-karsilastirma-tablosu-6980551b040d1.xls",
+      "file": "5ktjv1c0_yillara-gore-karsilastirma-tablosu-6980551b040d1.xls",
+      "status": "skipped: year-comparison table, not monthly"
+    }
+  ],
+  "summary": [
+    {
+      "chokepoint": "chokepoint3",
+      "source": "turkish_straits",
+      "n_periods": 93,
+      "first": "2019-01-01T00:00:00.000",
+      "last": "2026-09-30T00:00:00.000",
+      "median_ratio": 0.9300554017,
+      "median_abs_pct_diff": 6.9944598338,
+      "p90_abs_pct_diff": 17.8608284623,
+      "pearson_r": 0.8022208721,
+      "spearman_r": 0.6850506196,
+      "bias_pct": -10.3768287375
+    }
+  ],
+  "validation_manifest_sha256": "1be04853438dbdf36eccb53f5d5f95038f6d98b136726fc59d84bd23e2e0896d",
+  "provenance": {
+    "portwatch": {
+      "manifest_hash": "8e175da41ad8e29b4650423d962557ca9e8a2c40c372e2164946c19bbaaaecf8",
+      "git_sha": "da16e637130aaa3c095a0947762e84dc11dd9f68-dirty",
+      "pkg_versions": "{\"lightgbm\": \"4.7.0\", \"numpy\": \"2.6.0\", \"pandas\": \"3.1.2\", \"scikit-learn\": \"1.10.0\", \"scipy\": \"1.18.1\", \"statsmodels\": \"0.15.0\"}"
+    },
+    "turkish_straits": {
+      "manifest_hash": "1be04853438dbdf36eccb53f5d5f95038f6d98b136726fc59d84bd23e2e0896d",
+      "git_sha": "da16e637130aaa3c095a0947762e84dc11dd9f68-dirty",
+      "pkg_versions": "{\"lightgbm\": \"4.7.0\", \"numpy\": \"2.6.0\", \"pandas\": \"3.1.2\", \"scikit-learn\": \"1.10.0\", \"scipy\": \"1.18.1\", \"statsmodels\": \"0.15.0\"}"
+    },
+    "generated_utc": "2027-01-01T20:05:32Z"
+  },
+  "licence": "Source workbooks: T.C. Ulaştırma ve Altyapı Bakanlığı / Kıyı Emniyeti, all rights reserved; not redistributed. Only derived comparisons are published."
+}

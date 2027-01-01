@@ -128,6 +128,27 @@
       "sha256": "084023cc9d5ace843bc118414be3352b685b1682b8fa7d0eb7efdae9f48ee478",
       "source": "sca_circulars",
       "url": "https://www.suezcanal.gov.eg/English/Navigation/NavigationCirculars/Pages/default.aspx"
+    },
+    {
+      "columns": [
+        "chokepoint",
+        "note",
+        "period_end",
+        "period_start",
+        "published_at",
+        "source",
+        "transits"
+      ],
+      "date_max": "2026-09-01",
+      "date_min": "2019-01-01",
+      "fetched_at_utc": "2027-01-01T20:05:32Z",
+      "note": "Istanbul Strait monthly vessel counts parsed from the Turkish Straits workbooks (all rights reserved; snapshot local only, never committed)",
+      "path": "data/snapshots/2027-01-01/turkish_straits.parquet",
+      "rows": 93,
+      "schema_version": "1",
+      "sha256": "1be04853438dbdf36eccb53f5d5f95038f6d98b136726fc59d84bd23e2e0896d",
+      "source": "turkish_straits",
+      "url": "https://denizcilikistatistikleri.uab.gov.tr/istatistikler/turk-bogazlari-gemi-gecis-istatistikleri/"
     }
   ],
   "schema_version": "1"
