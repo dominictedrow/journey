@@ -227,3 +227,15 @@ def test_ablation_refuses_a_family_that_is_not_there(driven):
     weekly, features = driven
     with pytest.raises(KeyError, match="acp.capacity"):
         ablation.run_ablation(weekly, features, families=["acp.capacity"], **RUN)
+
+
+def test_sca_features_split_into_the_three_toll_levers():
+    """Fixed before any Suez covariate result (S07): dues, rebates, surcharges."""
+    fam = ablation.family_of
+    assert fam("sca_circulars.suez.dues_change_pct_container_lead2w") == "sca.dues"
+    assert fam("sca_circulars.suez.rebate_pct_container_130k_lead4w") == "sca.rebates"
+    assert fam("sca_circulars.suez.route_rebates_active_lng_lead2w") == "sca.rebates"
+    assert fam("sca_circulars.suez.route_exemption_pct_container_lead4w") == "sca.rebates"
+    assert fam("sca_circulars.suez.surcharge_pct_crude_tanker_laden_lead2w") == "sca.surcharges"
+    # A monthly lead suffix is stripped the same way a weekly one is (D-043).
+    assert fam("sca_circulars.suez.surcharge_pct_lng_lead3m") == "sca.surcharges"

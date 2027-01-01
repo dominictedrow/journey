@@ -174,3 +174,40 @@ Nothing below changes the sections above. It pins the choices they left open.
 > the named instance, `gbm_exog` at h=2 met the skill criterion on paper, and under the rule
 > nothing does. The 52-week mean comparison stays published in `results/s05_panama.json`
 > (`vs_mean52_superseded_bar` and `spa_vs_mean52_superseded_bar`), so the change is legible.
+
+## S07 specification, fixed before the first Suez covariate backtest
+
+Written 2027-01-01 and committed **before** any covariate model was run on Suez. The only
+real-data forecasts on the S07 series before this commit are the **baseline-only** run in
+`scripts/run_s07_bar.py` (`results/s07_bar.json`), made to fix each series' benchmark as
+D-040 requires. No covariate model was fitted on any S07 series before this commit. Nothing
+below changes the sections above.
+
+- **Series and horizons.** Suez (`chokepoint1`), `n_total`, h = 2 and 4, PortWatch snapshot
+  2026-12-31, the S05 protocol unchanged: rolling origin, expanding window, 156-week minimum
+  train, every origin.
+- **Benchmark.** The strongest naive baseline on this window per horizon, read from
+  `results/s07_bar.json` (D-040): the **trailing 4-week mean at both horizons**, 4.97 / 6.03
+  WAPE over 259 / 257 origins. "Naive" means the four of `baselines.NAIVE_BASELINES` (`last`,
+  `mean4`, `mean52`, `snaive`); ETS and SARIMA are run beside them but are not the bar. ETS
+  comes within noise of the bar at h=4 (6.01 against 6.03), so it is quoted beside every
+  Suez h=4 result, and SPA over the whole pool, ETS included, is the check on it. The full
+  baseline suite is reported beside the bar.
+- **Covariates.** Feature snapshot 2027-01-01, the `sca_circulars` family only: dues changes,
+  rebates and route exemptions, and surcharges, each at 2 and 4 weeks of lead. ACP and Gatun
+  features describe Panama and are not given to the Suez models. **No security or
+  geopolitical covariate is in this set**, so the Red Sea diversion, the largest move in the
+  window, is not something these covariates can see; that is stated beside every Suez result.
+- **Models.** The S05 four: `sarimax_exog` and `gbm_exog` (headline), `sarimax_lags` and
+  `gbm_lags` (the D-001 variants that break the premise, labelled so). Same constants, same
+  (1,0,1) order, no tuning.
+- **Regimes.** Reported per regime: `baseline` and `red_sea_diversion` (from 2023-12-16).
+- **Exhibits on the same protocol.** The nested oracle (D-042) with the same four models.
+  Leave-one-family-out over `sca.dues`, `sca.rebates` and `sca.surcharges`. The circular-shift
+  placebo, `sarimax_exog` at 200 shifts and `gbm_exog` at 20, with the **distinct** shift count
+  reported (audit c3). **No random-date placebo for Suez:** it needs a discrete episode class
+  fixed in advance, as Panama's draft restrictions were, and SCA toll changes have none.
+- **The comparison.** Panama vs Suez is read as the D-015 test: announced policy with lead
+  time at both canals. The skill criterion is the one above, per series. A null at both is
+  reported as a null at both; a difference between them is reported only if one series meets
+  the criterion and the other does not.

@@ -312,3 +312,14 @@ def test_random_date_placebo_is_fast(weekly_y):
     started = time.perf_counter()
     pl.random_date_placebo(weekly_y, ind, n_draws=1000, seed=0)
     assert time.perf_counter() - started < 2.0
+
+
+def test_placebo_summary_counts_distinct_shifts_not_draws():
+    """Audit c3: shifts are drawn with replacement, so the summary says how many differ."""
+    rows = [{"draw": -1, "shift": 0, "chokepoint": "chokepoint1", "horizon": 2,
+             "model": "m", "wape": 5.0, "n_origins": 100, "refused": ""}]
+    for draw, shift in enumerate([40, 40, 60, 80, 80]):
+        rows.append({"draw": draw, "shift": shift, "chokepoint": "chokepoint1", "horizon": 2,
+                     "model": "m", "wape": 6.0, "n_origins": 100, "refused": ""})
+    summary = pl.placebo_summary(pd.DataFrame(rows)).iloc[0]
+    assert summary["n_placebo"] == 5 and summary["n_distinct_shifts"] == 3

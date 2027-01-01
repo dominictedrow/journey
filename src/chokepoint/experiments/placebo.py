@@ -352,7 +352,10 @@ def placebo_summary(frame: pd.DataFrame) -> pd.DataFrame:
 
     ``p_value = (1 + #{placebo wape <= true wape}) / (1 + n)``, one-sided: small means the
     true alignment beats the shifted ones. Its floor is ``1 / (1 + n)``. Refused draws are
-    excluded from ``n`` and counted in ``n_refused``.
+    excluded from ``n`` and counted in ``n_refused``. ``n_distinct_shifts`` counts the
+    distinct shift values among the scored draws (audit c3): shifts are drawn with
+    replacement, so ``n`` overstates the independent placebos, and a repeated shift is the
+    same forecast scored twice.
     """
     keys = ["chokepoint", "horizon", "model"]
     out: list[dict[str, Any]] = []
@@ -373,6 +376,7 @@ def placebo_summary(frame: pd.DataFrame) -> pd.DataFrame:
                 "placebo_p05": float(np.percentile(values, 5)) if n else np.nan,
                 "p_value": (1 + int((values <= true_wape).sum())) / (1 + n),
                 "n_placebo": n,
+                "n_distinct_shifts": int(placebo.loc[~refused, "shift"].nunique()),
                 "n_refused": int(refused.sum()),
             }
         )

@@ -60,6 +60,11 @@ FAMILY_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
     ("acp_advisories", re.compile(r"^draft_"), "acp.draft"),
     ("acp_advisories", re.compile(r"^lane_outage_"), "acp.lane_outage"),
     ("acp_advisories", re.compile(r"^transit_capacity"), "acp.capacity"),
+    # Suez (S07, fixed before any Suez covariate result): the three toll levers the SCA
+    # announces. Route exemptions are a rebate by another name, so they join the rebates.
+    ("sca_circulars", re.compile(r"^dues_change_"), "sca.dues"),
+    ("sca_circulars", re.compile(r"^(rebate_|route_rebate|route_exemption)"), "sca.rebates"),
+    ("sca_circulars", re.compile(r"^surcharge_"), "sca.surcharges"),
 )
 
 
