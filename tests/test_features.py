@@ -642,6 +642,8 @@ def test_the_registry_names_every_planned_source():
         "cds_seasonal",
         "economic",
         "calendar_features",
+        "acp_advisories",  # S04
+        "sca_circulars",  # S04
     }
 
 

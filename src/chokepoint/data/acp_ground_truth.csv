@@ -1,0 +1,89 @@
+source_id,announced_on,measure,value,effective_from,effective_to,action,revises,outcome,note
+A-08-2023,2023-02-28,draft_neopanamax_ft,48.5,2023-03-28,,set,,partially_realised,"effective March 28, 2023 ... 14.78 m (48.5 feet) TFW"
+A-09-2023,2023-03-09,draft_neopanamax_ft,48.0,2023-04-07,,set,,partially_realised,"effective April 7, 2023 ... 14.63 m (48.0 feet)"
+A-14-2023,2023-03-24,draft_neopanamax_ft,47.5,2023-04-22,,set,,partially_realised,"effective April 22, 2023 ... 14.48 m (47.5 feet)"
+A-16-2023,2023-04-05,draft_neopanamax_ft,47.0,2023-05-03,,set,,partially_realised,"effective May 3, 2023 ... 14.32 m (47.0 feet)"
+A-17-2023,2023-04-13,draft_neopanamax_ft,47.5,2023-04-19,2023-04-26,set,A-14-2023;A-16-2023,realised,brings A-14 and A-16 forward; four-step table
+A-17-2023,2023-04-13,draft_neopanamax_ft,47.0,2023-04-27,2023-05-04,set,A-14-2023;A-16-2023,realised,
+A-17-2023,2023-04-13,draft_neopanamax_ft,46.5,2023-05-05,2023-05-11,set,A-14-2023;A-16-2023,realised,
+A-17-2023,2023-04-13,draft_neopanamax_ft,46.0,2023-05-12,,set,A-14-2023;A-16-2023,partially_realised,
+A-18-2023,2023-04-21,draft_neopanamax_ft,45.0,2023-05-17,,set,,partially_realised,"effective May 17, 2023 ... 13.72 m (45.0 feet)"
+A-20-2023,2023-05-03,draft_neopanamax_ft,44.5,2023-05-24,2023-05-29,set,,realised,
+A-20-2023,2023-05-03,draft_neopanamax_ft,44.0,2023-05-30,,set,,partially_realised,
+A-22-2023,2023-05-29,draft_neopanamax_ft,44.5,2023-05-29,2023-06-12,set,A-20-2023,realised,postpones 44.0 to June 13; 44.5 'will remain in effect until June 12'
+A-22-2023,2023-05-29,draft_neopanamax_ft,44.0,2023-06-13,2023-06-24,set,A-20-2023,partially_realised,
+A-22-2023,2023-05-29,draft_neopanamax_ft,43.5,2023-06-25,,set,A-20-2023,superseded,
+A-25-2023,2023-06-13,draft_neopanamax_ft,44.5,2023-06-13,2023-06-18,set,,realised,replaced the next day by A-26-2023; its table misprints 13.26 m for 43.0 ft
+A-25-2023,2023-06-13,draft_neopanamax_ft,44.0,2023-06-19,2023-06-24,set,,realised,
+A-25-2023,2023-06-13,draft_neopanamax_ft,43.5,2023-06-25,2023-07-18,set,,superseded,
+A-25-2023,2023-06-13,draft_neopanamax_ft,43.0,2023-07-19,,set,,superseded,printed '13.26 m (43.0 feet)': the feet figure is the one A-26 confirms
+A-25-2023,2023-06-13,draft_panamax_ft,39.0,2023-07-09,2023-07-18,set,,superseded,
+A-25-2023,2023-06-13,draft_panamax_ft,38.5,2023-07-19,,set,,superseded,
+A-26-2023,2023-06-14,draft_neopanamax_ft,44.5,2023-06-14,2023-06-18,set,A-25-2023,realised,'This Advisory to Shipping replaces ... A-25-2023'
+A-26-2023,2023-06-14,draft_neopanamax_ft,44.0,2023-06-19,2023-06-24,set,A-25-2023,realised,
+A-26-2023,2023-06-14,draft_neopanamax_ft,43.5,2023-06-25,2023-07-18,set,A-25-2023,superseded,
+A-26-2023,2023-06-14,draft_neopanamax_ft,43.0,2023-07-19,,set,A-25-2023,superseded,
+A-26-2023,2023-06-14,draft_panamax_ft,39.0,2023-07-09,2023-07-18,set,A-25-2023,superseded,
+A-26-2023,2023-06-14,draft_panamax_ft,38.5,2023-07-19,,set,A-25-2023,superseded,
+A-30-2023,2023-06-22,draft_neopanamax_ft,44.0,2023-06-22,,set,A-26-2023,partially_realised,postpones 43.5 indefinitely: 44.0 'will remain in effect ... until further notice'
+A-30-2023,2023-06-22,draft_panamax_ft,39.5,2023-06-22,,set,A-26-2023,realised,postpones 39.0 indefinitely: 39.5 remains
+A-35-2023,2023-07-25,transit_capacity_daily,32,2023-07-30,,set,,realised,"an average of 32 vessels per day: 10 Neopanamax, 22 Panamax"
+A-36-2023,2023-08-04,booking_slots_panamax,14,2023-08-08,2023-08-21,set,,realised,"Booking Condition 3: supers 10, regulars 4; later extended by advisories outside this sample"
+A-47-2023,2023-10-25,none,,,,,,,booking-condition transition and auction mechanics only; no capacity number
+A-48-2023,2023-10-30,booking_slots_total,25,2023-11-03,2023-11-06,set,,realised,"text says 25 to Nov 6, 24 from Nov 7; the document's own tables split Nov 7/8 differently — the sentence is taken"
+A-48-2023,2023-10-30,booking_slots_total,24,2023-11-07,2023-11-30,set,,realised,
+A-48-2023,2023-10-30,booking_slots_total,22,2023-12-01,2023-12-31,set,,realised,
+A-48-2023,2023-10-30,booking_slots_total,20,2024-01-01,2024-01-31,set,,partially_realised,
+A-48-2023,2023-10-30,booking_slots_total,18,2024-02-01,,set,,superseded,"THE HARD CASE: announced, never realised; A-54-2023 replaced it"
+A-50-2023,2023-11-24,none,,,,,,,"a conditional, temporary special auction slot; not counted as booking capacity"
+A-54-2023,2023-12-15,booking_slots_total,24,2024-01-16,,set,A-48-2023,partially_realised,"table total 24, first transit date January 16, 2024"
+A-08-2024,2024-03-08,booking_slots_total,26,2024-03-18,2024-03-24,set,,realised,"derived: two auction slots from transit date Mar 18, the Period 2 slot from Mar 25; not printed as a number"
+A-08-2024,2024-03-08,booking_slots_total,27,2024-03-25,,set,,partially_realised,table total 27
+A-10-2024,2024-04-09,booking_slots_total,24,2024-05-07,2024-05-14,set,,realised,"table total 24 during the Gatun West Lane dry-chamber maintenance; footer misdates the page 'April 9, 2023'"
+A-10-2024,2024-04-09,booking_slots_panamax,17,2024-05-07,2024-05-14,set,,realised,'the number of booking slots for the Panamax locks will be reduced to 17'
+A-10-2024,2024-04-09,booking_slots_panamax,20,2024-05-16,,set,,superseded,"'the 20 slots for the Panamax locks will be reinstated beginning May 16, 2024'"
+A-10-2024,2024-04-09,lane_outage_gatun,1,2024-05-07,2024-05-14,set,,realised,"West Lane of Gatun Locks, 8 days"
+A-10-2024,2024-04-09,lane_outage_miraflores,1,2024-05-11,2024-05-12,set,,realised,East Lane of Miraflores Locks
+A-12-2024,2024-04-15,booking_slots_total,24,2024-05-07,2024-05-15,set,A-10-2024,realised,A-10's reduction 'will remain in effect until May 15'
+A-12-2024,2024-04-15,booking_slots_total,31,2024-05-16,2024-05-31,set,,realised,
+A-12-2024,2024-04-15,booking_slots_total,32,2024-06-01,,set,,partially_realised,32 from June 1 and again from July 15 until further notice
+A-12-2024,2024-04-15,booking_slots_neopanamax,7,2024-05-07,2024-05-31,set,,realised,
+A-12-2024,2024-04-15,booking_slots_neopanamax,8,2024-06-01,,set,,partially_realised,
+A-12-2024,2024-04-15,booking_slots_panamax,17,2024-05-07,2024-05-15,set,,realised,supers 13 + regulars 4
+A-12-2024,2024-04-15,booking_slots_panamax,24,2024-05-16,,set,,partially_realised,supers 18 + regulars 6
+A-12-2024,2024-04-15,draft_neopanamax_ft,45.0,2024-06-15,,set,,superseded,"last paragraph: effective June 15, 2024 ... 13.71 m (45.0 feet)"
+A-16-2024,2024-05-30,draft_neopanamax_ft,45.0,2024-05-30,,set,A-12-2024,partially_realised,moves A-12's June 15 date forward: 'effective immediately'
+A-19-2024,2024-06-10,booking_slots_total,33,2024-07-11,2024-07-21,set,,realised,
+A-19-2024,2024-06-10,booking_slots_total,34,2024-07-22,,set,,partially_realised,
+A-19-2024,2024-06-10,draft_neopanamax_ft,46.0,2024-06-15,,set,,partially_realised,
+A-20-2024,2024-06-26,booking_slots_total,35,2024-08-05,,set,,partially_realised,slot tables are images; total from the sentence
+A-20-2024,2024-06-26,draft_neopanamax_ft,47.0,2024-06-26,2024-07-10,set,,realised,effective immediately
+A-20-2024,2024-06-26,draft_neopanamax_ft,48.0,2024-07-11,,set,,partially_realised,
+A-26-2024,2024-08-05,draft_neopanamax_ft,49.0,2024-08-05,,set,,partially_realised,effective immediately
+A-28-2024,2024-08-15,draft_neopanamax_ft,50.0,2024-08-15,,set,,partially_realised,effective immediately; the return to normal
+A-28-2024,2024-08-15,booking_slots_total,36,2024-09-01,,set,,partially_realised,"10 Neopanamax, 20 Super, 6 Regular"
+A-28-2024,2024-08-15,booking_slots_neopanamax,10,2024-09-01,,set,,partially_realised,
+A-28-2024,2024-08-15,booking_slots_panamax,26,2024-09-01,,set,,partially_realised,
+A-43-2024,2024-11-27,lane_outage_gatun,1,2024-12-12,2024-12-13,set,,realised,"served by the index row labelled A-22-2024: the number comes from the document, never the index"
+A-43-2024,2024-11-27,booking_slots_panamax,16,2024-12-12,2024-12-13,set,,realised,supers 13 + regulars 3
+A-18-2026,2026-06-04,draft_neopanamax_ft,49.5,2026-07-03,,set,,partially_realised,
+A-22-2026,2026-07-01,draft_neopanamax_ft,49.0,2026-07-24,2026-08-14,set,,realised,
+A-22-2026,2026-07-01,draft_neopanamax_ft,48.5,2026-08-15,,set,,partially_realised,
+A-25-2026,2026-08-05,draft_neopanamax_ft,48.0,2026-08-26,2026-09-02,set,,partially_realised,
+A-25-2026,2026-08-05,draft_neopanamax_ft,47.5,2026-09-03,,set,,superseded,missing from RESEARCH §2
+A-29-2026,2026-08-20,draft_neopanamax_ft,48.5,2026-08-26,2026-09-01,set,A-25-2026,realised,implied: postponing 48.0 from Aug 26 to Sep 2 leaves the 48.5 then in force
+A-29-2026,2026-08-20,draft_neopanamax_ft,48.0,2026-09-02,2026-09-30,set,A-25-2026,partially_realised,
+A-29-2026,2026-08-20,draft_neopanamax_ft,47.5,2026-10-01,,set,A-25-2026,superseded,
+A-29-2026,2026-08-20,booking_slots_neopanamax,9,2026-09-04,,set,,partially_realised,
+A-29-2026,2026-08-20,booking_slots_panamax,25,2026-09-04,2026-09-14,set,,realised,
+A-29-2026,2026-08-20,booking_slots_panamax,23,2026-09-15,,set,,partially_realised,
+A-29-2026,2026-08-20,booking_slots_total,34,2026-09-04,2026-09-14,set,,realised,
+A-29-2026,2026-08-20,booking_slots_total,32,2026-09-15,,set,,partially_realised,
+A-33-2026,2026-09-04,draft_neopanamax_ft,48.0,2026-09-04,,set,A-29-2026,partially_realised,47.5 postponed; 48.0 'will remain in effect ... until further notice'
+A-36-2026,2026-09-28,draft_neopanamax_ft,49.0,2026-09-28,,set,,partially_realised,effective immediately
+A-36-2026,2026-09-28,booking_slots_neopanamax,10,2026-10-15,,set,,realised,from nine to ten
+A-36-2026,2026-09-28,booking_slots_total,33,2026-10-15,,set,,partially_realised,
+A-42-2026,2026-11-09,draft_neopanamax_ft,50.0,2026-11-09,,set,,partially_realised,effective immediately
+A-42-2026,2026-11-09,booking_slots_total,34,2026-11-12,,set,,realised,
+A-42-2026,2026-11-09,booking_slots_panamax,24,2026-11-12,,set,,realised,supers 19 + regulars 5
+A-44-2026,2026-12-02,draft_neopanamax_ft,49.0,2026-12-27,,set,,realised,

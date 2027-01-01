@@ -1,0 +1,35 @@
+source_id,announced_on,measure,value,effective_from,effective_to,action,revises,outcome,note
+SCA-365,2023-02-14,surcharge_pct.crude_tanker_laden,25,2023-04-01,,set,c1_2022,realised,Rate (1L) surcharge amended to 25% of normal transit dues
+SCA-365,2023-02-14,surcharge_pct.crude_tanker_ballast,15,2023-04-01,,set,c1_2022,realised,Rate (1B) surcharge amended to 15%
+SCA-383,2023-10-16,dues_change_pct.container,15,2024-01-15,,set,,realised,"Circular 7/2023: normal dues +15% for nine types, +5% for four; effective 15 January 2024, announced 13 weeks ahead"
+SCA-383,2023-10-16,dues_change_pct.crude_tanker,15,2024-01-15,,set,,realised,
+SCA-383,2023-10-16,dues_change_pct.product_tanker,15,2024-01-15,,set,,realised,
+SCA-383,2023-10-16,dues_change_pct.lpg,15,2024-01-15,,set,,realised,
+SCA-383,2023-10-16,dues_change_pct.lng,15,2024-01-15,,set,,realised,
+SCA-383,2023-10-16,dues_change_pct.chemical,15,2024-01-15,,set,,realised,
+SCA-383,2023-10-16,dues_change_pct.vehicle_carrier,15,2024-01-15,,set,,realised,
+SCA-383,2023-10-16,dues_change_pct.cruise,15,2024-01-15,,set,,realised,
+SCA-383,2023-10-16,dues_change_pct.sfu,15,2024-01-15,,set,,realised,
+SCA-383,2023-10-16,dues_change_pct.dry_bulk,5,2024-01-15,,set,,realised,
+SCA-383,2023-10-16,dues_change_pct.general_cargo,5,2024-01-15,,set,,realised,
+SCA-383,2023-10-16,dues_change_pct.roro,5,2024-01-15,,set,,realised,
+SCA-383,2023-10-16,dues_change_pct.other,5,2024-01-15,,set,,realised,
+SCA-384,2023-10-17,route_exemption_pct.container.c8_2023,15,2024-01-15,2024-06-30,set,c7_2023,realised,NW Europe to Port Klang and east exempted from the 15% increase; dates are sailing dates from the port of origin
+SCA-389,2023-12-13,route_rebate_max_pct.container.c2_2016,60,2024-01-01,2024-06-30,set,c2_2016,realised,"amends and renews 2/2016: 40 / 60 / 50 by range, max 60; sailing dates"
+SCA-390,2023-12-13,route_rebate_max_pct.crude_tanker.c1_2018,75,2024-01-01,2024-06-30,set,c1_2018,realised,25 / 35 / 75 by range
+SCA-391,2023-12-13,route_rebate_max_pct.product_tanker_laden.c2_2023,75,2024-01-01,2024-06-30,set,c2_2023,realised,30 / 65 / 75 by range
+SCA-392,2023-12-13,route_rebate_max_pct.chemical.c3_2023,75,2024-01-01,2024-06-30,set,c3_2023,realised,25 / 35 / 55 / 75 across two route groups
+SCA-395,2023-12-14,route_rebate_max_pct.vehicle_carrier.c10_2023,55,2024-01-01,2024-06-30,set,,realised,40 / 55 by range
+SCA-409,2024-06-05,route_rebate_max_pct.container.c2_2016,60,2024-06-05,2024-12-31,set,c2_2016,realised,"renewal: value carried from the lineage, extended to 31 Dec 2024. The site's amendment graph omits this link: text, not graph"
+SCA-424,2024-12-04,route_rebate_max_pct.container.c2_2016,60,2024-12-04,2025-06-30,set,c2_2016,realised,renewal to 30 June 2025
+SCA-446,2025-05-28,route_rebate_max_pct.container.c2_2016,60,2025-05-28,2025-12-31,set,c2_2016,realised,"renewal to 31 Dec 2025; title dated 27/05, index publishing date 28 May — the index date is taken"
+SCA-463,2025-11-17,route_rebate_max_pct.container.c2_2016,60,2025-11-17,2026-06-30,set,c2_2016,realised,renewal to 30 June 2026
+SCA-429,2025-02-10,none,,,,,,,long-haul procedure exception; no rate
+SCA-432,2025-05-13,rebate_pct.container_130k,15,2025-05-15,2025-08-12,set,,realised,"15% upon transit for containerships of 130,000 NT or above, from 15 May 2025 'for a period of 90 days'"
+SCA-450,2025-07-29,rebate_pct.container_130k,15,2025-07-29,2025-12-31,set,c3_2025,realised,renewed to 31 Dec 2025
+SCA-466,2025-11-17,rebate_pct.container_130k,15,2025-11-17,2026-06-30,set,c3_2025,partially_realised,renewed to 30 June 2026
+SCA-470,2026-04-02,rebate_pct.container_130k,,2026-04-07,,cancel,c3_2025,realised,'suspension of circular no. (3/2025) ... starting from 7 April 2026'; graph type 3
+SCA-484,2026-06-07,surcharge_pct.container,12,2026-07-15,,set,,realised,Rate (7) surcharge 12% of total transit dues
+SCA-523,2026-12-23,surcharge_pct.container,17,2027-03-15,,set,c2_2026,not_yet_effective,amended to 17% rather than 12%
+SCA-527,2026-12-23,surcharge_pct.sfu,31,2027-03-15,,set,c11_2022,not_yet_effective,Rate (12) amended to 31% rather than 26%
+SCA-528,2026-12-23,surcharge_pct.other,31,2027-03-15,,set,c12_2022,not_yet_effective,Rate (13) amended to 31% rather than 26%

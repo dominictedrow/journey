@@ -38,6 +38,10 @@ SOURCE_MODULES: dict[str, str] = {
     "OECD CLI.",
     "calendar_features": "China State Council holidays including make-up working "
     "weekends, Ramadan via Hijri conversion, USDA FAS marketing-year windows.",
+    "acp_advisories": "ACP advisories to shipping parsed into announced draft, booking-slot "
+    "and lane-outage schedules, resolved point-in-time at fixed lead (S04).",
+    "sca_circulars": "SCA navigation circulars parsed into announced dues changes, "
+    "surcharges and rebates, resolved point-in-time at fixed lead (S04).",
 }
 
 

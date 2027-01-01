@@ -21,6 +21,8 @@ dependencies = [
     "lightgbm>=4.6",
     "plotly>=6",
     "pyarrow",
+    # S04: ACP advisory PDFs. Pure Python, no compiled deps (D-035).
+    "pypdf>=5",
 ]
 
 [project.optional-dependencies]
@@ -28,6 +30,10 @@ dev = ["pytest", "pytest-xdist", "ruff", "respx", "pytest-recording"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+# The S04 hand-coded ground truth travels with the package: data/ is gitignored wholesale.
+chokepoint = ["data/*.csv"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
