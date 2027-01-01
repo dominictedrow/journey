@@ -468,8 +468,16 @@ def run_backtest(
                     known = features_as_known(features, fold.cutoff)
                     history = known.loc[known["week_start"] <= fold.cutoff]
                     if allow_future_covariates:
+                        # Everything up to the target week that ``history`` and the known
+                        # future rows do not already hold, including past weeks published
+                        # after the origin. Without those, the oracle's newest training rows
+                        # would be missing the realised values it exists to supply (D-041).
+                        unknown = _availability(features) > fold.cutoff
                         announced = features.loc[
-                            (features["week_start"] > fold.cutoff)
+                            (
+                                (features["week_start"] > fold.cutoff)
+                                | unknown
+                            )
                             & (features["week_start"] <= fold.target_week)
                         ].copy()
                     else:

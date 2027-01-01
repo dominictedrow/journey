@@ -1,10 +1,14 @@
-"""Offline tests of ``sources.sca_circulars`` on trimmed copies of real SCA payloads.
+"""Offline tests of ``sources.sca_circulars`` on synthetic SCA payloads.
 
-``tests/fixtures/payloads/sca/circulars.json`` holds nine circular pages as the site serves
-them — index row plus the JSON article payload, HTML trimmed of styling and empty
-paragraphs, graph links trimmed to one — and the two ``index_page*.html`` files are the
-index in its observed shape cut to three and two rows, with a pager control name that is
-deliberately not the live one so that discovery, not a constant, is what gets tested.
+``tests/fixtures/payloads/sca/circulars.json`` holds nine paraphrased, synthetic circular
+pages in the shape the site serves: an index row plus the JSON article payload, with HTML
+trimmed of styling and empty paragraphs and graph links trimmed to one. The two
+``index_page*.html`` files are the index in its observed shape, cut to three and two rows.
+Their pager control name is deliberately not the live one, so that the test exercises
+discovery rather than a constant. Each document keeps the real one's structure and facts:
+IDs, circular numbers and references, dates, percentages, rate codes, vessel segments, slugs.
+It also keeps the short phrases the parser keys on ("remain in force until", "rebate of
+X%"). The prose is reworded, and no SCA text is committed.
 """
 
 from __future__ import annotations

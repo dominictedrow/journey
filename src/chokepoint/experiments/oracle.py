@@ -5,9 +5,12 @@ What it does
 :func:`run_oracle` runs the covariate pool with ``allow_future_covariates=True``. The harness
 then hands each model the **realised** covariate rows for the weeks between the origin and
 the target week, whenever they were published, and renames every model ``<name>:oracle``
-(D-025). :func:`run_real` makes the same call with the switch off, so the two runs differ in
-that one switch and in nothing else: same models, same origins, same feature frame, same
-``extra_config``. :func:`oracle_gap` puts their pooled WAPEs side by side.
+(D-025). :func:`run_real` makes the same call with the switch off: same models, same origins,
+same feature frame, same ``extra_config``. The switch changes the *design*, not only the
+rows: the oracle design nests the real one, keeping every real column unchanged and adding
+``<state>__realised`` columns and the ``_leadNw`` features too short for the horizon
+(D-041, ``models/design.py``). Before D-041 it replaced the as-of state values instead, and
+was not an upper bound. :func:`oracle_gap` puts the pooled WAPEs side by side.
 
 What it shows
 -------------
@@ -24,9 +27,9 @@ What it does not show
 - It is not a forecast. Its numbers are never a result and never go in a headline table;
   the ``:oracle`` suffix exists so they cannot be read as one.
 - For announced-policy features it is not the realised schedule. The frame holds only what
-  was announced. Under the oracle every ``_leadNw`` column is usable at every horizon, and
-  the shortest-lead announced value is the nearest thing the frame holds to what actually
-  happened (``models/design.py``). A restriction announced and then cancelled still shows
+  was announced. Under the oracle every ``_leadNw`` column is usable at every horizon, so
+  the shortest-lead announced value, the nearest thing the frame holds to what actually
+  happened, is added beside the real run's columns (``models/design.py``). A restriction announced and then cancelled still shows
   as announced.
 - It can still **lose to a trailing mean**. That is not a bug but the informative case: it
   says the covariate family carries less signal about the target week than the target's

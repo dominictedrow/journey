@@ -1,31 +1,31 @@
-ADVISORIES ARE AVAILABLE AT http://www.pancanal.com 
+ADVISORIES ARE AVAILABLE ON THE ACP WEBSITE 
 Panama Canal Authority 
 Vice Presidency for Operations 
 Advisory To Shipping No. A-10-2024 
 April 9, 2024 
-TO:  All Shipping Agents, Owners, and Operators 
-SUBJECT: Scheduled Lane Outage at Gatun Locks and Miraflores Locks and the Transit Reservation 
-System 
+TO:  Shipping agents, owners and operators 
+SUBJECT: Planned Lane Closures at Gatun and Miraflores Locks; Effect on the Transit 
+Reservation System 
  
-Beginning at 0001 hours on Tuesday, May 7, 2024, until 2359 hours on Tuesday, May 14, 2024, (8 days), a 
-dry chamber maintenance will be performed on the West Lane of Gatun Locks.  The East Lane will remain 
-available, but lockages will take additional time.  In addition, from 0001 hours on May 11, 2024, until 2359 
-hours on May 12, 2024, the East Lane of Miraflores Locks will also be undergoing maintenance work.  
-Therefore, from May 7, 2024, to May 14, 2024, the number of booking slots for the Panamax locks will be 
-reduced to 17. 
+The West Lane of Gatun Locks will be closed for dry chamber maintenance from 0001 hours on 
+Tuesday, May 7, 2024, until 2359 hours on Tuesday, May 14, 2024 (8 days).  Lockages will be 
+slower while traffic uses the remaining lane.  The East Lane of Miraflores Locks will also be out 
+of service for maintenance from 0001 hours on May 11, 2024, until 2359 hours on May 12, 2024.  
+Consequently, from May 7, 2024, to May 14, 2024, the number of slots available at the Panamax 
+locks will be reduced to 17. 
 VESSEL 
 CATEGORY 
 Neopanamax 1 2 2 1 1 7 
 Supers 3 4 NA 5 1 17 
 Regulars 2   NA 1 1 
 Total 6 6 2 7 3 24 
-The following table shows the reduction of slots for the scheduled maintenance:   
-23-Apr-24 07-May-24 opening of P2 (14d) reduction of 1 regular slot 
-Once the maintenance is complete, the 20 slots 
-for the Panamax locks will be reinstated beginning May 16, 2024.   
-No more than two (2) daily booking slots per customer will be allowed. 
+Slot changes tied to the maintenance work are shown below:   
+23-Apr-24 07-May-24 P2 opens (14d), one regular slot fewer 
+When the work is finished, the 20 slots for the Panamax locks will be 
+reinstated beginning May 16, 2024.   
+Each customer may hold no more than two (2) daily booking slots. 
 3654-A (OP-I) 
 V. 29/03/2023 
  
 OP, April 9, 2023 
-Subject:  Scheduled Lane Outage at Gatun Locks and Miraflores Locks and the Transit Reservation System 
+Subject:  Planned Lane Closures at Gatun and Miraflores Locks; Effect on the Transit Reservation System 

@@ -38,12 +38,50 @@ def test_state_feature_is_an_as_of_join_on_publication_date():
     assert design.predict.iloc[-1][LEVEL] == pytest.approx(17)
 
 
-def test_oracle_state_feature_is_concurrent():
+def test_oracle_adds_the_concurrent_state_value_beside_the_as_of_one():
+    """D-041: the oracle adds the realised value. It does not replace the as-of value."""
     weeks = _weeks(20)
     y = pd.Series(np.arange(20.0), index=weeks)
     X = _frame([(w, LEVEL, float(i), w + pd.Timedelta(days=10)) for i, w in enumerate(weeks)])
     design = dz.design_matrix(y, 2, X=X, oracle=True)
-    assert design.train.loc[weeks[10], LEVEL] == 10
+    assert design.train.loc[weeks[10], LEVEL + dz.REALISED_SUFFIX] == 10
+    assert design.train.loc[weeks[10], LEVEL] == 6  # the as-of value the real run sees
+
+
+@pytest.mark.parametrize("horizon", [2, 4])
+def test_the_oracle_design_nests_the_real_design(horizon):
+    """Every real column is in the oracle design with identical values, so the oracle can
+    only add information (D-041). At h=4 it also adds the too-short lead2w announcement."""
+    weeks = _weeks(40)
+    y = pd.Series(np.arange(40.0), index=weeks)
+    origin = weeks[29]
+    rows = [(w, LEVEL, float(i), w + pd.Timedelta(days=10)) for i, w in enumerate(weeks)]
+    rows += [(w, SLOTS, 100.0 + i, w - 2 * WEEK) for i, w in enumerate(weeks)]
+    rows += [(w, SLOTS4, 200.0 + i, w - 4 * WEEK) for i, w in enumerate(weeks)]
+    frame = _frame(rows)
+    target = origin + horizon * WEEK
+    known = bt.features_as_known(frame, origin)
+    X = known.loc[known["week_start"] <= origin]
+    real_future = known.loc[(known["week_start"] > origin) & (known["week_start"] <= target)]
+    late = pd.to_datetime(frame["available_at"]) > origin
+    oracle_future = frame.loc[
+        ((frame["week_start"] > origin) | late) & (frame["week_start"] <= target)
+    ]
+    y_train = y.loc[:origin]
+
+    real = dz.design_matrix(y_train, horizon, X=X, X_future=real_future)
+    perfect = dz.design_matrix(y_train, horizon, X=X, X_future=oracle_future, oracle=True)
+
+    assert set(real.columns) <= set(perfect.columns)
+    real_cols = list(real.columns)
+    pd.testing.assert_frame_equal(perfect.train[real_cols], real.train)
+    pd.testing.assert_frame_equal(perfect.predict[real_cols], real.predict)
+    added = set(perfect.columns) - set(real.columns)
+    expected = {LEVEL + dz.REALISED_SUFFIX} | ({SLOTS} if horizon == 4 else set())
+    assert added == expected
+    # The training tail is complete: the newest weeks, published after the origin, are
+    # realised in the oracle (audit a2).
+    assert perfect.train[LEVEL + dz.REALISED_SUFFIX].iloc[-2:].notna().all()
 
 
 def test_lead_feature_usable_only_when_lead_covers_horizon():
@@ -106,6 +144,43 @@ def test_models_use_the_announced_channel_through_the_real_harness(name):
     # the episodes from the target's own lags, so they are only required to gain.
     bar = 0.6 if name.endswith("_exog") else 1.0
     assert err(with_x) < bar * err(without)
+
+
+class _Recorder:
+    """Records what the harness hands a model, and forecasts zero."""
+
+    name = "recorder"
+
+    def __init__(self):
+        self.calls = []
+
+    def forecast(self, y, horizon, *, X=None, X_future=None):
+        self.calls.append((y.index[-1], horizon, X, X_future))
+        return 0.0
+
+
+def test_the_oracle_harness_hands_over_past_weeks_published_after_the_origin():
+    """Audit a2: the oracle sees every row up to the target week, the real run only what
+    was published by the origin, and the two hand-offs never overlap."""
+    weekly, features = _panel(n=120)
+    for oracle_mode in (False, True):
+        recorder = _Recorder()
+        bt.run_backtest(weekly, [recorder], features=features, chokepoints=["chokepoint2"],
+                        horizons=[4], min_train=100, step=10,
+                        allow_future_covariates=oracle_mode)
+        for origin, horizon, X, X_future in recorder.calls:
+            target = origin + horizon * WEEK
+            handed = pd.concat([X, X_future])
+            assert not handed.duplicated(["feature", "week_start"]).any()
+            expected = features.loc[features["week_start"] <= target]
+            if not oracle_mode:
+                expected = expected.loc[pd.to_datetime(expected["available_at"]) <= origin]
+            assert len(handed) == len(expected)
+            # The Gatun level for the origin week is out three days later: oracle only.
+            has_origin_level = (
+                (handed["feature"] == LEVEL) & (handed["week_start"] == origin)
+            ).any()
+            assert has_origin_level == oracle_mode
 
 
 def test_exog_only_with_no_covariates_is_the_training_mean():

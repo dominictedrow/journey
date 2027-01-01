@@ -43,6 +43,7 @@ import pandas as pd
 __all__ = [
     "LAG_COLUMNS",
     "LEAD_PATTERN",
+    "REALISED_SUFFIX",
     "Design",
     "design_matrix",
     "drop_constant",
@@ -55,6 +56,8 @@ __all__ = [
 LEAD_PATTERN = re.compile(r"_lead(\d+)w$")
 LAG_COLUMNS: tuple[str, ...] = ("_y_last", "_y_mean4", "_y_mean52")
 PRESENT_SUFFIX = "__present"
+#: The oracle's concurrent value of a state feature, added beside its as-of column (D-041).
+REALISED_SUFFIX = "__realised"
 _WEEK = pd.Timedelta(days=7)
 
 
@@ -113,11 +116,11 @@ def _lead_column(rows: pd.DataFrame, weeks: pd.DatetimeIndex) -> pd.Series:
     return rows.set_index("week_start")["value"].reindex(weeks)
 
 
-def _state_column(
-    rows: pd.DataFrame, weeks: pd.DatetimeIndex, horizon: int, *, oracle: bool
-) -> pd.Series:
-    if oracle:
-        return rows.set_index("week_start")["value"].reindex(weeks)
+def _realised_column(rows: pd.DataFrame, weeks: pd.DatetimeIndex) -> pd.Series:
+    return rows.set_index("week_start")["value"].reindex(weeks)
+
+
+def _state_column(rows: pd.DataFrame, weeks: pd.DatetimeIndex, horizon: int) -> pd.Series:
     # Latest published value as of s - h. If two rows share a publication date, the later
     # week is the fresher reading.
     published = rows.sort_values(["available_at", "week_start"])[["available_at", "value"]]
@@ -160,6 +163,14 @@ def design_matrix(
 
     Training rows start where their own origin ``s - h`` exists in ``y``. With ``lags`` they
     start 52 weeks later still, so ``_y_mean52`` is defined. Nothing is interpolated.
+
+    **The oracle design nests the real one (D-041).** Under ``oracle`` every column of the
+    real design is built exactly as the real run builds it: the as-of join on
+    ``available_at`` never reaches past ``s - h``, so the extra rows the oracle is handed
+    cannot change it. The oracle then *adds* columns: ``<state>__realised``, the value for
+    week ``s`` itself, and every ``_leadNw`` feature too short for this horizon (N < h). So
+    the oracle holds everything the real run knows plus the future, and its score is a fair
+    ceiling for the model rather than a swap of one information set for another.
     """
     horizon = int(horizon)
     if horizon < 1:
@@ -183,7 +194,9 @@ def design_matrix(
         if lead_weeks(name) is not None:
             columns[name] = _lead_column(block, weeks)
         else:
-            columns[name] = _state_column(block, weeks, horizon, oracle=oracle)
+            columns[name] = _state_column(block, weeks, horizon)
+            if oracle:
+                columns[name + REALISED_SUFFIX] = _realised_column(block, weeks)
     full = pd.DataFrame(columns, index=weeks)
     if lags:
         full = full.join(_lag_columns(y, weeks, horizon))

@@ -10,34 +10,36 @@ predictor. The honest answer may be no, and that is a publishable result.
 
 ---
 
-## CURRENT CHECKPOINT: v0.8 / 2026-12-31 (S06, audit round 1: no leakage, the oracle needs rebuilding)
+## CURRENT CHECKPOINT: v0.8 / 2026-12-31 (S06, audit round 1: no leakage, nested oracle, the null holds)
 
 | | |
 |---|---|
-| **Done** | Three audits (`docs/audits/`), a slow test pinning `results/s05_panama.json`, stale D-023 tests and docs fixed, D-041 recorded |
-| **Tests** | 487 fast, `ruff` clean; `test_harness_reproduces_the_bar.py` + `test_s05_results_pinned.py` 72 slow pass |
+| **Done** | Three audits (`docs/audits/`), a slow test pinning `results/s05_panama.json`, stale D-023 tests and docs fixed, nested oracle re-run (D-041/D-042), ACP/SCA fixtures paraphrased, MIT LICENSE |
+| **Tests** | 490 fast, `ruff` clean; `test_harness_reproduces_the_bar.py` + `test_s05_results_pinned.py` 72 slow pass |
 | **Last handoff** | [S06](docs/handoffs/2026-12-31_s06_audit_round1.md) |
 | **Windows box** | Not needed before S10 |
 
 ### The result, after the audit: still a null against the bar (D-040)
-| WAPE % (h=2 / h=4) | mean52 (superseded bar) | **mean4 (the bar)** | `sarimax_exog` | `gbm_exog` | `gbm_exog` oracle *as built* |
+| WAPE % (h=2 / h=4) | mean52 (superseded bar) | **mean4 (the bar)** | `sarimax_exog` | `gbm_exog` | `gbm_exog` nested oracle |
 |---|---|---|---|---|---|
-| Panama, 259/257 origins | 8.98 / 9.35 | **5.24 / 5.67** | 7.05 / 6.57 | 6.13 / 6.86 | 5.93 / 6.52 |
+| Panama, 259/257 origins | 8.98 / 9.35 | **5.24 / 5.67** | 7.05 / 6.57 | 6.13 / 6.86 | 6.52 / 6.79 |
 
 - **No leakage.** The headline table rebuilds from the forecasts with zero difference.
   Against mean4 every covariate model loses. For `gbm_exog` at h=2 the 90% CI is [-32%, -2%],
   n_eff 72-158 (not the 49-71 the S05 handoff gave, which was against mean52).
-- **The oracle is not yet an upper bound (D-041).** It *replaces* lagged state covariates
-  with realised ones instead of adding them, so "even the oracle loses" is withdrawn until a
-  nested oracle is run.
+- **The nested oracle loses too (D-042).** Given everything the real run knew plus the realised
+  covariates, no model in the pool beats mean4. `gbm_exog:oracle` 90% CI is [-42%, -7%] /
+  [-36%, -4%]. Caveat: in 6 of 8 cells it is worse than its real run, so it bounds what *these*
+  models extract, not what any model could.
 - The signal is real but small: `gbm_exog` beats the circular shifts (p = 0.048; only 18 of 20
   shifts distinct). Draft-restricted weeks sit 3.0 transits/day **lower relative to trend than
   unrestricted weeks** (-1.85 against +1.19; random-date p = 0.013, **5 episodes**).
 
 ### Next exact task
-Get Dom's answers on D-041 (nested oracle), the verbatim ACP/SCA fixtures (audit c2) and the
-LICENSE holder (c4). Then build the nested oracle and re-run `run_s05.py oracle report`.
-Before S07: fix a1 (monthly leads), b4 (Hormuz exclusion in `stats`), b5 (power sentence).
+Start **S07**, and first fix the three latent audit findings it would hit: a1 (monthly
+`_leadNm` routed as state in `models/design.py`), b4 (the D-007 Hormuz exclusion in
+`stats/tests.py`), b5 (the power sentence when the whole CI is positive). Then check which
+baseline is strongest on Suez's scored window before reading any Suez result (D-040).
 
 ### Open questions for Dom
 - Unchanged: the SCA fixture (keep it or paraphrase it), the CDS account and GRIB decoder,

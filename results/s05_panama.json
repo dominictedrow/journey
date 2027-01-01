@@ -42,7 +42,7 @@
   },
   "provenance": {
     "manifest_hash": "8e175da41ad8e29b4650423d962557ca9e8a2c40c372e2164946c19bbaaaecf8",
-    "git_sha": "2e9cabb1f9bb3c94655ed7d9a9e20395b81b4784-dirty",
+    "git_sha": "4f19bdca7e04946a7802b6a8db538de0a71e4e19-dirty",
     "pkg_versions": "{\"lightgbm\": \"4.7.0\", \"numpy\": \"2.6.0\", \"pandas\": \"3.1.2\", \"scikit-learn\": \"1.10.0\", \"scipy\": \"1.18.1\", \"statsmodels\": \"0.15.0\"}"
   },
   "forecastability": {
@@ -551,8 +551,8 @@
       "model": "gbm_exog",
       "n_origins": 259,
       "wape_real": 6.1346,
-      "wape_oracle": 5.9335,
-      "wape_gap": 0.201
+      "wape_oracle": 6.5201,
+      "wape_gap": -0.3855
     },
     {
       "chokepoint": "chokepoint2",
@@ -560,8 +560,8 @@
       "model": "gbm_lags",
       "n_origins": 259,
       "wape_real": 6.6482,
-      "wape_oracle": 7.4974,
-      "wape_gap": -0.8492
+      "wape_oracle": 6.9721,
+      "wape_gap": -0.3239
     },
     {
       "chokepoint": "chokepoint2",
@@ -569,8 +569,8 @@
       "model": "sarimax_exog",
       "n_origins": 259,
       "wape_real": 7.051,
-      "wape_oracle": 9.2189,
-      "wape_gap": -2.168
+      "wape_oracle": 7.0872,
+      "wape_gap": -0.0362
     },
     {
       "chokepoint": "chokepoint2",
@@ -578,8 +578,8 @@
       "model": "sarimax_lags",
       "n_origins": 259,
       "wape_real": 6.5883,
-      "wape_oracle": 11.1957,
-      "wape_gap": -4.6074
+      "wape_oracle": 6.7965,
+      "wape_gap": -0.2081
     },
     {
       "chokepoint": "chokepoint2",
@@ -587,8 +587,8 @@
       "model": "gbm_exog",
       "n_origins": 257,
       "wape_real": 6.8602,
-      "wape_oracle": 6.5166,
-      "wape_gap": 0.3436
+      "wape_oracle": 6.7886,
+      "wape_gap": 0.0716
     },
     {
       "chokepoint": "chokepoint2",
@@ -596,8 +596,8 @@
       "model": "gbm_lags",
       "n_origins": 257,
       "wape_real": 8.3128,
-      "wape_oracle": 8.5726,
-      "wape_gap": -0.2599
+      "wape_oracle": 7.8678,
+      "wape_gap": 0.445
     },
     {
       "chokepoint": "chokepoint2",
@@ -605,8 +605,8 @@
       "model": "sarimax_exog",
       "n_origins": 257,
       "wape_real": 6.5653,
-      "wape_oracle": 9.9366,
-      "wape_gap": -3.3713
+      "wape_oracle": 7.2587,
+      "wape_gap": -0.6934
     },
     {
       "chokepoint": "chokepoint2",
@@ -614,8 +614,8 @@
       "model": "sarimax_lags",
       "n_origins": 257,
       "wape_real": 6.7053,
-      "wape_oracle": 13.1826,
-      "wape_gap": -6.4773
+      "wape_oracle": 7.2529,
+      "wape_gap": -0.5476
     }
   ],
   "oracle_vs_bar": [
@@ -625,20 +625,20 @@
       "model": "gbm_exog:oracle",
       "benchmark": "mean4",
       "n_origins": 259,
-      "n_eff": 93.71694319118991,
+      "n_eff": 95.80572902126572,
       "nw_lags": 7,
-      "wape_model": 5.933508388630167,
+      "wape_model": 6.5200683901361485,
       "wape_bench": 5.238026072115908,
-      "rel_improvement": -0.1327756500137689,
-      "se_rel": 0.09701911619696407,
-      "ci90_low": -0.2923578951739716,
-      "ci90_high": 0.02680659514643377,
-      "mde80": 0.2716535253514994,
-      "dm_stat": -1.3606228894273105,
-      "dm_pvalue": 0.17482033694797736,
+      "rel_improvement": -0.24475676530994386,
+      "se_rel": 0.1060276732961633,
+      "ci90_low": -0.4191567682883638,
+      "ci90_high": -0.07035676233152391,
+      "mde80": 0.2968774852292572,
+      "dm_stat": -2.2950498561335615,
+      "dm_pvalue": 0.022533301638397438,
       "tost_equivalent": false,
-      "sentence": "we can rule out improvements larger than 2.7%; we cannot rule out improvements smaller than 2.7%",
-      "dm_pvalue_bh": 0.1748225325934353
+      "sentence": "the model is worse: the 90% interval for the improvement tops out at -7.0%",
+      "dm_pvalue_bh": 0.04235652884163156
     },
     {
       "chokepoint": "chokepoint2",
@@ -646,20 +646,20 @@
       "model": "gbm_exog:oracle",
       "benchmark": "mean4",
       "n_origins": 257,
-      "n_eff": 80.17756432114253,
+      "n_eff": 90.55394855993428,
       "nw_lags": 7,
-      "wape_model": 6.516552886090609,
+      "wape_model": 6.788559509294644,
       "wape_bench": 5.668210780723598,
-      "rel_improvement": -0.14966664758693277,
-      "se_rel": 0.10849859277989476,
-      "ci90_low": -0.3281309514400735,
-      "ci90_high": 0.02879765626620795,
-      "mde80": 0.30379605978370533,
-      "dm_stat": -1.360645284944527,
-      "dm_pvalue": 0.1748225325934353,
+      "rel_improvement": -0.19765474007796585,
+      "se_rel": 0.09556043577856696,
+      "ci90_low": -0.35483766946140494,
+      "ci90_high": -0.040471810694526766,
+      "mde80": 0.26756922017998747,
+      "dm_stat": -2.040201713031437,
+      "dm_pvalue": 0.04235652884163156,
       "tost_equivalent": false,
-      "sentence": "we can rule out improvements larger than 2.9%; we cannot rule out improvements smaller than 2.9%",
-      "dm_pvalue_bh": 0.1748225325934353
+      "sentence": "the model is worse: the 90% interval for the improvement tops out at -4.0%",
+      "dm_pvalue_bh": 0.04235652884163156
     },
     {
       "chokepoint": "chokepoint2",
@@ -667,20 +667,20 @@
       "model": "gbm_lags:oracle",
       "benchmark": "mean4",
       "n_origins": 259,
-      "n_eff": 79.94176280474736,
+      "n_eff": 133.6214072488706,
       "nw_lags": 7,
-      "wape_model": 7.497415313788957,
+      "wape_model": 6.972084796426173,
       "wape_bench": 5.238026072115908,
-      "rel_improvement": -0.4313436417777059,
-      "se_rel": 0.13806250431579023,
-      "ci90_low": -0.6584362527475367,
-      "ci90_high": -0.20425103080787504,
-      "mde80": 0.38657501208421263,
-      "dm_stat": -3.1061634456558256,
-      "dm_pvalue": 0.0021069614449280663,
+      "rel_improvement": -0.33105194598807874,
+      "se_rel": 0.08710192339110158,
+      "ci90_low": -0.47432186059238146,
+      "ci90_high": -0.18778203138377603,
+      "mde80": 0.2438853854950844,
+      "dm_stat": -3.7787229423762327,
+      "dm_pvalue": 0.0001958133331164991,
       "tost_equivalent": false,
-      "sentence": "the model is worse: the 90% interval for the improvement tops out at -20.4%",
-      "dm_pvalue_bh": 0.0021069614449280663
+      "sentence": "the model is worse: the 90% interval for the improvement tops out at -18.8%",
+      "dm_pvalue_bh": 0.0003916266662329982
     },
     {
       "chokepoint": "chokepoint2",
@@ -688,20 +688,20 @@
       "model": "gbm_lags:oracle",
       "benchmark": "mean4",
       "n_origins": 257,
-      "n_eff": 72.65682719340398,
+      "n_eff": 82.09273681187676,
       "nw_lags": 7,
-      "wape_model": 8.572643953182451,
+      "wape_model": 7.867775062799046,
       "wape_bench": 5.668210780723598,
-      "rel_improvement": -0.5124074041735049,
-      "se_rel": 0.14733955508742178,
-      "ci90_low": -0.7547594057524669,
-      "ci90_high": -0.27005540259454297,
-      "mde80": 0.41255075424478094,
-      "dm_stat": -3.4303626733720183,
-      "dm_pvalue": 0.000702513964069355,
+      "rel_improvement": -0.38805266197151783,
+      "se_rel": 0.12292201407675386,
+      "ci90_low": -0.5902413826578463,
+      "ci90_high": -0.18586394128518932,
+      "mde80": 0.3441816394149108,
+      "dm_stat": -3.113902391073166,
+      "dm_pvalue": 0.0020561171912862842,
       "tost_equivalent": false,
-      "sentence": "the model is worse: the 90% interval for the improvement tops out at -27.0%",
-      "dm_pvalue_bh": 0.00140502792813871
+      "sentence": "the model is worse: the 90% interval for the improvement tops out at -18.6%",
+      "dm_pvalue_bh": 0.0020561171912862842
     },
     {
       "chokepoint": "chokepoint2",
@@ -709,20 +709,20 @@
       "model": "sarimax_exog:oracle",
       "benchmark": "mean4",
       "n_origins": 259,
-      "n_eff": 136.06240059921558,
+      "n_eff": 120.60991212403015,
       "nw_lags": 7,
-      "wape_model": 9.218936676400222,
+      "wape_model": 7.087225052355784,
       "wape_bench": 5.238026072115908,
-      "rel_improvement": -0.7600020598362963,
-      "se_rel": 0.26733281998469843,
-      "ci90_low": -1.1997254183912927,
-      "ci90_high": -0.3202787012813001,
-      "mde80": 0.7485318959571555,
-      "dm_stat": -2.8264358977517863,
-      "dm_pvalue": 0.005075442698221399,
+      "rel_improvement": -0.3530335578289494,
+      "se_rel": 0.13030925812253097,
+      "ci90_low": -0.5673732136771501,
+      "ci90_high": -0.13869390198074877,
+      "mde80": 0.3648659227430867,
+      "dm_stat": -2.693502405807624,
+      "dm_pvalue": 0.007534100912348645,
       "tost_equivalent": false,
-      "sentence": "the model is worse: the 90% interval for the improvement tops out at -32.0%",
-      "dm_pvalue_bh": 0.005075442698221399
+      "sentence": "the model is worse: the 90% interval for the improvement tops out at -13.9%",
+      "dm_pvalue_bh": 0.01506820182469729
     },
     {
       "chokepoint": "chokepoint2",
@@ -730,20 +730,20 @@
       "model": "sarimax_exog:oracle",
       "benchmark": "mean4",
       "n_origins": 257,
-      "n_eff": 147.66576955696664,
+      "n_eff": 102.58933104233117,
       "nw_lags": 7,
-      "wape_model": 9.93657904722162,
+      "wape_model": 7.258703348053869,
       "wape_bench": 5.668210780723598,
-      "rel_improvement": -0.7530362634032339,
-      "se_rel": 0.25204727329250715,
-      "ci90_low": -1.167617135041643,
-      "ci90_high": -0.33845539176482464,
-      "mde80": 0.7057323652190199,
-      "dm_stat": -2.9469847112507406,
-      "dm_pvalue": 0.0035048623079092195,
+      "rel_improvement": -0.28059869840042045,
+      "se_rel": 0.1325277975735906,
+      "ci90_low": -0.4985875269112314,
+      "ci90_high": -0.06260986988960945,
+      "mde80": 0.37107783320605364,
+      "dm_stat": -2.0884431948659024,
+      "dm_pvalue": 0.03774604321905104,
       "tost_equivalent": false,
-      "sentence": "the model is worse: the 90% interval for the improvement tops out at -33.8%",
-      "dm_pvalue_bh": 0.005075442698221399
+      "sentence": "the model is worse: the 90% interval for the improvement tops out at -6.3%",
+      "dm_pvalue_bh": 0.03774604321905104
     },
     {
       "chokepoint": "chokepoint2",
@@ -751,20 +751,20 @@
       "model": "sarimax_lags:oracle",
       "benchmark": "mean4",
       "n_origins": 259,
-      "n_eff": 106.45185301395452,
+      "n_eff": 121.32460167240932,
       "nw_lags": 7,
-      "wape_model": 11.195726542971611,
+      "wape_model": 6.7964667205365235,
       "wape_bench": 5.238026072115908,
-      "rel_improvement": -1.1373941994238836,
-      "se_rel": 0.421080434013738,
-      "ci90_low": -1.8300098785496806,
-      "ci90_high": -0.4447785202980866,
-      "mde80": 1.1790252152384664,
-      "dm_stat": -2.6854841764120905,
-      "dm_pvalue": 0.0077121372056060625,
+      "rel_improvement": -0.2975244160613885,
+      "se_rel": 0.1263007681036804,
+      "ci90_low": -0.505270692563484,
+      "ci90_high": -0.08977813955929298,
+      "mde80": 0.35364215069030513,
+      "dm_stat": -2.3420344031250235,
+      "dm_pvalue": 0.01993998258169889,
       "tost_equivalent": false,
-      "sentence": "the model is worse: the 90% interval for the improvement tops out at -44.5%",
-      "dm_pvalue_bh": 0.015424274411212125
+      "sentence": "the model is worse: the 90% interval for the improvement tops out at -9.0%",
+      "dm_pvalue_bh": 0.03987996516339778
     },
     {
       "chokepoint": "chokepoint2",
@@ -772,20 +772,20 @@
       "model": "sarimax_lags:oracle",
       "benchmark": "mean4",
       "n_origins": 257,
-      "n_eff": 134.20330527215947,
+      "n_eff": 100.41273837995885,
       "nw_lags": 7,
-      "wape_model": 13.182610529766066,
+      "wape_model": 7.252936589107281,
       "wape_bench": 5.668210780723598,
-      "rel_improvement": -1.3257093004722715,
-      "se_rel": 0.5817960074346415,
-      "ci90_low": -2.2826785734470274,
-      "ci90_high": -0.36874002749751567,
-      "mde80": 1.6290288208169963,
-      "dm_stat": -2.247613138201579,
-      "dm_pvalue": 0.025452675277214953,
+      "rel_improvement": -0.27958131228517585,
+      "se_rel": 0.13736714222601382,
+      "ci90_low": -0.5055301543995934,
+      "ci90_high": -0.05363247017075831,
+      "mde80": 0.38462799823283866,
+      "dm_stat": -2.0075634084976794,
+      "dm_pvalue": 0.045740597099167495,
       "tost_equivalent": false,
-      "sentence": "the model is worse: the 90% interval for the improvement tops out at -36.9%",
-      "dm_pvalue_bh": 0.025452675277214953
+      "sentence": "the model is worse: the 90% interval for the improvement tops out at -5.4%",
+      "dm_pvalue_bh": 0.045740597099167495
     }
   ],
   "ablation": [

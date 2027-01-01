@@ -1,7 +1,11 @@
-"""Tests of ``sources.acp_advisories`` on hand-written excerpts in the shapes the PDFs take.
+"""Tests of ``sources.acp_advisories`` on synthetic advisories in the shapes the PDFs take.
 
-Every fixture text is cut down from a real advisory's layout (header, footer, tables as
-pypdf extracts them) with only the sentences a rule needs. No ACP document is committed.
+The fixtures under ``tests/fixtures/payloads/acp/`` are paraphrased, synthetic documents.
+Each one keeps the layout of a real advisory (header, footer, tables as pypdf extracts
+them) and its facts: advisory numbers, dates, drafts, slot counts, lanes. It also keeps the
+short phrases the parser keys on ("will remain in effect until", "scheduled to become
+effective"). The wording is new, and only the sentences a rule needs are included. No ACP
+document or ACP text is committed.
 """
 
 from __future__ import annotations
