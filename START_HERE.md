@@ -9,35 +9,26 @@ much, and whether the fairness verdict changes depending on which one you pick.
 
 ---
 
-## CURRENT CHECKPOINT: v0.6 / 2026-12-31 (S05 audited, S06 app built)
+## CURRENT CHECKPOINT: v1.0 / 2026-12-31 (plan complete, branch shipped)
 
 | | |
 |---|---|
-| **Done** | Audit round 1 with every finding verified and fixed; tie rule corrected and split regenerated; Holm plus replication rule (D-029); Streamlit app |
-| **App state** | Full pipeline, plus `verdict.py`, `view.py`, `app/streamlit_app.py` |
-| **Tests** | 182 pass (142 fast, 40 network/slow). `ruff check` clean |
-| **Last handoffs** | [S05](docs/handoffs/2026-12-31_s05_audit.md), [S06](docs/handoffs/2026-12-31_s06_app.md) |
-| **Windows box** | Not needed |
+| **Done** | Every planned session: S07 skipped by Dom (D-030), final polish done |
+| **App state** | Pipeline, verdict, app. `streamlit run app/streamlit_app.py` on 8501 |
+| **Tests** | 183 pass. `ruff check` clean |
+| **Last handoff** | [Final](docs/handoffs/2026-12-31_final_polish.md) |
 
-### Where the result stands now
-The S04 headline did not survive the audit. Under the pre-registered D-029 bar, **no label pair
-moves the verdict**. The self-vs-dermatologist Fitzpatrick contrast is negative on every model
-and metric but fails Holm on both working backbones. Single-label audits still disagree: on
-each working backbone exactly one of the four labels reports a disparity against darker skin,
-and it is a different label each time. The honest finding (RESEARCH §10.4): at SCIN's scale a
+### Result in one paragraph
+On each working backbone, one of the four skin-tone labels leads a single-label audit to report
+a disparity against darker skin and the other three don't, with a different label each time.
+Under the pre-registered D-029 bar, no pair of labels can be shown to genuinely differ,
+because the darkest common-sample strata hold 247, 82, 35 and 9 cases. At SCIN's scale a
 fairness audit can't tell whether its verdict depends on the label, and its verdict visibly
-changes with the label.
+changes with the label. RESEARCH §10.
 
 ### Next exact task
-S07 is skipped (D-030); the README now has its limitations section. Next is **Final: polish
-and ship**: a last read of the README top to bottom against RESEARCH §10, then decide with Dom
-whether the branch is done. Known small leftovers: usable-resample counts aren't surfaced in
-`_percentiles`, and chart colours are unchecked in dark mode.
-
-### Open questions for Dom
-- Project name is still provisional.
-- `Other` is now 52.5% of evaluation labels (D-028). Balanced accuracy and macro AUC stay the
-  metrics.
+None scheduled. Open for Dom: add a LICENSE (the README says MIT but there's no file), the
+project name, and whether to pursue a second dataset.
 
 ---
 
@@ -49,9 +40,11 @@ whether the branch is done. Known small leftovers: usable-resample counts aren't
 - [x] S05 Audit round 1
 - [x] S06 Streamlit app: change the stratification label, watch the verdict move
 - [~] S07 Write-up: skipped by Dom (D-030); README limitations section written instead
-- [ ] Final: polish and ship
+- [x] Final: polish and ship
 
 ## Prior checkpoints
+- v0.6 / 2026-12-31 (S05-S06): audit, corrections, D-029 bar, app.
+  [S05](docs/handoffs/2026-12-31_s05_audit.md) [S06](docs/handoffs/2026-12-31_s06_app.md)
 - v0.4 / 2026-12-31 (S04): fairness metrics and paired contrast. Headline -0.227 on CLIP,
   later shown fragile by S05. [handoff](docs/handoffs/2026-12-31_s04_fairness.md)
 - v0.3 / 2026-12-31 (S03): three frozen backbones, fixed split, out-of-fold predictions.

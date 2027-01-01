@@ -487,3 +487,16 @@ def test_contrast_table_carries_holm_columns(monkeypatch) -> None:
         assert row[f"{metric}_p_holm"] >= row[f"{metric}_p"]
     assert bool(row["balanced_accuracy_moves_holm"]) is True
     assert "accuracy_p_holm" not in row.index, "raw accuracy is outside the Holm family"
+
+
+def test_contrast_rows_report_the_share_of_usable_resamples(monkeypatch) -> None:
+    """S05 finding 7: an interval built on half the resamples must say so."""
+    from skin_tone_labels import fairness
+    from skin_tone_labels.fairness import usable_share
+
+    assert usable_share([1.0, float("nan"), 2.0, float("nan")]) == pytest.approx(0.5)
+    monkeypatch.setattr(fairness, "TONE_LABELS", (LABEL, "monk_india"))
+    audit = _with_second_label(_synthetic_audit(sizes=(600, 300, 120)), swap=False)
+    row = contrast_table(audit, n_bootstrap=50).iloc[0]
+    assert 0.0 < row["balanced_accuracy_usable"] <= 1.0
+    assert "macro_auc_shared_usable" in row.index

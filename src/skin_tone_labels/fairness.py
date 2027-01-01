@@ -279,6 +279,13 @@ def bootstrap_p(values: list[float]) -> float:
     return min(1.0, 2 * tail)
 
 
+def usable_share(values: list[float]) -> float:
+    """Fraction of resamples that produced a defined value (the rest were NaN and dropped)."""
+    if not values:
+        return float("nan")
+    return float(np.mean([not math.isnan(value) for value in values]))
+
+
 def holm(p_values: list[float]) -> list[float]:
     """Holm step-down adjusted p-values. NaN entries stay NaN and do not count toward m."""
     indexed = [(p, i) for i, p in enumerate(p_values) if not math.isnan(p)]
@@ -294,9 +301,9 @@ def holm(p_values: list[float]) -> list[float]:
 def _percentiles(values: list[float], level: float = CI_LEVEL) -> tuple[float, float]:
     """Percentile interval over the resamples that produced a defined value.
 
-    Resamples that return NaN are dropped rather than propagated. The usable count is **not**
-    reported yet (S05 finding 7); the shared-class-space columns are the guard against the
-    case this matters most for, a thin stratum whose class set changes between resamples.
+    Resamples that return NaN are dropped rather than propagated. For the contrasts, where the
+    claims live, the share of usable resamples is carried as ``<metric>_usable`` (S05 finding
+    7), so an interval built on a fraction of the evidence is visible as such.
     """
     usable = np.array([value for value in values if not math.isnan(value)])
     if usable.size == 0:
@@ -464,7 +471,9 @@ def bootstrap_gap_contrast(
         low, high = _percentiles(draws[metric])
         out[metric] = (point_a[metric] - point_b[metric], low, high)
     if return_p:
-        return out, {metric: bootstrap_p(draws[metric]) for metric in METRICS}
+        details = {metric: bootstrap_p(draws[metric]) for metric in METRICS}
+        usable = {metric: usable_share(draws[metric]) for metric in METRICS}
+        return out, details, usable
     return out
 
 
@@ -498,7 +507,7 @@ def contrast_table(
                 "thin": bool(min(dark_a.sum(), dark_b.sum()) < THIN_STRATUM),
             }
             for suffix, classes in (("", None), ("_shared", shared)):
-                contrast, p_values = bootstrap_gap_contrast(
+                contrast, p_values, usable = bootstrap_gap_contrast(
                     audit,
                     label_a,
                     label_b,
@@ -509,6 +518,7 @@ def contrast_table(
                 )
                 for metric in METRICS:
                     row[f"{metric}{suffix}_p"] = p_values[metric]
+                    row[f"{metric}{suffix}_usable"] = usable[metric]
                     point, low, high = contrast[metric]
                     row[f"{metric}{suffix}"] = point
                     row[f"{metric}{suffix}_low"] = low

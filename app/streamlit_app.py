@@ -64,7 +64,7 @@ def interval_chart(frame: pd.DataFrame, x: str, selected: str | None, title: str
             x=frame[x],
             y=frame["value"],
             mode="markers",
-            marker={"size": 11, "color": colours, "line": {"width": 2, "color": "white"}},
+            marker={"size": 11, "color": colours},  # no ring: markers never overlap here
             error_y={
                 "type": "data",
                 "symmetric": False,

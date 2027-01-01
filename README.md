@@ -49,8 +49,8 @@ An audit stratifying by Monk-US evaluates a darkest subgroup of 206 cases. The s
 stratifying by Monk-India evaluates 51. They share 42. So "the labels agree closely enough
 that the choice cannot matter" is not available as a defence, and the open question is
 whether the fairness *verdict* moves with the label — which, as far as a focused search
-found, nobody has tested empirically. This repo tests it; the answer is below, and it is more careful than a yes. Schumann et al. name it as future work; a
-[2025 npj Digital Medicine reliability study](https://doi.org/10.1038/s41746-025-01975-7)
+found, nobody has tested empirically. This repo tests it; the answer is below, and it is
+more careful than a yes. Schumann et al. name it as future work; a [2025 npj Digital Medicine reliability study](https://doi.org/10.1038/s41746-025-01975-7)
 concludes that annotator variability "calls into question the utility of subjective skin tone
 scales for fairness evaluation" without running the experiment.
 
@@ -67,7 +67,8 @@ classes, out-of-fold, three different backbones) was audited four times over, ch
 which skin-tone label defines the strata. Gaps are lightest minus darkest, so a positive gap
 means the model does better on lighter skin.
 
-**What a single-label audit reports depends on the label.** On CLIP features, stratifying by
+**What a single-label audit reports depends on the label.** Across all 3,061 labelled
+cases, on CLIP features, stratifying by
 US Monk ratings finds a disparity against darker skin in macro AUC,
 +0.133 [+0.010, +0.237], and the other three labels find none. On DINOv2 features,
 dermatologist-estimated Fitzpatrick finds one in balanced accuracy, +0.087 [+0.010, +0.152],
@@ -91,8 +92,9 @@ the same data does not reproduce under the next label.
 This is a more modest result than an earlier version of this page stated. An independent audit
 of the code (S05) found a label-derivation bug, a tie-breaking bias in the evaluation labels,
 duplicate images across folds, and comparisons of macro metrics over different class sets.
-Correcting them shrank the earlier headline contrast from -0.227 to -0.151 and removed its
-significance. The full trail is in [docs/RESEARCH.md §10](docs/RESEARCH.md) and
+Correcting them shrank the earlier headline contrast from -0.227 to -0.151. Its
+uncorrected interval still just clears zero, but it does not survive the multiple-comparison
+correction, which the earlier version never applied. The full trail is in [docs/RESEARCH.md §10](docs/RESEARCH.md) and
 [DECISIONS.md](DECISIONS.md) (D-024 to D-029).
 
 ## Try it
