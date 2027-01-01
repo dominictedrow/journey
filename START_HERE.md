@@ -29,12 +29,12 @@ fairness audit can't tell whether its verdict depends on the label, and its verd
 changes with the label.
 
 ### Next exact task
-Start **S07**, the write-up, per the S06 handoff. Plots from the saved parquets. The verdict
-table comes from `python -m skin_tone_labels.verdict`.
+S07 is skipped (D-030); the README now has its limitations section. Next is **Final: polish
+and ship**: a last read of the README top to bottom against RESEARCH §10, then decide with Dom
+whether the branch is done. Known small leftovers: usable-resample counts aren't surfaced in
+`_percentiles`, and chart colours are unchecked in dark mode.
 
 ### Open questions for Dom
-- The headline is now modest. Is that the framing you want the write-up to lead with? (I think
-  it's the stronger paper: the audit trail is part of the contribution.)
 - Project name is still provisional.
 - `Other` is now 52.5% of evaluation labels (D-028). Balanced accuracy and macro AUC stay the
   metrics.
@@ -48,7 +48,7 @@ table comes from `python -m skin_tone_labels.verdict`.
 - [x] S04 Stratified fairness metrics with bootstrap CIs, swappable stratification label
 - [x] S05 Audit round 1
 - [x] S06 Streamlit app: change the stratification label, watch the verdict move
-- [ ] S07 Write-up, plots, limitations
+- [~] S07 Write-up: skipped by Dom (D-030); README limitations section written instead
 - [ ] Final: polish and ship
 
 ## Prior checkpoints

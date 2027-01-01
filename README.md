@@ -105,24 +105,62 @@ One dropdown picks the stratification label. The model, predictions and cases st
 the verdict moves. Tabs show the pre-registered contrast test, the four label distributions
 with their missingness reasons, and the agreement between labels.
 
+## Limitations
+
+In order of how much they constrain the result.
+
+1. **The darkest strata are thin, and thin differently under each label.** Among the 3,061
+   condition-labelled cases, the darkest bin holds 253 cases under self-reported Fitzpatrick,
+   264 under dermatologist Fitzpatrick, 108 under US Monk ratings and **27** under India Monk
+   ratings. On the 1,412 cases carrying all four labels, the common sample the paired test
+   needs, those fall to 247, 82, 35 and **9**. This is the binding constraint on everything
+   above. The paired-contrast intervals are roughly ±0.15 to ±0.2 wide, too wide to separate a
+   real disagreement between labels from a noisy stratum. Contrasts resting on the 9-case
+   stratum are reported but never quoted.
+2. **One dataset.** SCIN is the only public dermatology dataset with four simultaneous
+   skin-tone labels and a licence that permits this use (RESEARCH §7). No second dataset can
+   replicate the result. The Monk ratings also come from two specific annotator pools, one in
+   the US and one in India, so "Monk" here means those raters, not the scale in general.
+3. **Self-report is missing for half the cases.** 1,387 cases left it blank and 210 declined,
+   1,597 of 3,061 in all. The full-sample self-report strata are therefore a self-selected
+   subset. The common-sample analysis removes that confound, at the price of limitation 1.
+4. **The classifier is deliberately ordinary.** It is a linear probe on frozen features from
+   three backbones, with none fine-tuned. Fine-tuned models, or ones trained with skin-tone
+   information, could behave differently across strata. One backbone (ResNet-50, macro AUC
+   0.59) barely works and serves only as a noise-floor control.
+5. **The evaluation labels are a simplification.** Dermatologists gave weighted differentials.
+   The probe trains on those soft targets but is scored against their single top class, and
+   ties go to the class with the most total weight. `Other` (conditions outside the ten most
+   common) is 52.5% of evaluation labels. That is why balanced accuracy and macro AUC are the
+   metrics, and why a thin stratum can hold only a few of the eleven classes. Every gap is
+   also reported restricted to the classes both ends share.
+6. **The scales are binned** into three pre-registered bands per scale (Fitzpatrick I-II /
+   III-IV / V-VI, Monk 1-3 / 4-6 / 7-10), fixed before any model ran. Other cut points would
+   give other strata. The bins were registered so they could not be chosen after seeing
+   results, but they remain a choice.
+7. **Thirteen cases share identical images with another case.** Eleven of them fall in
+   different folds, so the probe has seen their exact features in training. The split is kept
+   fixed and the main contrasts are re-scored without them. The signs hold, and one magnitude
+   drops by about a sixth.
+8. **Calibration is not measured.** The claims rest on ranking (AUC) and argmax (balanced
+   accuracy), not on predicted probabilities, so a miscalibrated probe would not change them.
+   But nothing here says the probabilities are trustworthy.
+9. **The statistics are pre-registered but bootstrap-based.** Intervals are case-level
+   percentile bootstraps with 2,000 resamples, and p-values are bootstrap tail proportions
+   with Holm correction. Both are approximate in thin strata, which is one more reason the
+   thin-stratum contrasts are not quoted.
+
 ## Status
 
-In progress. The data layer, agreement analysis, classifier, fairness comparison, first audit
-round and interactive app are done and tested. The write-up is still to come. Every number on this page is reproduced from the public CSVs by this repository's
-own test suite.
+The data layer, agreement analysis, classifier, fairness comparison, first audit round and
+interactive app are done and tested. The label distributions and agreement statistics on this
+page are reproduced by the test suite. The fairness figures come from seeded runs of the
+pipeline (`python -m skin_tone_labels.fairness`, then `python -m skin_tone_labels.verdict`).
+The tests check the method on synthetic data, but no test pins the real fairness figures.
 
 See [START_HERE.md](START_HERE.md) for the current checkpoint and
 [docs/RESEARCH.md](docs/RESEARCH.md) for the verified findings and the prior-art check behind
 the design.
-
-### A caveat that belongs up front
-
-The darkest strata are thin, and they are thin differently depending on the label. Among the
-condition-labelled cases, the darkest Monk bin holds 108 cases under US labels and 27 under
-India labels. Per-stratum performance cannot be estimated precisely at those sizes, so every
-gap in this repository is published with a bootstrap confidence interval beside it, and the
-interval is usually wide. That is the honest state of the evidence, not a presentation
-choice.
 
 ## What this is not
 
