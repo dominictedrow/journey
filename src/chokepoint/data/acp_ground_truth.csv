@@ -66,6 +66,7 @@ A-28-2024,2024-08-15,booking_slots_neopanamax,10,2024-09-01,,set,,partially_real
 A-28-2024,2024-08-15,booking_slots_panamax,26,2024-09-01,,set,,partially_realised,
 A-43-2024,2024-11-27,lane_outage_gatun,1,2024-12-12,2024-12-13,set,,realised,"served by the index row labelled A-22-2024: the number comes from the document, never the index"
 A-43-2024,2024-11-27,booking_slots_panamax,16,2024-12-12,2024-12-13,set,,realised,supers 13 + regulars 3
+A-43-2024,2024-11-27,booking_slots_panamax,26,2024-12-14,,set,,partially_realised,"'the 20 slots for supers and the 6 slots for regular vessels will be reinstated for booking dates beginning December 14, 2024'; missed in the first coding, found by the S04 builder"
 A-18-2026,2026-06-04,draft_neopanamax_ft,49.5,2026-07-03,,set,,partially_realised,
 A-22-2026,2026-07-01,draft_neopanamax_ft,49.0,2026-07-24,2026-08-14,set,,realised,
 A-22-2026,2026-07-01,draft_neopanamax_ft,48.5,2026-08-15,,set,,partially_realised,
