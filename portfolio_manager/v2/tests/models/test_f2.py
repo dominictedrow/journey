@@ -422,7 +422,8 @@ def test_short_cap_equity_floor_crypto_long_only_and_cash_identity() -> None:
     dollars, summary = project_allocations(raw_action, slots, pf, config=cfg)
     d_map = {s.asset_id: float(u) for s, u in zip(slots, dollars)}
 
-    assert d_map["AAPL"] == pytest.approx(20_000.0)
+    max_long_usd = float(cfg["sizing"]["max_single_long_nav_frac"]) * 100_000.0
+    assert d_map["AAPL"] == pytest.approx(max_long_usd)
     assert d_map["TSLA"] < 0.0
     assert abs(d_map["TSLA"]) <= 0.03 * 100_000.0 + 1e-9
     assert d_map["TSLA"] == pytest.approx(-3_000.0, abs=1e-6)

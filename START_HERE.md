@@ -4,7 +4,27 @@
 
 ---
 
-## CURRENT CHECKPOINT: v50 / 2026-12-31 (Session 44 Complete, D-109 / `EXP-035` — `portfolio_manager/v2` Wave 4 `T1`–`T5` Complete: One-Shot Sealed Holdout Evaluated Honestly on Frozen `18a54ce`)
+## CURRENT CHECKPOINT: v51 / 2027-01-01 (Session 45 Complete, D-110 / `EXP-036` — `portfolio_manager/v2.1` (`1B+2B+3A`) Built, Audited & Wired for Fresh Forward Paper Validation `T6` on Isolated `PA3BRJ...`)
+
+| | |
+|---|---|
+| **Phase** | **`portfolio_manager/v2.1` (`1B+2B+3A`) COMPLETE & `T6` FRESH FORWARD PAPER LIVE (`D-110` / `EXP-036`):** (1) **Root-Cause Fixes (`0` `contracts-v1` edits):** Fixed `F1` LambdaRank shift-invariance (`median -0.5696 -> 0.0`, `0%` zero-pick runs) via per-asset-class robust z-score calibration (**3A**); moved `F2` baseline from `5×20%` equal slots to a `10`-slot inverse-volatility diversified basket (`8%` max single-name cap, `10%` cash buffer, causal 20d realized vol) (**1B**); fixed the `O4` `0`-longs/`53,488`-shorts training bug via balanced long+short supervision + `3.2× TP / 1.8× SL` swing prior + hard `1.5×` daily-vol SL floor + pandas 3.x `ns` lookup fix (**2B**). (2) **Pre-Sealed Verification (`2022–2026-H1`, `< 2026-06-28`):** Stage 6 `O4` retrained in `28m58s` on `cuda:0` and swept **`3/3` `KEEP`** (`+13.1/+12.5/+68.3 bps` vs baseline; `52,464` long + `1,024` short OOF rows; median long SL `4.93%` / TP `9.15%`). Pre-sealed `T1`–`T4` jumped from `-22.38%` (`56.86%` MDD) to **`+0.72%` (`31.63%` MDD, `+23.1 pp` return, `-25.2 pp` MDD, `42.2%` win rate, `2022` bear `-28.98%` vs `-52.53%`, `2023 +4.96%`, `2024 +25.35%` `SR 1.305`, `2025 +6.42%` `13.18%` MDD)**. `353/353` `pytest` PASS, `ruff` `0` errors, `0` sealed rows leaked. (3) **Fresh Forward Paper Gate (`T6` on `PA3BRJ...`):** Built & verified `portfolio_manager/v2/src/live/t6_paper_runner.py` (hard `PK*`/`PA*` paper lock + `PA3BKC`/`PA3A19` cross-account guard) and scheduled isolated Windows tasks (`\quant_trader\pm_v2_t6_rebalance` Mon/Thu `16:05 ET` + `\quant_trader\pm_v2_t6_reconcile` every 15m) for `v2.1`'s strictly fresh forward paper validation starting Jan 2027. |
+| **Last session** | S45 ([handoff](docs/handoffs/2027-01-01_s45_pm_v21_remediation_and_t6_paper.md)) |
+| **DB / Live** | `qt_db` (`:54320`, `public` mig `18`, `dt` mig `001`) & `qt_db_backup` (`:54321`) **Up (healthy)**. `\quant_trader\scheduler` **Running** (`v1` `PA3BKC...` `\$1,000` + `day_trader` RTH `PA3A19AIG` `\$1,000`). Isolated `v2.1` `T6` tasks (`\quant_trader\pm_v2_t6_rebalance` + `\quant_trader\pm_v2_t6_reconcile`) active on `PA3BRJ...` (`\$1,000`). |
+| **Git** | Branch `vibe/quant_trader` — `v2.1` (`D-110` / `EXP-036`) + `t6_paper_runner.py` + `v51` governance committed and pushed. |
+
+### Next exact task
+1. **Monitor `v2.1` `T6` fresh forward paper run (`PA3BRJ...`, Jan 2027+):** Check `portfolio_manager/v2/reports/t6_paper_runs/` after Monday/Thursday rebalances alongside `v1` (`PA3BKC...`) and `day_trader` (`PA3A19AIG`) unattended benchmarks.
+2. **Optional `v2.2` turnover/cost study:** If `T6` forward paper confirms `F1` turnover drag (flagged in `T3` ablation where momentum baseline returned `+39.68%` on the same `v2.1` sizing + `O4` exits), evaluate a z-score entry hurdle (`min_long_score = 0.5..1.0`) for `v2.2`.
+
+### Open questions for Dom
+- None blocking — all three isolated `$1,000` paper accounts (`v1` `PA3BKC...`, `day_trader` `PA3A19AIG`, `v2.1` `PA3BRJ...`) are running independently.
+
+---
+
+## Prior checkpoints
+
+## CHECKPOINT: v50 / 2026-12-31 (Session 44 Complete, D-109 / `EXP-035` — `portfolio_manager/v2` Wave 4 `T1`–`T5` Complete: One-Shot Sealed Holdout Evaluated Honestly on Frozen `18a54ce`)
 
 | | |
 |---|---|

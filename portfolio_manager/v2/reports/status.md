@@ -1,6 +1,6 @@
 # Portfolio Manager v2 — Build Status
 
-Last updated: 2026-12-31T22:55:00Z
+Last updated: 2027-01-01T18:55:00Z
 Concurrency cap: max 6 subagents at a time (at most 1 GPU job per physical graphics card)
 Data storage: `portfolio_manager/v2/data` -> NTFS junction to `D:\quant_pipeline\portfolio_manager\v2\data` (~1.75 TiB free)
 Python env: conda `ai` (Python 3.14)
@@ -106,7 +106,7 @@ Sealed holdout (`2026-06-28 .. 2026-12-28`): **OPENED ONCE (`T5`, frozen commit 
 ## Wave 4 — Final Evaluation & Paper Gate (`T1`–`T5` COMPLETE)
 | Task | Description | Status | Notes |
 | --- | --- | --- | --- |
-| T1–T4 | Pre-sealed walk-forward (`2022–2026-H1`), leak hunt, ablations, stress tests | DONE | `W4_T1_T4_presealed.md`: `2024–2026-H1` (with `O4`) `+67.76%` (`2024 +35.43%`, `2025 +6.15%`, `2026-H1 +16.70%`); `2022` pre-`O4` `-52.53%` dragged total to `-22.38%`; `O4` ablation `+29.7 pp` |
-| T5 | One-shot evaluation on 6-month sealed test period (`2026-06-28 .. 2026-12-28`) | DONE (`FAIL_GATE`) | `W4_T5_sealed.md` (frozen commit `18a54ce`, `52/52` runs): `\$1,000 -> \$824.94` (`-17.51%`, Sharpe `-1.987`, MDD `19.87%`, `21` trades: `3` TP / `14` SL) vs `SPY +0.47%` & `BTC -17.80%` (`N2` kept crypto OFF `52/52`, `F1` median IC `+0.0191` / mean `-0.0214`) |
-| T6 | 2-week Alpaca paper trading gate (`PA3BRJ...` `$1,000` account) | HOLD | Awaiting Dom's decision following honest `T5` result |
-| T7 | Final validation report (`reports/final_validation.md`) | PENDING | Gated on Dom's next-step decision |
+| T1–T4 | Pre-sealed walk-forward (`2022–2026-H1`), leak hunt, ablations, stress tests | DONE (`v2.1`) | `v2.1` (`1B+2B+3A`, `EXP-036`): `\$1,000 -> \$1,007.18` (`+0.72%`, `+23.1 pp` vs `v2.0`), MDD `31.63%` (`-25.2 pp`), Win `42.2%`, 2022 bear `-28.98%` (`+23.6 pp`), 2023 `+4.96%`, 2024 `+25.35%` (`SR 1.305`), 2025 `+6.42%`, 2026-H1 `+1.29%`; `O4` retrained balanced long+short (`3/3` `KEEP`, `+8.2 pp` ablation lift) |
+| T5 | One-shot evaluation on 6-month sealed test period (`2026-06-28 .. 2026-12-28`) | DONE (`v2.0` SPENT) | `W4_T5_sealed.md` (frozen `18a54ce`, `52/52` runs): `\$1,000 -> \$824.94` (`-17.51%`, Sharpe `-1.987`, MDD `19.87%`, `21` trades: `3` TP / `14` SL). Sealed `2026-H2` is now spent and retired; `v2.1` validates strictly on a fresh forward paper window (`T6`) |
+| T6 | Fresh forward Alpaca paper gate (`PA3BRJ...` `$1,000` account, `v2.1`) | ACTIVE | `src/live/t6_paper_runner.py` (isolated `PA3BRJ...` lock, Mon/Thu `16:05 ET` rebalance + 15m exit/Day-14 reconcile) |
+| T7 | Final validation report (`reports/final_validation.md`) | PENDING | After `T6` fresh forward paper window completes |

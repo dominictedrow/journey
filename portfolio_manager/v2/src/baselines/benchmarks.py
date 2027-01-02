@@ -662,22 +662,74 @@ class MomentumRankerBaseline:
 # ---------------------------------------------------------------------------
 
 
+def compute_causal_asset_vols(
+    candles: Any,
+    run_time: pd.Timestamp,
+    asset_ids: Sequence[str] | None = None,
+    *,
+    window: int = 20,
+    vol_floor: float = 0.005,
+    vol_cap: float = 0.15,
+) -> dict[str, float]:
+    """Compute strictly causal trailing daily log-return volatility per asset (known_time <= run_time)."""
+    if not isinstance(candles, pd.DataFrame) or candles.empty:
+        return {}
+    pit = filter_pit(candles, run_time, time_col="known_time", reject_future=False)
+    if pit.empty:
+        return {}
+    if "field" in pit.columns:
+        sub = pit.loc[pit["field"] == "close_1d"]
+    else:
+        sub = pit
+    if sub.empty:
+        return {}
+    if asset_ids is not None:
+        aids_set = {str(a) for a in asset_ids}
+        sub = sub.loc[sub["asset_id"].astype(str).isin(aids_set)]
+        if sub.empty:
+            return {}
+    dedup = (
+        sub.sort_values(["asset_id", "event_time", "known_time"])
+        .drop_duplicates(subset=["asset_id", "event_time"], keep="last")
+    )
+    vols: dict[str, float] = {}
+    win = max(int(window), 2)
+    for aid, grp in dedup.groupby("asset_id", sort=False):
+        c = pd.to_numeric(grp["value"], errors="coerce").dropna().to_numpy(dtype=np.float64)
+        c = c[np.isfinite(c) & (c > 0.0)]
+        if c.size < 3:
+            continue
+        tail = c[-(win + 1) :]
+        lr = np.diff(np.log(tail))
+        if lr.size < 2:
+            continue
+        s = float(np.std(lr, ddof=1))
+        if np.isfinite(s) and s > 0.0:
+            vols[str(aid)] = float(np.clip(s, vol_floor, vol_cap))
+    return vols
+
+
 class EqualSizeBaseline:
-    """PLAN.md F2 baseline: equal-dollar allocation respecting rules.yaml constraints."""
+    """PLAN.md F2 baseline: equal-dollar or inverse-volatility allocation respecting rules.yaml constraints."""
 
     model_id = "F2"
 
     def __init__(self, config: Mapping[str, Any] | None = None) -> None:
         base_cfg = load_baselines_config()["benchmarks"]["f2_equal_size"]
         self.config: dict[str, Any] = {**base_cfg, **dict(config or {})}
-        self.top_k_long = int(self.config.get("top_k_long", 5))
+        self.top_k_long = int(self.config.get("top_k_long", 10))
         self.bottom_k_short = int(self.config.get("bottom_k_short", 5))
         self.target_gross_frac = float(self.config.get("target_gross_frac", 1.0))
-        self.max_single_long_nav_frac = float(self.config.get("max_single_long_nav_frac", 0.20))
+        self.max_single_long_nav_frac = float(self.config.get("max_single_long_nav_frac", 0.08))
         self.max_single_short_nav_frac = float(self.config.get("max_single_short_nav_frac", 0.03))
         self.min_account_equity_usd = float(self.config.get("min_account_equity_usd", 2000.0))
         self.crypto_allow_short = bool(self.config.get("crypto_allow_short", False))
-        self.cash_buffer_frac = float(self.config.get("cash_buffer_frac", 0.0))
+        self.cash_buffer_frac = float(self.config.get("cash_buffer_frac", 0.10))
+        self.weighting_mode = str(self.config.get("weighting_mode", "equal")).strip().lower()
+        self.vol_window = int(self.config.get("vol_window", 20))
+        self.vol_floor = float(self.config.get("vol_floor", 0.005))
+        self.vol_cap = float(self.config.get("vol_cap", 0.15))
+        self.default_daily_vol = float(self.config.get("default_daily_vol", 0.02))
         self.skip_if_already_held = bool(self.config.get("skip_if_already_held", True))
         self.require_etb = bool(self.config.get("require_alpaca_easy_to_borrow", True))
         self.decider_threshold = float(self.config.get("decider_threshold", 0.50))
@@ -693,6 +745,7 @@ class EqualSizeBaseline:
         easy_to_borrow: Mapping[str, bool] | None = None,
         equities_enabled: bool = True,
         crypto_enabled: bool = True,
+        asset_vols: Mapping[str, float] | None = None,
     ) -> dict[str, float]:
         """Compute signed target dollars per asset (positive=long, negative=short, 0=skip)."""
         nav = float(nav_usd)
@@ -759,16 +812,30 @@ class EqualSizeBaseline:
 
         budget = min(cash, nav * max(0.0, 1.0 - self.cash_buffer_frac))
         target_gross = min(budget, nav * self.target_gross_frac)
-        equal_leg = target_gross / float(len(selected))
 
         max_long = nav * self.max_single_long_nav_frac
         max_short = nav * self.max_single_short_nav_frac
 
+        if self.weighting_mode == "inverse_vol" and asset_vols:
+            inv_vols: dict[str, float] = {}
+            for aid in selected:
+                raw_v = asset_vols.get(aid, self.default_daily_vol)
+                v = float(raw_v) if (raw_v is not None and np.isfinite(float(raw_v)) and float(raw_v) > 0.0) else self.default_daily_vol
+                v_clamped = float(np.clip(v, self.vol_floor, self.vol_cap))
+                inv_vols[aid] = 1.0 / v_clamped
+            tot_iv = sum(inv_vols.values())
+            raw_legs = {aid: target_gross * (inv_vols[aid] / tot_iv) for aid in selected} if tot_iv > 0.0 else {
+                aid: target_gross / float(len(selected)) for aid in selected
+            }
+        else:
+            equal_leg = target_gross / float(len(selected))
+            raw_legs = {aid: equal_leg for aid in selected}
+
         allocations: dict[str, float] = {}
         for aid in longs:
-            allocations[aid] = min(equal_leg, max_long)
+            allocations[aid] = min(raw_legs[aid], max_long)
         for aid in shorts:
-            allocations[aid] = -min(equal_leg, max_short)
+            allocations[aid] = -min(raw_legs[aid], max_short)
 
         # Scale down uniformly if total gross exceeds available budget
         gross = sum(abs(v) for v in allocations.values())
@@ -838,6 +905,18 @@ class EqualSizeBaseline:
             held_list = [str(x) for x in open_pos]
 
         nav_usd = cash + pos_value
+        asset_vols = (
+            compute_causal_asset_vols(
+                (raw_inputs or {}).get("recent_candles"),
+                rt,
+                list(rank_map.keys()),
+                window=self.vol_window,
+                vol_floor=self.vol_floor,
+                vol_cap=self.vol_cap,
+            )
+            if self.weighting_mode == "inverse_vol"
+            else None
+        )
         sizes = self.compute_equal_sizes(
             rank_map,
             nav_usd=nav_usd,
@@ -846,6 +925,7 @@ class EqualSizeBaseline:
             easy_to_borrow=easy_to_borrow,
             equities_enabled=eq_on,
             crypto_enabled=cr_on,
+            asset_vols=asset_vols,
         )
 
         rows = [
@@ -969,6 +1049,7 @@ class FixedVolExitBaseline:
         score_inputs: Mapping[str, Any] | None = None,
         raw_inputs: Mapping[str, Any] | None = None,
         assets: Sequence[str] | None = None,
+        directions: Mapping[str, str] | None = None,
         vol_is_daily: bool = False,
         fold_id: str = "live",
         trained_through: pd.Timestamp | str | None = None,
@@ -1021,19 +1102,22 @@ class FixedVolExitBaseline:
                 daily_vol = self.default_daily_vol
                 any_missing = 1
 
-            # Direction from O1 (prob_bullish vs prob_bearish); crypto is long-only
-            bull_pair = m1.get("prob_bullish")
-            bear_pair = m1.get("prob_bearish")
-            if (
-                bull_pair is not None
-                and bear_pair is not None
-                and bull_pair[1] == 0
-                and bear_pair[1] == 0
-            ):
-                direction = "short" if (bear_pair[0] > bull_pair[0] and not _is_crypto_asset(aid)) else "long"
+            # Direction from explicit map (if provided) or O1 (prob_bullish vs prob_bearish); crypto is long-only
+            if directions is not None and aid in directions:
+                direction = "long" if _is_crypto_asset(aid) else str(directions[aid])
             else:
-                direction = "long"
-                any_missing = 1
+                bull_pair = m1.get("prob_bullish")
+                bear_pair = m1.get("prob_bearish")
+                if (
+                    bull_pair is not None
+                    and bear_pair is not None
+                    and bull_pair[1] == 0
+                    and bear_pair[1] == 0
+                ):
+                    direction = "short" if (bear_pair[0] > bull_pair[0] and not _is_crypto_asset(aid)) else "long"
+                else:
+                    direction = "long"
+                    any_missing = 1
 
             levels = compute_fixed_vol_levels(
                 entry,

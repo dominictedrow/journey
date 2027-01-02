@@ -2,7 +2,7 @@
 
 - **Sealed Holdout Cutoff:** `2026-06-28T00:00:00Z` (`allow_sealed=False`)
 - **Pre-Sealed Usable End:** `2026-06-11T20:00:00+00:00`
-- **Device:** `cuda:0` | **Elapsed:** `19095.916s`
+- **Device:** `cuda:0` | **Elapsed:** `1729.398s`
 
 ## Keep / Fallback Decision
 
@@ -24,9 +24,9 @@
 
 | Year | Model `mean_trade_pnl` | Baseline `mean_trade_pnl` | Delta | Winner | Leak Alarm |
 | ---: | ---: | ---: | ---: | :---: | :---: |
-| 2024 | `0.0001` | `-0.0074` | `0.0076` | `model` | `False` |
-| 2025 | `-0.0010` | `-0.0075` | `0.0065` | `model` | `False` |
-| 2026 | `-0.0013` | `-0.0091` | `0.0078` | `model` | `False` |
+| 2024 | `0.0006` | `-0.0007` | `0.0013` | `model` | `False` |
+| 2025 | `-0.0006` | `-0.0018` | `0.0012` | `model` | `False` |
+| 2026 | `-0.0001` | `-0.0070` | `0.0068` | `model` | `False` |
 
 ## Full 21-Model Checkpoint Load Verification
 

@@ -257,8 +257,11 @@ def _generate_orders(
     vol_map: dict[tuple[str, pd.Timestamp], float],
     *,
     initial_equity: float = 1_000.0,
-    top_k: int = 5,
+    top_k: int = 10,
     bottom_k: int = 5,
+    max_single_long_nav_frac: float = 0.08,
+    cash_buffer_frac: float = 0.10,
+    use_inverse_vol: bool = True,
     use_n2: bool = True,
     eq_threshold: float = 0.50,
     cr_threshold: float = 0.35,
@@ -336,7 +339,23 @@ def _generate_orders(
                 picked.append((aid, "short", float(r.value)))
                 n_s += 1
 
-        slot_notional = initial_equity / max(top_k, 1)
+        investable_budget = initial_equity * max(0.0, 1.0 - cash_buffer_frac)
+        max_long_usd = initial_equity * max_single_long_nav_frac
+        if use_inverse_vol and picked:
+            inv_vols: dict[str, float] = {}
+            for aid_p, _, _ in picked:
+                is_cr_p = "/" in aid_p
+                dv_p = vol_map.get((aid_p, day_k), 0.025 if is_cr_p else 0.02)
+                inv_vols[aid_p] = 1.0 / float(np.clip(dv_p, 0.005, 0.15))
+            tot_iv = sum(inv_vols.values())
+            per_pick_notional = {
+                aid_p: min(investable_budget * (inv_vols[aid_p] / tot_iv), max_long_usd)
+                for aid_p, _, _ in picked
+            } if tot_iv > 0.0 else {aid_p: min(investable_budget / len(picked), max_long_usd) for aid_p, _, _ in picked}
+        else:
+            slot_notional = min(investable_budget / max(len(picked), 1), max_long_usd)
+            per_pick_notional = {aid_p: slot_notional for aid_p, _, _ in picked}
+
         for aid, side, rscore in picked:
             if drop_rng is not None and float(drop_rng.random()) < drop_entry_prob:
                 continue
@@ -356,14 +375,14 @@ def _generate_orders(
             is_cr = "/" in aid
             asset_class = "crypto" if is_cr else "equity"
 
-            # Exit levels: O4 relative bracket when available & enabled, else 2.8x / 1.4x causal 20d vol
+            # Exit levels: O4 relative bracket when available & enabled, else v2.1 3.2x / 1.8x causal 20d vol
             rel = o4_rel.get((day_k, aid)) if use_o4 else None
             if rel is not None:
                 tp_dist, sl_dist = rel
             else:
                 dvol = vol_map.get((aid, day_k), 0.025 if is_cr else 0.015)
-                tp_dist = float(np.clip(2.8 * dvol, 0.015, 0.35))
-                sl_dist = float(np.clip(1.4 * dvol, 0.010, 0.20))
+                tp_dist = float(np.clip(3.2 * dvol, 0.015, 0.40))
+                sl_dist = float(np.clip(1.8 * dvol, 0.015, 0.25))
 
             if side == "long":
                 tp_px = entry_open * (1.0 + tp_dist)
@@ -372,7 +391,7 @@ def _generate_orders(
                 tp_px = entry_open * max(0.05, 1.0 - tp_dist)
                 sl_px = entry_open * (1.0 + sl_dist)
 
-            notional = slot_notional
+            notional = per_pick_notional.get(aid, max_long_usd)
             if use_f2_weights and (day_k, aid) in f2_frac:
                 notional = initial_equity * f2_frac[(day_k, aid)]
             if side == "short":

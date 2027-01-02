@@ -102,11 +102,13 @@ def test_architecture_params_cpu_and_starting_init() -> None:
     assert tp_mult == pytest.approx(2.8)
     assert sl_mult == pytest.approx(1.4)
 
-    # Check initial head outputs sit right around 2.8x TP / 1.4x SL in daily-vol units.
+    # Check initial head outputs sit right around configured TP / SL priors in daily-vol units.
+    exp_tp = float(full_model.config["geometry"]["take_profit_daily_vol_mult"])
+    exp_sl = float(full_model.config["geometry"]["stop_loss_daily_vol_mult"])
     sc = _make_score_dict(opt_price=100.0, path_vol=0.02 * np.sqrt(10.0))
     lv = full_model.predict_levels(score_inputs=sc, raw_inputs={}, asset_id="SPY", direction="long")
-    assert lv["tp_distance_vol"][0] == pytest.approx(2.8, abs=0.08)
-    assert lv["sl_distance_vol"][0] == pytest.approx(1.4, abs=0.08)
+    assert lv["tp_distance_vol"][0] == pytest.approx(exp_tp, abs=0.08)
+    assert lv["sl_distance_vol"][0] == pytest.approx(exp_sl, abs=0.08)
     assert lv["entry_offset_vol"][0] == pytest.approx(0.05, abs=0.05)
 
 

@@ -77,14 +77,15 @@ def load_rules_starting_levels(rules_path: Path | str | None = None) -> tuple[fl
 
 
 def load_o4_config(path: Path | str | None = None, *, tiny: bool = False) -> dict[str, Any]:
-    """Load configs/models/o4.yaml, pulling starting levels from rules.yaml; overlay tiny if requested."""
+    """Load configs/models/o4.yaml, optionally pulling starting levels from rules.yaml; overlay tiny if requested."""
     cfg_path = Path(path) if path is not None else DEFAULT_O4_CONFIG_PATH
     cfg = copy.deepcopy(yaml.safe_load(cfg_path.read_text(encoding="utf-8")))
-    rules_path = cfg.get("rules_path", DEFAULT_RULES_PATH)
-    tp_mult, sl_mult = load_rules_starting_levels(rules_path)
     geom = cfg.setdefault("geometry", {})
-    geom["take_profit_daily_vol_mult"] = tp_mult
-    geom["stop_loss_daily_vol_mult"] = sl_mult
+    if bool(cfg.get("use_rules_starting_levels", True)):
+        rules_path = cfg.get("rules_path", DEFAULT_RULES_PATH)
+        tp_mult, sl_mult = load_rules_starting_levels(rules_path)
+        geom["take_profit_daily_vol_mult"] = tp_mult
+        geom["stop_loss_daily_vol_mult"] = sl_mult
     if tiny and "tiny_architecture" in cfg:
         cfg["architecture"] = dict(cfg["tiny_architecture"])
     return cfg
@@ -705,7 +706,7 @@ def _build_fast_o4_channel_lookup(
     lookup: dict[tuple[str, str, str], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
     for (mid, out_name, aid), grp in ordered.groupby(["model_id", "output_name", "asset_id"], sort=False):
         dedup = grp.drop_duplicates(subset=["run_time"], keep="last")
-        rt_ns = pd.to_datetime(dedup["run_time"], utc=True).astype("int64").to_numpy()
+        rt_ns = pd.DatetimeIndex(pd.to_datetime(dedup["run_time"], utc=True)).as_unit("ns").asi8
         v = pd.to_numeric(dedup["value"], errors="coerce").to_numpy(dtype=np.float64)
         mf = dedup["missing_flag"].to_numpy(dtype=np.float64)
         ok = np.isfinite(v) & np.isfinite(mf) & (mf < 0.5)
@@ -758,7 +759,7 @@ def build_o4_dataset_from_real_tables(
                 lbl_idx[(_to_utc_ts(row.run_time), str(row.asset_id), str(row.label_name))] = val
 
     for rt in rt_list:
-        q_ns = int(rt.value)
+        q_ns = int(rt.as_unit("ns").value)
         for aid_s in aid_list:
             if labels is not None:
                 e_val = lbl_idx.get((rt, aid_s, "optimal_entry_offset_frac"))

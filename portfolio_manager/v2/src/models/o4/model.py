@@ -105,6 +105,8 @@ class O4MultiHeadMLP(nn.Module):
         init_head_weight_std: float = 1e-3,
         tp_mult: float = 2.8,
         sl_mult: float = 1.4,
+        min_tp_vol: float = 0.0,
+        min_sl_vol: float = 0.0,
         init_entry_mult: float = 0.05,
         min_daily_vol: float = 0.002,
         max_daily_vol: float = 0.20,
@@ -122,6 +124,8 @@ class O4MultiHeadMLP(nn.Module):
         self.max_daily_vol = float(max_daily_vol)
         self.min_ref_price = float(min_ref_price)
         self.eps_vol = float(eps_vol)
+        self.min_tp_vol = max(float(min_tp_vol), 0.0)
+        self.min_sl_vol = max(float(min_sl_vol), 0.0)
         self.eps_entry_frac = float(eps_entry_frac)
         self.eps_tp_frac = float(eps_tp_frac)
         self.eps_sl_frac = float(eps_sl_frac)
@@ -171,15 +175,17 @@ class O4MultiHeadMLP(nn.Module):
         init_entry_mult: float,
         std: float,
     ) -> None:
-        # Initialize each head near starting levels (2.8x TP / 1.4x SL / small entry offset).
+        # Initialize each head near starting levels (respecting configured vol floors).
+        tp_floor = max(self.min_tp_vol, self.eps_vol)
+        sl_floor = max(self.min_sl_vol, self.eps_vol)
         specs = (
-            (self.entry_head[-1], init_entry_mult),
-            (self.tp_head[-1], tp_mult),
-            (self.sl_head[-1], sl_mult),
+            (self.entry_head[-1], init_entry_mult, self.eps_vol),
+            (self.tp_head[-1], tp_mult, tp_floor),
+            (self.sl_head[-1], sl_mult, sl_floor),
         )
-        for layer, target_mult in specs:
+        for layer, target_mult, floor_v in specs:
             nn.init.normal_(layer.weight, mean=0.0, std=std)
-            bias_val = _inv_softplus(max(float(target_mult) - self.eps_vol, 1e-6))
+            bias_val = _inv_softplus(max(float(target_mult) - float(floor_v), 1e-6))
             nn.init.constant_(layer.bias, bias_val)
 
     def build_features(
@@ -243,8 +249,8 @@ class O4MultiHeadMLP(nn.Module):
         raw_sl = self.sl_head(h).squeeze(-1)
 
         entry_offset_vol = F.softplus(raw_entry) + self.eps_vol
-        tp_distance_vol = F.softplus(raw_tp) + self.eps_vol
-        sl_distance_vol = F.softplus(raw_sl) + self.eps_vol
+        tp_distance_vol = F.softplus(raw_tp) + max(self.min_tp_vol, self.eps_vol)
+        sl_distance_vol = F.softplus(raw_sl) + max(self.min_sl_vol, self.eps_vol)
 
         safe_vol = torch.where(
             torch.isfinite(est_daily_vol) & (est_daily_vol > 0.0),
@@ -417,6 +423,8 @@ class O4Model(BaseV2Model):
             init_head_weight_std=float(arch.get("init_head_weight_std", 1e-3)),
             tp_mult=float(geom.get("take_profit_daily_vol_mult", 2.8)),
             sl_mult=float(geom.get("stop_loss_daily_vol_mult", 1.4)),
+            min_tp_vol=float(geom.get("min_tp_daily_vol_mult", 0.0)),
+            min_sl_vol=float(geom.get("min_sl_daily_vol_mult", 0.0)),
             init_entry_mult=float(geom.get("init_entry_offset_daily_vol_mult", 0.05)),
             min_daily_vol=float(geom.get("min_daily_vol", 0.002)),
             max_daily_vol=float(geom.get("max_daily_vol", 0.20)),

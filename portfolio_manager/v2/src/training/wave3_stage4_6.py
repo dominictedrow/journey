@@ -5734,6 +5734,58 @@ def run_stage_6_o4(
     all_pairs = [(rt, aid) for rt in elig_rts for aid in o4_assets]
     horizon_bars = 3 if is_fake else 10
 
+    def _build_balanced_o4_train_ds(
+        abs_indices: np.ndarray,
+        fh: np.ndarray,
+        fl: np.ndarray,
+        fc: np.ndarray,
+        trained_through: pd.Timestamp,
+    ) -> dict[str, Any]:
+        """Build balanced long+short O4 training tensors (long-only for crypto, both sides for equities)."""
+        rv = base_o4_ds["raw_values"][abs_indices]
+        mf = base_o4_ds["missing_flags"][abs_indices]
+        hd = base_o4_ds["horizon_days"][abs_indices]
+        is_eq = np.array(["/" not in str(all_pairs[int(i)][1]) for i in abs_indices], dtype=bool)
+        # Long examples for all pairs (equities + crypto)
+        long_dirs = np.ones((len(abs_indices),), dtype=np.float64)
+        if np.any(is_eq):
+            eq_pos = np.flatnonzero(is_eq)
+            short_dirs = -np.ones((len(eq_pos),), dtype=np.float64)
+            return {
+                "raw_values": np.concatenate([rv, rv[eq_pos]], axis=0),
+                "missing_flags": np.concatenate([mf, mf[eq_pos]], axis=0),
+                "direction_sign": np.concatenate([long_dirs, short_dirs], axis=0),
+                "horizon_days": np.concatenate([hd, hd[eq_pos]], axis=0),
+                "future_log_high": np.concatenate([fh, fh[eq_pos]], axis=0),
+                "future_log_low": np.concatenate([fl, fl[eq_pos]], axis=0),
+                "future_log_close": np.concatenate([fc, fc[eq_pos]], axis=0),
+                "trained_through": trained_through,
+            }
+        return {
+            "raw_values": rv,
+            "missing_flags": mf,
+            "direction_sign": long_dirs,
+            "horizon_days": hd,
+            "future_log_high": fh,
+            "future_log_low": fl,
+            "future_log_close": fc,
+            "trained_through": trained_through,
+        }
+
+    # Build realistic OOF/validation direction map from F1 rank_score (crypto always long; equities by sign)
+    f1_dir_map: dict[tuple[pd.Timestamp, str], str] = {}
+    f1_oof_path = oof_dir / "F1_oof.parquet"
+    if f1_oof_path.is_file():
+        f1_df = read_parquet(f1_oof_path, "scores")
+        f1_sub = f1_df.loc[(f1_df["output_name"] == "rank_score") & (f1_df["missing_flag"] == 0)]
+        for row in f1_sub.itertuples(index=False):
+            aid_s = str(row.asset_id)
+            rt_v = pd.Timestamp(row.run_time).tz_convert("UTC")
+            if "/" in aid_s:
+                f1_dir_map[(rt_v, aid_s)] = "long"
+            else:
+                f1_dir_map[(rt_v, aid_s)] = "long" if float(row.value) >= 0.0 else "short"
+
     fixed_baseline = FixedVolExitBaseline()
     o4_oof_parts: list[pd.DataFrame] = []
     o4_base_parts: list[pd.DataFrame] = []
@@ -5757,16 +5809,7 @@ def run_stage_6_o4(
         if not kept_rel:
             continue
         abs_idx = np.asarray([tr_pair_idx[k] for k in kept_rel], dtype=np.int64)
-        fold_ds = {
-            "raw_values": base_o4_ds["raw_values"][abs_idx],
-            "missing_flags": base_o4_ds["missing_flags"][abs_idx],
-            "direction_sign": base_o4_ds["direction_sign"][abs_idx],
-            "horizon_days": base_o4_ds["horizon_days"][abs_idx],
-            "future_log_high": fut_h,
-            "future_log_low": fut_l,
-            "future_log_close": fut_c,
-            "trained_through": fold.train_end,
-        }
+        fold_ds = _build_balanced_o4_train_ds(abs_idx, fut_h, fut_l, fut_c, fold.train_end)
 
         o4_model = O4Model(config=o4_cfg)
         fit_m = (
@@ -5775,11 +5818,17 @@ def run_stage_6_o4(
             else o4_model.fit(fold_ds, gate_path=gate_path, device=eff_device)
         )
 
+        va_dir_map = {
+            (rt, aid): f1_dir_map.get((rt, aid), "long")
+            for rt in va_rts
+            for aid in o4_assets
+        }
         oof_part = score_o4(
             o4_model,
             scores_df=upstream_df,
             asset_ids=o4_assets,
             run_times=va_rts,
+            direction_map=va_dir_map,
             fold_id=fold.fold_id,
             trained_through=fold.train_end,
             enforce_oof_gap=True,
@@ -5788,7 +5837,7 @@ def run_stage_6_o4(
 
         b_frames: list[pd.DataFrame] = []
         o4_up_sorted = upstream_df.sort_values("run_time", kind="mergesort").reset_index(drop=True)
-        o4_up_ns = pd.to_datetime(o4_up_sorted["run_time"], utc=True).astype("int64").to_numpy()
+        o4_up_ns = pd.DatetimeIndex(pd.to_datetime(o4_up_sorted["run_time"], utc=True)).as_unit("ns").asi8
         o4_lb = pd.Timedelta(days=60)
         for rt in va_rts:
             sc_rt = _slice_df_time_window(o4_up_sorted, o4_up_ns, end_ts=rt, lookback=o4_lb)
@@ -5798,6 +5847,7 @@ def run_stage_6_o4(
                     score_inputs={mid: sc_rt.loc[sc_rt["model_id"] == mid] for mid in O4_UPSTREAM_MODELS},
                     raw_inputs={},
                     assets=o4_assets,
+                    directions={aid: va_dir_map.get((rt, aid), "long") for aid in o4_assets},
                     fold_id=fold.fold_id,
                     trained_through=fold.train_end,
                 )
@@ -5825,7 +5875,7 @@ def run_stage_6_o4(
             for o2_aid, o2_grp in o2_sub.groupby("asset_id", sort=False):
                 o2_ord = o2_grp.sort_values("run_time", kind="mergesort")
                 o2_px_by_aid[str(o2_aid)] = (
-                    pd.to_datetime(o2_ord["run_time"], utc=True).astype("int64").to_numpy(),
+                    pd.DatetimeIndex(pd.to_datetime(o2_ord["run_time"], utc=True)).as_unit("ns").asi8,
                     o2_ord["value"].to_numpy(dtype=np.float64),
                 )
             for rel_k, fh_row, fl_row, fc_row in zip(va_kept, v_fh, v_fl, v_fc):
@@ -5834,7 +5884,7 @@ def run_stage_6_o4(
                     continue
                 o2_pair = o2_px_by_aid.get(aid_v)
                 if o2_pair is not None:
-                    o2_pos = int(np.searchsorted(o2_pair[0], int(rt_v.value), side="right")) - 1
+                    o2_pos = int(np.searchsorted(o2_pair[0], int(rt_v.as_unit("ns").value), side="right")) - 1
                     ref_px = float(o2_pair[1][o2_pos]) if o2_pos >= 0 else 100.0
                 else:
                     ref_px = 100.0
@@ -5919,16 +5969,7 @@ def run_stage_6_o4(
         max_event_time=usable_end if not is_fake else DATASET_FAKE_CAP,
     )
     fin_abs = np.asarray(fin_kept, dtype=np.int64)
-    fin_ds = {
-        "raw_values": base_o4_ds["raw_values"][fin_abs],
-        "missing_flags": base_o4_ds["missing_flags"][fin_abs],
-        "direction_sign": base_o4_ds["direction_sign"][fin_abs],
-        "horizon_days": base_o4_ds["horizon_days"][fin_abs],
-        "future_log_high": f_fh,
-        "future_log_low": f_fl,
-        "future_log_close": f_fc,
-        "trained_through": usable_end,
-    }
+    fin_ds = _build_balanced_o4_train_ds(fin_abs, f_fh, f_fl, f_fc, usable_end)
     fin_model = O4Model(config=o4_cfg)
     if is_fake:
         fin_model.fit_smoke(fin_ds)

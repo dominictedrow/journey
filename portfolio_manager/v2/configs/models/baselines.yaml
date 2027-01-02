@@ -302,14 +302,19 @@ benchmarks:
     alt_unlock_top_percentile: 0.40
 
   f2_equal_size:
-    top_k_long: 5
+    top_k_long: 10
     bottom_k_short: 5
     target_gross_frac: 1.0
-    max_single_long_nav_frac: 0.20
+    max_single_long_nav_frac: 0.08
     max_single_short_nav_frac: 0.03
     min_account_equity_usd: 2000.0
     crypto_allow_short: false
-    cash_buffer_frac: 0.0
+    cash_buffer_frac: 0.10
+    weighting_mode: inverse_vol
+    vol_window: 20
+    vol_floor: 0.005
+    vol_cap: 0.15
+    default_daily_vol: 0.02
     skip_if_already_held: true
     require_alpaca_easy_to_borrow: true
     decider_threshold: 0.50

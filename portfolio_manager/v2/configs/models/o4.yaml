@@ -20,12 +20,14 @@ upstream_scores:
 raw_inputs: []
 
 rules_path: configs/rules.yaml
+use_rules_starting_levels: false
 
 geometry:
-  # Loaded from configs/rules.yaml -> starting_exit_levels when rules_path exists;
-  # these values mirror configs/rules.yaml as explicit defaults.
-  take_profit_daily_vol_mult: 2.8
-  stop_loss_daily_vol_mult: 1.4
+  # v2.1 swing-hold prior & hard stop-loss floor (Option 2B): wider stops for 6-14 calendar-day holds.
+  take_profit_daily_vol_mult: 3.2
+  stop_loss_daily_vol_mult: 1.8
+  min_tp_daily_vol_mult: 1.5
+  min_sl_daily_vol_mult: 1.5
   init_entry_offset_daily_vol_mult: 0.05
   default_horizon_days: 10.0     # O3 equity horizon (10 trading days); crypto uses 14.0
   crypto_horizon_days: 14.0
@@ -69,10 +71,10 @@ loss:
   default_spread_bps: 5.0
 
 training:
-  lr: 0.001
+  lr: 0.0015
   weight_decay: 0.0001
-  batch_size: 32
-  max_epochs: 120
+  batch_size: 512
+  max_epochs: 80
   grad_clip_norm: 1.0
   upstream_missing_dropout: 0.10
   seed: 42

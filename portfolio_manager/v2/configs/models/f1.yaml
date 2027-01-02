@@ -62,8 +62,14 @@ tiny:
   lambdarank_truncation_level: 15
   verbosity: -1
 
+calibration:
+  mode: per_asset_class_zscore   # none | global_zscore | per_asset_class_zscore
+  robust: true                   # median / (1.4826 * MAD), falls back to std if MAD < eps
+  clip_abs: 5.0
+  eps: 1.0e-6
+
 selection:
-  top_k_longs: 5
+  top_k_longs: 10
   bottom_k_shorts: 5
   bearish_crypto_score_threshold: 0.0
   decider_prob_threshold: 0.5

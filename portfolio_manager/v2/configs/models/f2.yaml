@@ -16,9 +16,9 @@ algorithm: sac
 max_picks: 10
 
 sizing:
-  max_single_long_nav_frac: 0.20
+  max_single_long_nav_frac: 0.08
   max_single_short_nav_frac: 0.03  # Matches configs/rules.yaml shorts.max_single_short_nav_frac
-  cash_buffer_frac: 0.0
+  cash_buffer_frac: 0.10
   short_margin_requirement: 1.0
   allow_fractional_shares: true
   short_cap_mode: clip

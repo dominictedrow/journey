@@ -7,7 +7,7 @@
   "all_21_models_loaded_cleanly": true,
   "checkpoint_dirs_present": "18/18",
   "is_fake": false,
-  "elapsed_sec": 19095.916,
+  "elapsed_sec": 1729.398,
   "models": {
     "O4": {
       "model_id": "O4",
@@ -20,34 +20,34 @@
       "n_oof_rows": 160464,
       "by_year_model": {
         "2024": {
-          "mean_trade_pnl": 0.00014167655337218746,
+          "mean_trade_pnl": 0.0006306872310415438,
           "n_trades": 21936,
           "leak_alarm": false
         },
         "2025": {
-          "mean_trade_pnl": -0.000988396938111564,
+          "mean_trade_pnl": -0.0005781837807617988,
           "n_trades": 21888,
           "leak_alarm": false
         },
         "2026": {
-          "mean_trade_pnl": -0.001287740456390994,
+          "mean_trade_pnl": -0.00014956548672137893,
           "n_trades": 9664,
           "leak_alarm": false
         }
       },
       "by_year_baseline": {
         "2024": {
-          "mean_trade_pnl": -0.007420899435054618,
+          "mean_trade_pnl": -0.0006804502020660069,
           "n_trades": 21936,
           "leak_alarm": false
         },
         "2025": {
-          "mean_trade_pnl": -0.007520813967480719,
+          "mean_trade_pnl": -0.0018264957420481562,
           "n_trades": 21888,
           "leak_alarm": false
         },
         "2026": {
-          "mean_trade_pnl": -0.00908255148208037,
+          "mean_trade_pnl": -0.006979998975462892,
           "n_trades": 9664,
           "leak_alarm": false
         }
@@ -61,9 +61,9 @@
           "val_start": "2024-01-01T00:00:01+00:00",
           "val_end": "2024-12-31T22:00:01+00:00",
           "fit_metrics": {
-            "initial_loss": -0.0044463141821324825,
-            "final_loss": -0.018339600414037704,
-            "loss_ratio": -4.124674879641975,
+            "initial_loss": 0.006566737312823534,
+            "final_loss": -0.012297818437218666,
+            "loss_ratio": -1.8727440814791645,
             "r2_log_dist": null,
             "order_valid_rate": 1.0,
             "n_params": 62092.0,
@@ -78,9 +78,9 @@
           "val_start": "2025-01-01T00:00:01+00:00",
           "val_end": "2025-12-31T22:00:01+00:00",
           "fit_metrics": {
-            "initial_loss": -0.00016757554840296507,
-            "final_loss": -0.017589638009667397,
-            "loss_ratio": -104.96542113274187,
+            "initial_loss": 0.005915905814617872,
+            "final_loss": -0.011942018754780293,
+            "loss_ratio": -2.0186289520147924,
             "r2_log_dist": null,
             "order_valid_rate": 1.0,
             "n_params": 62092.0,
@@ -95,9 +95,9 @@
           "val_start": "2026-01-01T00:00:01+00:00",
           "val_end": "2026-06-11T17:30:01+00:00",
           "fit_metrics": {
-            "initial_loss": 0.0018924043979495764,
-            "final_loss": -0.017079254612326622,
-            "loss_ratio": -9.025161128790456,
+            "initial_loss": 0.005923686549067497,
+            "final_loss": -0.012324903160333633,
+            "loss_ratio": -2.08061366148312,
             "r2_log_dist": null,
             "order_valid_rate": 1.0,
             "n_params": 62092.0,
@@ -120,25 +120,25 @@
       "per_year": [
         {
           "year": 2024,
-          "model_value": 0.00014167655337218746,
-          "baseline_value": -0.007420899435054618,
-          "delta": 0.007562575988426806,
+          "model_value": 0.0006306872310415438,
+          "baseline_value": -0.0006804502020660069,
+          "delta": 0.0013111374331075507,
           "winner": "model",
           "year_leak_alarm": false
         },
         {
           "year": 2025,
-          "model_value": -0.000988396938111564,
-          "baseline_value": -0.007520813967480719,
-          "delta": 0.006532417029369155,
+          "model_value": -0.0005781837807617988,
+          "baseline_value": -0.0018264957420481562,
+          "delta": 0.0012483119612863576,
           "winner": "model",
           "year_leak_alarm": false
         },
         {
           "year": 2026,
-          "model_value": -0.001287740456390994,
-          "baseline_value": -0.00908255148208037,
-          "delta": 0.007794811025689376,
+          "model_value": -0.00014956548672137893,
+          "baseline_value": -0.006979998975462892,
+          "delta": 0.006830433488741513,
           "winner": "model",
           "year_leak_alarm": false
         }

@@ -46,7 +46,7 @@ def score_o4(
 
     frames: list[pd.DataFrame] = []
     for rt in rt_list:
-        q_ns = int(rt.value)
+        q_ns = int(rt.as_unit("ns").value)
         for aid_s in aid_list:
             sc_in: dict[str, dict[str, tuple[float, int]]] = {mid: {} for mid in O4_UPSTREAM_MODELS}
             for mid, out_name in O4_CHANNEL_SPECS:

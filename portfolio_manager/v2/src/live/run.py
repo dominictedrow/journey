@@ -49,6 +49,7 @@ from src.baselines.benchmarks import (
     KeywordFilterBaseline,
     LexiconSentimentBaseline,
     MomentumRankerBaseline,
+    compute_causal_asset_vols,
 )
 from src.baselines.catboost_trackers import (
     CatBoostTrackerBaseline,
@@ -1152,6 +1153,18 @@ class _LiveEqualSizeBaselineAdapter:
                 continue
             valid_rank_map[aid] = float(c["f1_score"])
 
+        asset_vols = (
+            compute_causal_asset_vols(
+                r_in.get("recent_candles"),
+                rt,
+                list(valid_rank_map.keys()),
+                window=self._base.vol_window,
+                vol_floor=self._base.vol_floor,
+                vol_cap=self._base.vol_cap,
+            )
+            if self._base.weighting_mode == "inverse_vol"
+            else None
+        )
         sizes = self._base.compute_equal_sizes(
             valid_rank_map,
             nav_usd=nav,
@@ -1160,6 +1173,7 @@ class _LiveEqualSizeBaselineAdapter:
             easy_to_borrow=etb_map,
             equities_enabled=eq_on,
             crypto_enabled=cr_on,
+            asset_vols=asset_vols,
         )
 
         out_name = str(self.config.get("output_name", "target_dollars"))

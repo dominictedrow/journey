@@ -35,6 +35,76 @@ from src.models.f1.dataset import (
 )
 
 
+def calibrate_rank_scores(
+    asset_ids: Sequence[str],
+    raw_scores: np.ndarray,
+    missing_flags: np.ndarray | Sequence[int] | None = None,
+    *,
+    assets_cfg: Mapping[str, Any] | None = None,
+    calibration_cfg: Mapping[str, Any] | None = None,
+) -> np.ndarray:
+    """Calibrate shift-invariant LambdaRank scores per cross-section while preserving exact ranks.
+
+    Modes:
+      - ``none``: return finite raw scores unchanged.
+      - ``global_zscore``: center and scale all valid assets together.
+      - ``per_asset_class_zscore``: center and scale equities and crypto independently so neither
+        asset class's score distribution crowds out the other when both markets are enabled.
+    """
+    scores = np.asarray(raw_scores, dtype=np.float64).copy()
+    n = scores.shape[0]
+    if n == 0:
+        return scores
+    cfg = dict(calibration_cfg or {})
+    mode = str(cfg.get("mode", "none")).strip().lower()
+    if mode in ("", "none", "off", "false"):
+        return np.where(np.isfinite(scores), scores, 0.0)
+
+    robust = bool(cfg.get("robust", True))
+    clip_abs = float(cfg.get("clip_abs", 5.0))
+    eps = max(float(cfg.get("eps", 1e-6)), 1e-12)
+
+    if missing_flags is None:
+        valid = np.isfinite(scores)
+    else:
+        mf = np.asarray(missing_flags, dtype=np.int8)
+        valid = (mf == 0) & np.isfinite(scores)
+
+    def _standardize_group(idx: np.ndarray) -> None:
+        if idx.size < 2:
+            return
+        vals = scores[idx]
+        if robust:
+            center = float(np.median(vals))
+            mad = float(np.median(np.abs(vals - center)))
+            scale = 1.4826 * mad
+            if not np.isfinite(scale) or scale <= eps:
+                scale = float(np.std(vals))
+        else:
+            center = float(np.mean(vals))
+            scale = float(np.std(vals))
+        if not np.isfinite(scale) or scale <= eps:
+            z = np.zeros_like(vals)
+        else:
+            z = (vals - center) / scale
+        if np.isfinite(clip_abs) and clip_abs > 0.0:
+            z = np.clip(z, -clip_abs, clip_abs)
+        scores[idx] = z
+
+    if mode == "global_zscore":
+        _standardize_group(np.flatnonzero(valid))
+    elif mode == "per_asset_class_zscore":
+        acfg = dict(assets_cfg) if assets_cfg is not None else load_assets_config()
+        core_set, alt_set = _resolve_crypto_sets(acfg)
+        is_cr = np.array([_is_crypto_symbol(str(a), core_set, alt_set) for a in asset_ids], dtype=bool)
+        _standardize_group(np.flatnonzero(valid & (~is_cr)))
+        _standardize_group(np.flatnonzero(valid & is_cr))
+    else:
+        raise ValueError(f"Unsupported F1 calibration mode: {mode!r}")
+
+    return np.where(np.isfinite(scores), scores, 0.0)
+
+
 @dataclass
 class PicksResult:
     """Structured output of ``select_picks`` enforcing all trading rules."""
@@ -214,7 +284,14 @@ class F1AssetDecisionModel(BaseV2Model):
             empty["missing_flag"] = empty["missing_flag"].astype("int8")
             return coerce_utc_timestamps(empty, ("run_time", "trained_through"))
 
-        preds = self.predict_array(x_mat)
+        raw_preds = self.predict_array(x_mat)
+        preds = calibrate_rank_scores(
+            meta_df["asset_id"].tolist(),
+            raw_preds,
+            all_missing,
+            assets_cfg=self._assets_cfg,
+            calibration_cfg=self.config.get("calibration"),
+        )
         out_name = str(self.config.get("output_name", "rank_score"))
         rows = [
             {
@@ -289,7 +366,12 @@ class F1AssetDecisionModel(BaseV2Model):
         """Reload F1 model identically from disk."""
         in_dir = Path(path)
         meta = json.loads((in_dir / "metadata.json").read_text(encoding="utf-8"))
-        obj = cls(config=meta["config"])
+        cfg = dict(meta["config"])
+        if "calibration" not in cfg:
+            default_cal = load_f1_config().get("calibration")
+            if default_cal is not None:
+                cfg["calibration"] = dict(default_cal)
+        obj = cls(config=cfg)
         obj.ranker_params = dict(meta.get("ranker_params", {}))
         obj.feature_names = list(meta.get("feature_names", F1_FEATURE_NAMES))
         tt = meta.get("trained_through")
