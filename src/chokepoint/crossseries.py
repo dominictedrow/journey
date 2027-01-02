@@ -10,7 +10,9 @@ A cell shows skill only if all four hold (PREREGISTRATION, "What would make this
 report skill"):
 
 1. ``ci90_low > DELTA``: the whole 90% interval for improvement clears the 10% margin;
-2. its DM p-value, BH-adjusted across the family, is below ``ALPHA``;
+2. its DM p-value, BH-adjusted across the family, is below ``ALPHA`` **and the model is the
+   one ahead** (``rel_improvement > 0``). The DM test is two-sided, so without the sign a
+   model significantly *worse* than the bar would read as surviving (D-051);
 3. SPA over the pool rejects at ``ALPHA`` for that series and horizon;
 4. the circular-shift placebo puts the true alignment ahead at ``ALPHA``.
 
@@ -60,7 +62,8 @@ def cell_table(blobs: Mapping[str, Mapping[str, Any]],
         return table
     table["dm_pvalue_bh_family"] = bh_adjust(table["dm_pvalue"].to_numpy())
     table["clears_margin"] = table["ci90_low"] > DELTA
-    table["survives_bh"] = table["dm_pvalue_bh_family"] < ALPHA
+    table["survives_bh"] = ((table["dm_pvalue_bh_family"] < ALPHA)
+                            & (table["rel_improvement"] > 0))
     table["survives_spa"] = table["spa_p"].astype("float64") < ALPHA
     table["beats_placebo"] = table["placebo_p"].astype("float64") < ALPHA
     table["skill"] = table[["clears_margin", "survives_bh", "survives_spa",

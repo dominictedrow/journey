@@ -48,3 +48,10 @@ def test_the_two_canals_read_as_a_null_under_the_same_rule():
              for p, f in (("panama", "s05_panama.json"), ("suez", "s07_suez.json"))}
     out = cs.summary(blobs)
     assert out["n_cells"] == 8 and out["series_with_skill"] == []
+
+
+def test_a_significantly_worse_model_does_not_survive_bh():
+    # Two-sided DM: a tiny p-value with the model behind the bar is not a survivor (D-051).
+    t = cs.cell_table({"a": _blob(-0.5, 0.0001)})
+    assert (t["rel_improvement"] < 0).all() and not t["survives_bh"].any()
+    assert cs.cell_table({"a": _blob(0.15, 0.0001)})["survives_bh"].all()

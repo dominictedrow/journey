@@ -28,6 +28,9 @@ def main() -> int:
     (ROOT / "results" / "s07b_summary.json").write_text(
         json.dumps(out, indent=2, default=str) + "\n", encoding="utf-8")
     lines = [f"**Verdict (pre-registered reading):** {out['verdict']}", "",
+             ("The DM test is two-sided: a small BH p with a negative improvement means the "
+              "model is significantly *worse* than the bar, and it does not count (D-051)."),
+             "",
              ("| series | h | model | WAPE model | WAPE bar | improvement % | 90% CI % "
               "| BH p (family) | SPA p | placebo p | skill |"),
              "|---|---|---|---|---|---|---|---|---|---|---|"]
