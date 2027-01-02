@@ -10,34 +10,38 @@ predictor. The honest answer may be no, and that is a publishable result.
 
 ---
 
-## CURRENT CHECKPOINT: v0.9 / 2027-01-01 (S07, Panama vs Suez: a null at both canals)
+## CURRENT CHECKPOINT: v0.10 / 2027-01-01 (S07 closed: a null at all seven chokepoints)
 
 | | |
 |---|---|
-| **Done** | Audit a1/b4/b5 closed (D-043/D-044), Suez bar fixed then scored (D-045/D-046), PortWatch validated at Bosporus (D-047), shared covariates pulled, `docs/img/panama_vs_suez` figure (D-048) |
-| **Tests** | 527 fast, `ruff` clean |
-| **Last handoff** | [S07](docs/handoffs/2027-01-01_s07_panama_vs_suez.md) |
+| **Done** | S07b pre-registered then run on five series + Hormuz, cross-series reading (D-051), all-series figure, Panama validated against the ACP (D-050) |
+| **Tests** | 540 fast, 75 slow, `ruff` clean |
+| **Last handoff** | [S07b](docs/handoffs/2027-01-01_s07b_five_series.md) |
 | **Windows box** | Not needed before S10 |
 
-### The result: announced policy does not beat persistence at either canal
+### The result: no exogenous-only model beats the trailing 4-week mean anywhere
 | WAPE % (h=2 / h=4) | **mean4 (the bar)** | `sarimax_exog` | `gbm_exog` | `gbm_exog` nested oracle |
 |---|---|---|---|---|
-| Panama, 259/257 origins | **5.24 / 5.67** | 7.05 / 6.57 | 6.13 / 6.86 | 6.52 / 6.79 |
-| Suez, 259/257 origins | **4.97 / 6.03** | 9.65 / 10.36 | 6.19 / 7.54 | 6.19 / 7.11 |
+| Panama | **5.24 / 5.67** | 7.05 / 6.57 | 6.13 / 6.86 | 6.52 / 6.79 |
+| Suez | **4.97 / 6.03** | 9.65 / 10.36 | 6.19 / 7.54 | 6.19 / 7.11 |
+| Bosporus | **7.43 / 7.94** | 8.50 / 10.69 | 8.34 / 8.71 | 7.30 / 8.17 |
+| Bab el-Mandeb | **5.46 / 6.81** | 11.06 / 21.20 | 11.08 / 14.62 | 11.51 / 15.01 |
+| Malacca | **2.93 / 3.13** | 4.05 / 7.77 | 3.71 / 4.49 | 3.51 / 4.49 |
+| Cape | **6.43 / 7.63** | 11.52 / 15.97 | 10.23 / 11.25 | 9.72 / 10.70 |
+| Gibraltar | **3.75 / 4.07** | 4.27 / 7.06 | 4.12 / 4.62 | 3.86 / 4.35 |
 
-- Every exogenous-only point estimate is below zero at both canals, and no interval sits
-  wholly above it. One interval does not exclude an improvement: Panama `sarimax_exog` h=4,
-  [-35%, +3.6%]. Suez SPA p = 0.95 / 0.75.
-- Signal is real but small at both: `gbm_exog` beats the circular shifts (p = 0.048 each).
-- Suez covariates are SCA toll circulars only. They cannot see the Red Sea diversion.
-- **PortWatch undercounts Bosporus by a growing margin**: about -7% through 2022, -16% in
-  2025 and -22 to -31% in 2026 against the ministry's counts. The target's error is not
-  stationary.
+- S07b verdict (pre-registered reading): a null at every series, and the oracle does not
+  clear the 10% margin at any of them. No headline interval lies wholly above zero.
+  Hormuz (not headline) agrees.
+- Bab el-Mandeb is twice the bar's error: no Red Sea covariate in the shared set. Gibraltar's
+  SPA rejection at h=4 is ETS, a baseline, not our models.
+- **The target's error is not stationary**: PortWatch runs -7% against the ACP at Panama
+  (-9.7% in 2026) and -22 to -31% against the ministry at Bosporus in 2026.
 
 ### Next exact task
-Pre-register the five-series generalisation (Bab el-Mandeb, Malacca, Cape, Gibraltar,
-Bosporus) on the shared covariates now pulled, commit it, then run it. Also still open from
-S07: the ACP (Panama) validation series was never fetched.
+S08, showcase hardening (PLAN S08): `Makefile`, `scripts/aggregate.py` →
+`results/headline_metrics.json` + `results/backtest_scores.csv` with provenance, and
+`tests/test_published_results.py`. Check the `.gitignore` sweep of `results/` first.
 
 ### Open questions for Dom
 - Unchanged: the SCA fixture (keep it or paraphrase it), the CDS account and GRIB decoder,
@@ -53,12 +57,15 @@ S07: the ACP (Panama) validation series was never fetched.
 - [x] S04 Announcement parsers: ACP advisories and SCA circulars
 - [x] S05 Panama models, oracle and placebos
 - [x] S06 Audit round 1 (three reviewers)
-- [~] S07 Generalise, and the Panama-vs-Suez comparison (comparison done; five-series run open)
+- [x] S07 Generalise, and the Panama-vs-Suez comparison
 - [ ] S08 Showcase hardening
 - [ ] S09 Streamlit app and write-up
 - [ ] S10 GPU arm — gated, optional, needs a new decision row
 
 ## Prior checkpoints
+- **v0.9 / 2027-01-01 (S07, Panama vs Suez: a null at both canals).** Audit stragglers
+  closed, Suez scored, PortWatch validated at Bosporus (D-047), shared covariates, the
+  Panama-vs-Suez figure. Handoff: [S07](docs/handoffs/2027-01-01_s07_panama_vs_suez.md).
 - **v0.8 / 2026-12-31 (S06, audit round 1: no leakage, nested oracle, the null holds).**
   Three audits, nested oracle (D-041/D-042), Panama still a null against mean4. Handoff:
   [S06](docs/handoffs/2026-12-31_s06_audit_round1.md).
